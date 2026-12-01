@@ -1,0 +1,466 @@
+<resources>
+    <string name="app_name">Cadence</string>
+
+    <!-- Core Tabs -->
+    <string name="tab_quick_picks">Quick picks</string>
+    <string name="tab_songs">Songs</string>
+    <string name="tab_playlists">Playlists</string>
+    <string name="tab_artists">Artists</string>
+    <string name="tab_albums">Albums</string>
+    <string name="tab_featured">Featured</string>
+    <string name="tab_podcasts">Podcasts</string>
+
+    <!-- Sub-screen Tabs -->
+    <string name="tab_other_versions">Other versions</string>
+    <string name="tab_top_songs">Top songs</string>
+    <string name="tab_related">Related</string>
+
+    <!-- Settings Tabs -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_tab_appearance">Appearance</string>
+    <string name="settings_tab_player">Player</string>
+    <string name="settings_tab_cache">Cache</string>
+    <string name="settings_tab_database">Database</string>
+    <string name="settings_tab_other">Other</string>
+    <string name="settings_tab_about">About</string>
+
+    <!-- Common Actions & Content Descriptions -->
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_settings">Open settings</string>
+    <string name="cd_search">Search music</string>
+    <string name="cd_shuffle">Shuffle</string>
+    <string name="cd_play">Play</string>
+    <string name="cd_pause">Pause</string>
+    <string name="cd_previous">Previous track</string>
+    <string name="cd_next">Next track</string>
+    <string name="cd_like">Toggle favorite</string>
+    <string name="cd_repeat">Cycle repeat mode</string>
+    <string name="cd_queue">Open playback queue</string>
+    <string name="cd_more_options">More options</string>
+    <string name="cd_save_album">Save album</string>
+    <string name="cd_share">Share</string>
+    <string name="cd_clear_search">Clear search query</string>
+    <string name="cd_album_artwork">Album cover art for %1$s</string>
+    <string name="cd_artist_artwork">Artwork for %1$s</string>
+    <string name="cd_collapse_player">Collapse full player</string>
+    <string name="cd_dismiss_error">Dismiss playback error</string>
+
+    <!-- Main Library & Details -->
+    <string name="related_albums_heading">Related albums</string>
+    <string name="sample_preview_badge">Sample UI Preview</string>
+    <string name="action_enqueue">Enqueue</string>
+    <string name="action_play_all">Play all</string>
+    <string name="action_add_to_playlist">Add to playlist</string>
+    <string name="action_open_artist">View artist</string>
+    <string name="action_open_album">View album</string>
+    <string name="action_pause_history">Pause history</string>
+    <string name="action_resume_history">Resume history</string>
+    <string name="action_clear_history">Clear history</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_save_endpoint">Save URL</string>
+    <string name="action_test_connection">Test connection</string>
+    <string name="section_credits">Credits</string>
+    <string name="section_other_versions">Other versions</string>
+    <string name="section_queue">Up next</string>
+    <string name="empty_search_title">Search Cadence</string>
+    <string name="empty_search_subtitle">Songs, albums, artists, and playlists. Audio-only by design.</string>
+    <string name="search_hint">Search songs, albums, artists…</string>
+    <string name="search_recent_heading">Recent searches</string>
+    <string name="search_history_paused">Search history is paused</string>
+    <string name="search_no_results">No matching items found</string>
+    <string name="search_status_live">Live FastAPI catalog · MusicFilter active</string>
+    <string name="search_status_offline">Server unreachable · Searching local sample catalog</string>
+    <string name="search_status_loading">Searching catalog…</string>
+    <string name="voice_search_deferred">Voice search integration arrives in Phase 8.</string>
+
+    <!-- Quality / Playback / Notifications -->
+    <string name="notification_channel_playback">Audio playback</string>
+    <string name="quality_preview_badge">Audio-only</string>
+    <string name="quality_low">Low (64k)</string>
+    <string name="quality_normal">Normal (128k)</string>
+    <string name="quality_high">High (160k+)</string>
+    <string name="quality_best">Best</string>
+    <string name="playback_retrying_status">Refreshing stream URL (attempt %1$d)…</string>
+    <string name="repeat_off">Repeat off</string>
+    <string name="repeat_all">Repeat all</string>
+    <string name="repeat_one">Repeat one</string>
+    <string name="track_count_label">%1$d tracks</string>
+    <string name="episode_count_label">%1$d episodes</string>
+    <string name="shared_snackbar_stub">Shared %1$s (native share sheet wired in Phase 7)</string>
+    <string name="saved_album_added">Saved to library</string>
+    <string name="saved_album_removed">Removed from saved albums</string>
+    <string name="enqueued_album_message">Added %1$d tracks to queue</string>
+    <string name="added_to_playlist_message">Playlist picker arrives in Phase 5</string>
+
+    <!-- Settings Copy -->
+    <string name="setting_dynamic_color_title">Dynamic Material You color</string>
+    <string name="setting_dynamic_color_desc">Adapt dark theme accents from wallpaper on Android 12+ (API 31+)</string>
+    <string name="setting_podcasts_tab_title">Show Podcasts tab</string>
+    <string name="setting_podcasts_tab_desc">Display an optional Podcasts tab in the side rail (default off)</string>
+    <string name="setting_include_videos_title">Include music videos in search</string>
+    <string name="setting_include_videos_desc">Disabled by default; when enabled, video uploads still play audio-only with a Video badge</string>
+    <string name="setting_wifi_quality_title">Streaming quality (Wi-Fi)</string>
+    <string name="setting_wifi_quality_desc">Applied automatically on unmetered Wi-Fi connections</string>
+    <string name="setting_mobile_quality_title">Streaming quality (Mobile data)</string>
+    <string name="setting_mobile_quality_desc">Applied automatically on metered cellular networks</string>
+    <string name="setting_clips_title">Animated clips in full player</string>
+    <string name="setting_clips_desc">Muted decorative video loop with zero audio focus; auto-pauses when collapsed, screen off, or on Battery/Data Saver</string>
+    <string name="setting_api_endpoint_title">FastAPI Backend Endpoint</string>
+    <string name="setting_api_endpoint_hint">https://10.0.2.2:8443</string>
+    <string name="setting_api_status_idle">Not checked yet</string>
+    <string name="setting_api_status_checking">Checking /health…</string>
+    <string name="setting_api_status_connected">Connected · %1$s v%2$s (MusicFilter active)</string>
+    <string name="setting_api_status_failed">Unreachable: %1$s</string>
+    <string name="setting_rust_ffi_title">Rust Audio Core (UniFFI)</string>
+    <string name="setting_deferred_section">Additional controls for %1$s unlock in Phases 4–10.</string>
+    <string name="rust_status_connected">Native core loaded: %1$s</string>
+    <string name="rust_status_unbundled">Native .so not bundled in this build (compile via cargo-ndk)</string>
+    <string name="podcasts_preview_banner">Podcasts tab enabled · Episode resume &amp; YT Music shows arrive in Phase 8.</string>
+
+    <!-- Phase 4 DSP, EQ & Native Engine -->
+    <string name="cd_equalizer">Open equalizer and DSP controls</string>
+    <string name="dsp_sheet_title">Audio Engine &amp; Equalizer</string>
+    <string name="setting_audio_engine_title">Audio Path &amp; Hardware Output</string>
+    <string name="setting_audio_hal_summary">%1$s · %2$d frames/buf · %3$s</string>
+    <string name="rust_native_ready_short">Rust Oboe loaded</string>
+    <string name="rust_native_unbundled_short">Rust .so not bundled (ExoPlayer fallback active)</string>
+    <string name="setting_bit_perfect_usb_title">Bit-perfect USB DAC output</string>
+    <string name="setting_bit_perfect_api_locked">Requires Android 14+ (API 34); current API %1$d uses resampled AAudio</string>
+    <string name="setting_bit_perfect_no_usb">Connect a USB audio DAC on Android 14+ to enable bit-perfect mixer bypass</string>
+    <string name="setting_bit_perfect_unsupported_dac">%1$s does not advertise MIXER_BEHAVIOR_BIT_PERFECT</string>
+    <string name="setting_bit_perfect_ready">Bypass Android mixer resampling on %1$s (FLAC/ALAC/WAV)</string>
+    <string name="setting_mixing_title">Transitions &amp; Loudness</string>
+    <string name="setting_gapless_title">Gapless playback</string>
+    <string name="setting_gapless_desc">Pre-open the next track so album transitions play without silence gaps</string>
+    <string name="setting_crossfade_title">Crossfade duration</string>
+    <string name="crossfade_off">Off</string>
+    <string name="crossfade_seconds_fmt">%1$ds</string>
+    <string name="setting_loudness_norm_title">Loudness normalization (ReplayGain / EBU R128)</string>
+    <string name="setting_loudness_norm_desc">Apply ReplayGain tags and consistent target loudness across tracks</string>
+    <string name="setting_eq_title">Equalizer &amp; Tone</string>
+    <string name="setting_eq_desc">System AudioEffect EQ on ExoPlayer · 10-band Biquad EQ on Rust Oboe</string>
+    <string name="setting_preamp_label">Preamp</string>
+    <string name="setting_bass_boost_label">Bass boost</string>
+    <string name="setting_eq_bands_heading">10-band equalizer</string>
+
+    <!-- Phase 5 Cache, Database, Backup & Queue Management -->
+    <string name="cache_song_title">Song audio cache (LRU)</string>
+    <string name="cache_song_desc">Caches resolved audio stream chunks on disk using an LRU evictor to reduce mobile data usage</string>
+    <string name="cache_image_title">Image artwork cache (LRU)</string>
+    <string name="cache_image_desc">Caches album &amp; artist artwork on disk via Coil LRU</string>
+    <string name="cache_usage_fmt">%1$.1f MB used / %2$d MB limit</string>
+    <string name="cache_limit_mb_fmt">%1$d MB</string>
+    <string name="cache_limit_gb_fmt">%1$d GB</string>
+    <string name="action_clear_song_cache">Clear song cache</string>
+    <string name="action_clear_image_cache">Clear image cache</string>
+    <string name="cache_song_cleared">Song audio cache cleared</string>
+    <string name="cache_image_cleared">Image artwork cache cleared</string>
+
+    <string name="db_overview_title">Library Database</string>
+    <string name="db_schema_subtitle">Room SQLite Schema v%1$d (non-destructive migrations enabled)</string>
+    <string name="db_stats_summary_fmt">%1$d tracks (%2$d liked) · %3$d saved albums · %4$d queued</string>
+    <string name="db_history_summary_fmt">%1$d search entries · %2$d plays logged</string>
+    <string name="db_backup_title">Backup &amp; Restore</string>
+    <string name="db_backup_desc">Export your liked tracks, saved albums, queue, history, and preferences to JSON via the system file picker, or restore from a validated backup.</string>
+    <string name="action_export_backup">Export backup (JSON)</string>
+    <string name="action_restore_backup">Restore from backup</string>
+    <string name="backup_export_success">Backup saved successfully</string>
+    <string name="backup_restore_success">Restored %1$d tracks, %2$d albums, and %3$d queued tracks (v%4$d)</string>
+    <string name="backup_operation_failed">Backup error: %1$s</string>
+    <string name="db_history_title">History Maintenance</string>
+    <string name="db_history_desc">Clear local search queries or listening history stored in Room</string>
+    <string name="action_clear_play_history">Clear play history</string>
+    <string name="action_clear_search_history">Clear search history</string>
+    <string name="play_history_cleared">Playback history cleared</string>
+    <string name="search_history_cleared">Search history cleared</string>
+
+    <string name="action_clear_queue">Clear</string>
+    <string name="queue_empty_message">Playback queue is empty</string>
+    <string name="cd_move_queue_up">Move track up</string>
+    <string name="cd_move_queue_down">Move track down</string>
+    <string name="cd_remove_from_queue">Remove from queue</string>
+
+    <!-- Phase 6 Local Library, Folders, Sorting/Filtering & Offline Downloads -->
+    <string name="filter_all">All</string>
+    <string name="filter_downloaded">Downloaded</string>
+    <string name="filter_local">Local</string>
+    <string name="filter_liked">Liked</string>
+    <string name="sort_recent">Recent</string>
+    <string name="sort_title_az">A–Z</string>
+    <string name="sort_artist_az">Artist</string>
+    <string name="sort_date_added">Date added</string>
+    <string name="view_mode_list">List view</string>
+    <string name="view_mode_grid">Grid view</string>
+    <string name="view_mode_folders">Folders</string>
+    <string name="offline_mode_chip">Offline mode</string>
+    <string name="setting_offline_mode_title">Offline mode</string>
+    <string name="setting_offline_mode_desc">Play only downloaded, cached, or local device audio tracks</string>
+    <string name="local_scan_title">Device Audio Library</string>
+    <string name="local_scan_permission_needed">Allow audio access to scan FLAC, WAV, MP3, and AAC files with embedded artwork from your device.</string>
+    <string name="local_scan_summary_fmt">%1$d local tracks across %2$d folders</string>
+    <string name="action_scan_local">Scan device audio</string>
+    <string name="action_rescan_local">Rescan</string>
+    <string name="local_scan_in_progress">Scanning MediaStore audio…</string>
+    <string name="local_scan_complete_fmt">Found %1$d local audio tracks</string>
+    <string name="local_folders_empty">No local folders scanned yet. Tap Scan device audio to index music on this device.</string>
+    <string name="folder_summary_fmt">%1$d tracks · %2$s</string>
+    <string name="action_download">Download</string>
+    <string name="action_download_album">Download album</string>
+    <string name="action_downloaded">Downloaded</string>
+    <string name="action_remove_download">Remove download</string>
+    <string name="download_started_msg">Downloading %1$s for offline playback</string>
+    <string name="download_batch_started_msg">Downloading %1$d tracks for offline playback</string>
+    <string name="download_removed_msg">Removed offline copy of %1$s</string>
+    <string name="badge_offline">Offline</string>
+    <string name="badge_local">Local</string>
+    <string name="offline_storage_title">Offline Downloads Storage</string>
+    <string name="offline_storage_desc">Stored in app-private storage for your offline playback only</string>
+    <string name="offline_storage_usage_fmt">%1$d tracks · %2$.1f MB used</string>
+    <string name="action_clear_all_downloads">Delete all downloads</string>
+    <string name="downloads_cleared_msg">All offline downloads deleted</string>
+    <string name="empty_filtered_songs">No songs match the current filter.</string>
+    <string name="cd_download_track">Download track for offline use</string>
+    <string name="cd_downloaded_track">Downloaded offline</string>
+    <string name="cd_toggle_view_mode">Switch list or grid view</string>
+
+    <!-- Phase 7 Playlist Importers/Exporters & Matcher -->
+    <string name="action_new_playlist">New playlist</string>
+    <string name="action_import_file">Import M3U/JSON</string>
+    <string name="action_import_link">Paste link</string>
+    <string name="action_export_m3u">Export M3U</string>
+    <string name="action_export_json">Export JSON</string>
+    <string name="action_rename_playlist">Rename playlist</string>
+    <string name="action_delete_playlist">Delete playlist</string>
+    <string name="dialog_new_playlist_title">Create playlist</string>
+    <string name="dialog_rename_playlist_title">Rename playlist</string>
+    <string name="hint_playlist_name">Playlist name</string>
+    <string name="action_create">Create</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_skip">Skip</string>
+    <string name="dialog_delete_playlist_confirm">Delete \"%1$s\" and its local entries?</string>
+    <string name="dialog_add_to_playlist_title">Add to playlist</string>
+    <string name="added_to_named_playlist_msg">Added \"%1$s\" to %2$s</string>
+    <string name="duplicate_track_skipped_msg">\"%1$s\" is already in %2$s</string>
+    <string name="playlist_empty_message">This playlist has no tracks yet. Add songs or import tracks.</string>
+    <string name="playlist_export_success_fmt">Exported %1$s</string>
+    <string name="playlist_export_failed_fmt">Export failed: %1$s</string>
+    <string name="import_sheet_title">Import playlist or link</string>
+    <string name="import_link_hint">Paste YouTube Music, Spotify, Deezer, or Apple Music URL</string>
+    <string name="action_resolve_and_match">Resolve &amp; Match</string>
+    <string name="action_pick_m3u_json">Choose .m3u / .json file</string>
+    <string name="import_matching_progress_fmt">Matching track %1$d of %2$d…</string>
+    <string name="import_resolving_link">Resolving playlist link…</string>
+    <string name="import_summary_counts_fmt">%1$d auto-matched · %2$d review · %3$d unmatched</string>
+    <string name="import_tier_auto">Auto-matched (≥ 0.85)</string>
+    <string name="import_tier_review">Needs review (0.60 – 0.85)</string>
+    <string name="import_tier_unmatched">Unmatched (&lt; 0.60)</string>
+    <string name="import_badge_lossless">Local lossless</string>
+    <string name="import_badge_video">Video audio-only</string>
+    <string name="import_action_save_playlist">Save playlist (%1$d tracks)</string>
+    <string name="import_saved_playlist_fmt">Saved \"%1$s\" (%2$d tracks)</string>
+    <string name="cd_move_track_up">Move up</string>
+    <string name="cd_move_track_down">Move down</string>
+    <string name="cd_remove_from_playlist">Remove from playlist</string>
+
+    <!-- Phase 8 Lyrics, Sleep Timer, Speed/Pitch, Queue, Stats, Radio, Voice Search & Podcasts -->
+    <string name="lyrics_title">Lyrics</string>
+    <string name="lyrics_loading">Looking up synced lyrics…</string>
+    <string name="lyrics_unavailable">No lyrics found for this track yet.</string>
+    <string name="lyrics_tap_hint">Tap any synced line to seek</string>
+    <string name="lyrics_refresh">Refresh lyrics</string>
+    <string name="lyrics_open_button">Synced lyrics</string>
+    <string name="cd_lyrics">Open synced lyrics</string>
+
+    <string name="sleep_timer_title">Sleep timer</string>
+    <string name="sleep_timer_off">Off</string>
+    <string name="sleep_timer_end_of_track">End of current track</string>
+    <string name="sleep_timer_minutes_fmt">%1$d min</string>
+    <string name="sleep_timer_remaining_fmt">Sleep %1$s</string>
+    <string name="sleep_timer_custom_fmt">Custom: %1$d min</string>
+    <string name="sleep_timer_start_custom">Start custom timer</string>
+    <string name="sleep_timer_cancel">Cancel timer</string>
+    <string name="sleep_timer_started_fmt">Sleep timer set for %1$d min</string>
+    <string name="sleep_timer_eot_started">Playback will pause after this track</string>
+    <string name="cd_sleep_timer">Open sleep timer</string>
+
+    <string name="setting_speed_pitch_title">Playback Speed &amp; Pitch</string>
+    <string name="setting_speed_pitch_desc">Applies real-time tempo &amp; pitch shifting via ExoPlayer AudioProcessor</string>
+    <string name="speed_label_fmt">Speed: %1$.2fx</string>
+    <string name="pitch_label_fmt">Pitch: %1$.2fx</string>
+    <string name="action_reset_speed_pitch">Reset 1.0x</string>
+    <string name="setting_autoplay_title">Autoplay radio</string>
+    <string name="setting_autoplay_desc">Automatically append related music when reaching the end of the queue</string>
+    <string name="speed_pill_fmt">%1$.2fx</string>
+
+    <string name="action_play_next">Play next</string>
+    <string name="action_add_to_queue">Add to queue</string>
+    <string name="action_start_radio">Start radio</string>
+    <string name="action_track_details">Track details &amp; credits</string>
+    <string name="radio_started_msg">Started radio from \"%1$s\"</string>
+    <string name="added_play_next_msg">Playing \"%1$s\" next</string>
+    <string name="added_to_queue_msg">Added \"%1$s\" to queue</string>
+
+    <string name="quick_picks_live_badge">Live recommendations</string>
+    <string name="quick_picks_offline_badge">Local recommendations</string>
+    <string name="cd_refresh_quick_picks">Refresh quick picks</string>
+    <string name="favorites_card_title">Favorites</string>
+    <string name="favorites_count_fmt">%1$d liked songs</string>
+    <string name="action_shuffle_favorites">Shuffle liked</string>
+    <string name="stats_card_title">History &amp; Stats</string>
+    <string name="stats_sheet_title">Listening Stats &amp; History</string>
+    <string name="stats_plays_minutes_fmt">%1$d plays · %2$d min listened</string>
+    <string name="stats_top_tracks">Top tracks</string>
+    <string name="stats_top_artists">Top artists</string>
+    <string name="stats_recent_history">Recent plays</string>
+    <string name="stats_empty_msg">Play tracks to build your listening stats and history.</string>
+    <string name="db_listening_summary_fmt">%1$d min listened across %2$d plays</string>
+
+    <string name="voice_search_prompt">Speak song, artist, or album</string>
+    <string name="voice_search_unavailable">Voice recognition is unavailable on this device.</string>
+    <string name="cd_voice_search">Voice search</string>
+
+    <string name="podcasts_search_hint">Search podcasts &amp; episodes…</string>
+    <string name="podcasts_status_live">Live podcasts · YT Music</string>
+    <string name="podcasts_status_offline">Offline &amp; subscribed podcasts</string>
+    <string name="podcasts_shows_heading">Shows</string>
+    <string name="podcasts_episodes_heading">Episodes</string>
+    <string name="podcasts_empty_msg">No podcast shows or episodes match this filter.</string>
+    <string name="podcast_subscribe">Subscribe</string>
+    <string name="podcast_subscribed">Subscribed</string>
+    <string name="podcast_auto_download">Auto-download</string>
+    <string name="podcast_mark_played">Mark played</string>
+    <string name="podcast_mark_unplayed">Mark unplayed</string>
+    <string name="podcast_played_badge">Played</string>
+    <string name="podcast_resume_label">Resume %1$s</string>
+    <string name="podcast_speed_label">Show playback speed</string>
+
+    <!-- Phase 9 Featured, Decorative Clips, Audio Output, Notification Actions, Deep Links & OEM Battery -->
+    <string name="notif_action_like">Like</string>
+    <string name="notif_action_unlike">Unlike</string>
+    <string name="action_refresh">Refresh</string>
+
+    <string name="featured_status_live">Live Featured · YT Music</string>
+    <string name="featured_status_offline">Offline · Sample Highlights</string>
+    <string name="featured_filter_all">All</string>
+    <string name="featured_filter_playlists">Playlists</string>
+    <string name="featured_filter_albums">Albums</string>
+    <string name="featured_filter_tracks">Tracks</string>
+    <string name="featured_empty_msg">No featured highlights match this filter.</string>
+    <string name="cd_refresh_featured">Refresh featured sections</string>
+
+    <string name="setting_clips_mode_off">Off</string>
+    <string name="setting_clips_mode_wifi">Wi-Fi only</string>
+    <string name="setting_clips_mode_always">Always (360p mobile cap)</string>
+    <string name="setting_clips_audio_sync_title">Sync decorative clip to track timeline</string>
+    <string name="setting_clips_audio_sync_desc">Re-align clip loop if drift exceeds 300ms</string>
+
+    <string name="cache_clip_title">Animated clip cache (LRU)</string>
+    <string name="cache_clip_desc">Dedicated ~100 MB LRU cache for muted decorative full-player clips</string>
+    <string name="action_clear_clip_cache">Clear clip cache</string>
+    <string name="cache_clip_cleared">Animated clip cache cleared</string>
+
+    <string name="setting_lock_cover_title">Show cover art on lock screen</string>
+    <string name="setting_lock_cover_desc">Expose track artwork in system MediaSession and lock screen controls</string>
+    <string name="setting_resume_bt_title">Resume on wired or Bluetooth connect</string>
+    <string name="setting_resume_bt_desc">Automatically resume playback when headphones or a Bluetooth audio device connect</string>
+    <string name="setting_start_playing_title">Start playing on launch</string>
+    <string name="setting_start_playing_desc">Automatically resume your last queue when Cadence starts</string>
+    <string name="setting_keep_playing_title">Keep playing when removed from recents</string>
+    <string name="setting_keep_playing_desc">Keep background playback service running after swiping Cadence from recents</string>
+
+    <string name="output_picker_title">Audio output device</string>
+    <string name="output_picker_subtitle">Choose preferred audio route for Cadence playback</string>
+    <string name="output_picker_system_default">System default route</string>
+    <string name="output_picker_system_default_desc">Follow active Android AudioManager routing</string>
+    <string name="output_picker_none">No dedicated external output devices detected</string>
+    <string name="output_picker_open_system_bluetooth">Open Bluetooth settings</string>
+    <string name="output_picker_open_button">Select audio output</string>
+    <string name="output_picker_active_device_fmt">Preferred output: %1$s</string>
+    <string name="cd_audio_output">Select audio output device</string>
+
+    <string name="battery_opt_title">Battery Optimization &amp; Background Audio</string>
+    <string name="battery_opt_desc">Exempt Cadence from aggressive battery throttling so screen-off playback stays uninterrupted.</string>
+    <string name="battery_opt_exempt">Unrestricted · Battery optimization disabled</string>
+    <string name="battery_opt_restricted">Optimized · Background playback may be throttled</string>
+    <string name="battery_opt_manufacturer_fmt">Detected device: %1$s</string>
+    <string name="action_request_battery_exempt">Allow unrestricted background</string>
+    <string name="action_open_app_battery_settings">App battery settings</string>
+    <string name="oem_help_heading">Manufacturer-specific instructions</string>
+
+    <string name="deeplink_unhandled_msg">Unable to open link in Cadence</string>
+
+    <!-- Phase 10 Widget, Network Hardening, Updater, Scrobble, Diagnostics & Licenses -->
+    <string name="widget_name">Cadence Player</string>
+    <string name="widget_description">Audio playback controls for Cadence</string>
+    <string name="widget_artwork_cd">Current track artwork</string>
+    <string name="widget_idle_title">Cadence</string>
+    <string name="widget_idle_subtitle">Tap to open music library</string>
+    <string name="playback_network_paused_notice">Network connection lost — playback paused and will resume automatically when online.</string>
+
+    <string name="diagnostics_title">Diagnostics</string>
+    <string name="diagnostics_subtitle">Build, audio path, hardware codecs, and sanitized runtime trace logs (never transmitted).</string>
+    <string name="diagnostics_build_card_title">Build &amp; Environment</string>
+    <string name="diagnostics_audio_card_title">Audio Engine &amp; HAL</string>
+    <string name="diagnostics_codecs_card_title">Audio Decoders (%1$d)</string>
+    <string name="diagnostics_logs_card_title">Sanitized Trace Logs (%1$d)</string>
+    <string name="diagnostics_logs_empty">No runtime events logged yet.</string>
+    <string name="diagnostics_action_refresh">Refresh</string>
+    <string name="diagnostics_action_clear_logs">Clear logs</string>
+    <string name="diagnostics_action_export">Export log bundle</string>
+    <string name="diagnostics_export_success">Sanitized diagnostics bundle saved.</string>
+    <string name="diagnostics_export_failed">Unable to export diagnostics: %1$s</string>
+
+    <string name="licenses_title">Open-Source Licenses</string>
+    <string name="licenses_gpl_heading">GPL-3.0-or-later &amp; ViMusic Compatibility</string>
+    <string name="licenses_gpl_summary">Cadence is free software distributed under the GNU General Public License v3.0 or later. Architectural inspiration draws from ViMusic queue/library ergonomics with zero copied proprietary or upstream closed-source code.</string>
+    <string name="licenses_filter_all">All</string>
+    <string name="licenses_filter_core">Project &amp; GPL</string>
+    <string name="licenses_filter_android">Android</string>
+    <string name="licenses_filter_python">Python</string>
+    <string name="licenses_filter_rust">Rust</string>
+
+    <string name="lastfm_card_title">Last.fm Scrobbling (Optional)</string>
+    <string name="lastfm_card_desc">Off by default. Session keys are encrypted inside Android Keystore and offline scrobbles queue safely on-device.</string>
+    <string name="lastfm_enable_toggle">Enable Last.fm scrobbling</string>
+    <string name="lastfm_status_connected_fmt">Connected as %1$s · %2$d queued offline</string>
+    <string name="lastfm_status_signed_out">Not signed in · %1$d queued</string>
+    <string name="lastfm_keys_missing_notice">Last.fm API keys not configured in Secrets; set LASTFM_API_KEY and LASTFM_API_SECRET to sign in.</string>
+    <string name="lastfm_username_hint">Last.fm username</string>
+    <string name="lastfm_password_hint">Password</string>
+    <string name="lastfm_action_sign_in">Sign in</string>
+    <string name="lastfm_action_sign_out">Sign out</string>
+    <string name="lastfm_action_flush_queue">Flush queue</string>
+
+    <string name="ytm_sync_card_title">YT Music Account Sync (Optional)</string>
+    <string name="ytm_sync_card_desc">Off by default. Browser session cookies are encrypted in Android Keystore on-device, never logged, and never auto-uploaded.</string>
+    <string name="ytm_sync_enable_toggle">Enable YT Music library sync</string>
+    <string name="ytm_sync_status_configured_fmt">Encrypted session saved (%1$s)</string>
+    <string name="ytm_sync_status_empty">No encrypted session cookie stored</string>
+    <string name="ytm_sync_cookie_hint">Session cookie header (stored locally in Keystore)</string>
+    <string name="ytm_sync_label_hint">Account label (optional)</string>
+    <string name="ytm_sync_action_save">Encrypt &amp; Save</string>
+    <string name="ytm_sync_action_clear">Remove cookie</string>
+
+    <string name="updater_card_title">App Releases &amp; Verification</string>
+    <string name="updater_card_desc">Checks GitHub Releases over HTTPS and verifies both SHA-256 digest and APK signing certificate fingerprint before installing.</string>
+    <string name="updater_repo_hint">GitHub repository (owner/repo)</string>
+    <string name="updater_action_check">Check for updates</string>
+    <string name="updater_action_download_verify">Download &amp; verify APK</string>
+    <string name="updater_action_install">Install verified APK</string>
+    <string name="updater_status_checking">Checking GitHub Releases…</string>
+    <string name="updater_status_up_to_date_fmt">Up to date (v%1$s)</string>
+    <string name="updater_status_available_fmt">Release v%1$s available (SHA-256 verified)</string>
+    <string name="updater_status_ready_fmt">Verified APK ready (%1$s…)</string>
+
+    <string name="extractor_card_title">Audio Extractor Rules (Declarative JSON)</string>
+    <string name="extractor_card_desc">Updates client metadata and audio-only itag preferences via SHA-256 verified JSON without dynamic executable code loading.</string>
+    <string name="extractor_version_fmt">Active bundle v%1$d · %2$s (%3$s…)</string>
+    <string name="extractor_action_update">Refresh JSON rules</string>
+    <string name="extractor_action_reset">Reset defaults</string>
+
+    <string name="about_open_diagnostics">Diagnostics &amp; Trace Logs</string>
+    <string name="about_open_licenses">Open-Source Licenses</string>
+</resources>

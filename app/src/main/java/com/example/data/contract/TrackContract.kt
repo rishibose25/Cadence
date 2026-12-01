@@ -1,0 +1,326 @@
+package com.example.data.contract
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+const val CONTRACT_VERSION = "1.0.0"
+
+@Serializable
+enum class SourceType {
+    @SerialName("youtube_music")
+    YOUTUBE_MUSIC,
+
+    @SerialName("licensed_catalog")
+    LICENSED_CATALOG,
+
+    @SerialName("local")
+    LOCAL,
+}
+
+@Serializable
+enum class ResultType {
+    @SerialName("song")
+    SONG,
+
+    @SerialName("album")
+    ALBUM,
+
+    @SerialName("artist")
+    ARTIST,
+
+    @SerialName("playlist")
+    PLAYLIST,
+
+    @SerialName("podcast_show")
+    PODCAST_SHOW,
+
+    @SerialName("podcast_episode")
+    PODCAST_EPISODE,
+
+    @SerialName("video")
+    VIDEO,
+}
+
+@Serializable
+enum class StreamQuality {
+    @SerialName("low")
+    LOW,
+
+    @SerialName("normal")
+    NORMAL,
+
+    @SerialName("high")
+    HIGH,
+
+    @SerialName("best")
+    BEST,
+}
+
+@Serializable
+data class ArtistRefDto(
+    val id: String? = null,
+    val name: String,
+)
+
+@Serializable
+data class AlbumRefDto(
+    val id: String? = null,
+    val title: String,
+    val year: Int? = null,
+    @SerialName("artwork_url")
+    val artworkUrl: String? = null,
+)
+
+@Serializable
+data class TrackDto(
+    val id: String,
+    val source: SourceType,
+    @SerialName("source_id")
+    val sourceId: String,
+    @SerialName("result_type")
+    val resultType: ResultType = ResultType.SONG,
+    val title: String,
+    val artists: List<ArtistRefDto> = emptyList(),
+    val album: AlbumRefDto? = null,
+    @SerialName("duration_seconds")
+    val durationSeconds: Int? = null,
+    @SerialName("artwork_url")
+    val artworkUrl: String? = null,
+    @SerialName("is_explicit")
+    val isExplicit: Boolean = false,
+    @SerialName("is_audio_only")
+    val isAudioOnly: Boolean = true,
+    @SerialName("badge_label")
+    val badgeLabel: String? = null,
+    @SerialName("playback_uri")
+    val playbackUri: String? = null,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+@Serializable
+data class SearchResponseDto(
+    val query: String,
+    @SerialName("filter_category")
+    val filterCategory: String = "songs",
+    val items: List<TrackDto> = emptyList(),
+    @SerialName("continuation_token")
+    val continuationToken: String? = null,
+    @SerialName("music_filter_applied")
+    val musicFilterApplied: Boolean = true,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+@Serializable
+data class PlaylistSummaryDto(
+    val id: String,
+    val source: SourceType,
+    @SerialName("source_id")
+    val sourceId: String,
+    val title: String,
+    val description: String? = null,
+    @SerialName("track_count")
+    val trackCount: Int = 0,
+    @SerialName("artwork_url")
+    val artworkUrl: String? = null,
+    val tracks: List<TrackDto> = emptyList(),
+    @SerialName("music_filter_applied")
+    val musicFilterApplied: Boolean = true,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+@Serializable
+data class AlbumDetailResponseDto(
+    val id: String,
+    val source: SourceType,
+    @SerialName("source_id")
+    val sourceId: String,
+    val title: String,
+    val artists: List<ArtistRefDto> = emptyList(),
+    val year: Int? = null,
+    @SerialName("artwork_url")
+    val artworkUrl: String? = null,
+    val description: String? = null,
+    val tracks: List<TrackDto> = emptyList(),
+    @SerialName("other_versions")
+    val otherVersions: List<AlbumRefDto> = emptyList(),
+    @SerialName("music_filter_applied")
+    val musicFilterApplied: Boolean = true,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+@Serializable
+data class ArtistDetailResponseDto(
+    val id: String,
+    val source: SourceType,
+    @SerialName("source_id")
+    val sourceId: String,
+    val name: String,
+    val description: String? = null,
+    @SerialName("subscribers_label")
+    val subscribersLabel: String? = null,
+    @SerialName("artwork_url")
+    val artworkUrl: String? = null,
+    @SerialName("top_tracks")
+    val topTracks: List<TrackDto> = emptyList(),
+    val albums: List<AlbumRefDto> = emptyList(),
+    @SerialName("related_artists")
+    val relatedArtists: List<ArtistRefDto> = emptyList(),
+    @SerialName("music_filter_applied")
+    val musicFilterApplied: Boolean = true,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+@Serializable
+data class StreamResolutionDto(
+    @SerialName("track_id")
+    val trackId: String,
+    val source: SourceType,
+    @SerialName("source_id")
+    val sourceId: String,
+    @SerialName("audio_only")
+    val audioOnly: Boolean = true,
+    @SerialName("stream_url")
+    val streamUrl: String? = null,
+    @SerialName("expires_at_epoch_ms")
+    val expiresAtEpochMs: Long? = null,
+    val codec: String? = null,
+    @SerialName("bitrate_kbps")
+    val bitrateKbps: Int? = null,
+    val quality: StreamQuality = StreamQuality.HIGH,
+    @SerialName("requires_client_resolver")
+    val requiresClientResolver: Boolean = true,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+@Serializable
+data class HealthResponseDto(
+    val status: String,
+    val service: String,
+    val version: String,
+    @SerialName("contract_version")
+    val contractVersion: String,
+    @SerialName("music_filter_active")
+    val musicFilterActive: Boolean,
+    @SerialName("database_configured")
+    val databaseConfigured: Boolean,
+    @SerialName("redis_configured")
+    val redisConfigured: Boolean,
+)
+
+@Serializable
+data class PodcastEpisodeDto(
+    val id: String,
+    val source: SourceType = SourceType.YOUTUBE_MUSIC,
+    @SerialName("source_id")
+    val sourceId: String,
+    @SerialName("show_id")
+    val showId: String,
+    @SerialName("show_title")
+    val showTitle: String,
+    val title: String,
+    val description: String? = null,
+    @SerialName("published_label")
+    val publishedLabel: String? = null,
+    @SerialName("duration_seconds")
+    val durationSeconds: Int? = null,
+    @SerialName("artwork_url")
+    val artworkUrl: String? = null,
+    @SerialName("is_audio_only")
+    val isAudioOnly: Boolean = true,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+@Serializable
+data class PodcastShowSummaryDto(
+    val id: String,
+    val source: SourceType = SourceType.YOUTUBE_MUSIC,
+    @SerialName("source_id")
+    val sourceId: String,
+    val title: String,
+    val host: String? = null,
+    val description: String? = null,
+    @SerialName("artwork_url")
+    val artworkUrl: String? = null,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+@Serializable
+data class PodcastSearchResponseDto(
+    val query: String,
+    val shows: List<PodcastShowSummaryDto> = emptyList(),
+    val episodes: List<PodcastEpisodeDto> = emptyList(),
+    @SerialName("podcast_isolation_active")
+    val podcastIsolationActive: Boolean = true,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+@Serializable
+data class PodcastShowDetailDto(
+    val id: String,
+    val source: SourceType = SourceType.YOUTUBE_MUSIC,
+    @SerialName("source_id")
+    val sourceId: String,
+    val title: String,
+    val host: String? = null,
+    val description: String? = null,
+    @SerialName("artwork_url")
+    val artworkUrl: String? = null,
+    val episodes: List<PodcastEpisodeDto> = emptyList(),
+    @SerialName("podcast_isolation_active")
+    val podcastIsolationActive: Boolean = true,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+@Serializable
+data class FeaturedSectionDto(
+    val id: String,
+    val title: String,
+    val kind: String = "playlists",
+    val items: List<TrackDto> = emptyList(),
+)
+
+@Serializable
+data class FeaturedResponseDto(
+    val sections: List<FeaturedSectionDto> = emptyList(),
+    @SerialName("music_filter_applied")
+    val musicFilterApplied: Boolean = true,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+@Serializable
+data class ClipResolutionDto(
+    @SerialName("track_id")
+    val trackId: String,
+    val source: SourceType = SourceType.YOUTUBE_MUSIC,
+    @SerialName("source_id")
+    val sourceId: String,
+    @SerialName("video_only")
+    val videoOnly: Boolean = true,
+    @SerialName("clip_url")
+    val clipUrl: String? = null,
+    @SerialName("max_height")
+    val maxHeight: Int = 480,
+    val width: Int? = null,
+    val height: Int? = null,
+    @SerialName("mime_type")
+    val mimeType: String? = null,
+    @SerialName("loop_start_ms")
+    val loopStartMs: Long = 0L,
+    @SerialName("loop_end_ms")
+    val loopEndMs: Long = 8000L,
+    @SerialName("expires_at_epoch_ms")
+    val expiresAtEpochMs: Long? = null,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)

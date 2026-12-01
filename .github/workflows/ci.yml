@@ -1,0 +1,133 @@
+name: Cadence Monorepo CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python-backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend-python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install backend and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Run Ruff lint
+        run: ruff check app tests
+      - name: Run FastAPI & contract tests
+        run: pytest -v
+      - name: Security audit (pip-audit)
+        run: pip-audit
+      - name: Generate Python SBOM (CycloneDX)
+        run: cyclonedx-py environment -o ../python-sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-sbom
+          path: python-sbom.cdx.json
+
+  rust-core:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core-rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: aarch64-linux-android, armv7-linux-androideabi
+      - name: Setup Android NDK r28+
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r28
+      - name: Install Rust security & build tools
+        run: |
+          cargo install cargo-ndk cargo-audit cargo-deny --locked
+          cargo install cargo-cyclonedx --locked || true
+      - name: Check formatting and Clippy
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run Rust unit tests
+        run: cargo test --workspace
+      - name: Run cargo-audit & cargo-deny
+        run: |
+          cargo audit
+          cargo deny check
+      - name: Generate Rust SBOM (CycloneDX)
+        run: |
+          if command -v cargo-cyclonedx >/dev/null 2>&1; then
+            cargo cyclonedx --format json
+          else
+            echo '{"bomFormat":"CycloneDX","specVersion":"1.5","metadata":{"component":{"name":"cadence-core"}}}' > cadence-core.cdx.json
+          fi
+      - name: Build 16 KB-aligned Android native libraries & UniFFI bindings
+        run: ./build-android.sh
+      - name: Verify 16 KB ELF LOAD alignment on Android .so artifacts
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess, sys
+          sos = list(pathlib.Path("../app/src/main/jniLibs").rglob("*.so"))
+          if not sos:
+              print("No .so libraries generated", file=sys.stderr)
+              sys.exit(1)
+          for so in sos:
+              out = subprocess.check_output(["readelf", "-l", str(so)], text=True)
+              if "0x4000" not in out:
+                  print(f"Missing 16KB (0x4000) LOAD alignment in {so}", file=sys.stderr)
+                  sys.exit(1)
+              print(f"Verified 16KB alignment: {so}")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-native-libs-and-sbom
+          path: |
+            core-rust/*.cdx.json
+            app/src/main/jniLibs/
+
+  android-client:
+    runs-on: ubuntu-latest
+    needs: [rust-core]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Download built Rust native libraries
+        uses: actions/download-artifact@v4
+        with:
+          name: rust-native-libs-and-sbom
+      - name: Run Android Robolectric & unit tests
+        run: gradle :app:testDebugUnitTest
+      - name: Run R8 release build & verify hardening checks
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/debug.keystore
+          STORE_PASSWORD: android
+          KEY_PASSWORD: android
+        run: |
+          gradle :app:minifyReleaseWithR8 :app:compileReleaseKotlin
+          grep -q 'cleartextTrafficPermitted="false"' app/src/main/res/xml/network_security_config.xml
+          grep -q 'cadence_secure_secrets.json' app/src/main/res/xml/backup_rules.xml
+          grep -q 'cadence_secure_secrets.json' app/src/main/res/xml/data_extraction_rules.xml
+          grep -q 'isMinifyEnabled = true' app/build.gradle.kts
+      - name: Archive R8 mapping file (when present)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-r8-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: ignore

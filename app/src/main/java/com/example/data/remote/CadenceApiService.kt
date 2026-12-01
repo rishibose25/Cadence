@@ -1,0 +1,91 @@
+package com.example.data.remote
+
+import com.example.data.contract.AlbumDetailResponseDto
+import com.example.data.contract.ArtistDetailResponseDto
+import com.example.data.contract.ClipResolutionDto
+import com.example.data.contract.FeaturedResponseDto
+import com.example.data.contract.HealthResponseDto
+import com.example.data.contract.PlaylistSummaryDto
+import com.example.data.contract.PodcastSearchResponseDto
+import com.example.data.contract.PodcastShowDetailDto
+import com.example.data.contract.SearchResponseDto
+import com.example.data.contract.StreamResolutionDto
+import com.example.data.contract.TrackDto
+import retrofit2.http.GET
+import retrofit2.http.Path
+import retrofit2.http.Query
+
+/**
+ * Retrofit HTTPS API contract mirroring `backend-python/app/routers/`.
+ */
+interface CadenceApiService {
+    @GET("health")
+    suspend fun getHealth(): HealthResponseDto
+
+    @GET("search")
+    suspend fun searchCatalog(
+        @Query("q") query: String,
+        @Query("category") category: String = "songs",
+        @Query("include_music_videos") includeMusicVideos: Boolean = false,
+    ): SearchResponseDto
+
+    @GET("catalog/quick-picks")
+    suspend fun getQuickPicks(
+        @Query("limit") limit: Int = 12,
+    ): SearchResponseDto
+
+    @GET("catalog/featured")
+    suspend fun getFeaturedCatalog(
+        @Query("limit_per_section") limitPerSection: Int = 12,
+    ): FeaturedResponseDto
+
+    @GET("catalog/clip/{track_id}")
+    suspend fun resolveDecorativeClip(
+        @Path("track_id") trackId: String,
+        @Query("max_height") maxHeight: Int = 480,
+    ): ClipResolutionDto
+
+    @GET("catalog/tracks/{track_id}")
+    suspend fun getTrackMetadata(
+        @Path("track_id") trackId: String,
+    ): TrackDto
+
+    @GET("catalog/albums/{album_id}")
+    suspend fun getAlbumDetail(
+        @Path("album_id") albumId: String,
+    ): AlbumDetailResponseDto
+
+    @GET("catalog/artists/{artist_id}")
+    suspend fun getArtistDetail(
+        @Path("artist_id") artistId: String,
+    ): ArtistDetailResponseDto
+
+    @GET("catalog/radio/{track_id}")
+    suspend fun getRadioQueue(
+        @Path("track_id") trackId: String,
+        @Query("limit") limit: Int = 25,
+    ): SearchResponseDto
+
+    @GET("playlists/{playlist_id}")
+    suspend fun getPlaylist(
+        @Path("playlist_id") playlistId: String,
+    ): PlaylistSummaryDto
+
+    @GET("podcasts/search")
+    suspend fun searchPodcasts(
+        @Query("q") query: String,
+        @Query("limit") limit: Int = 20,
+    ): PodcastSearchResponseDto
+
+    @GET("podcasts/{show_id}")
+    suspend fun getPodcastShow(
+        @Path("show_id") showId: String,
+        @Query("limit") limit: Int = 30,
+    ): PodcastShowDetailDto
+
+    @GET("stream/{track_id}")
+    suspend fun resolveStream(
+        @Path("track_id") trackId: String,
+        @Query("quality") quality: String = "high",
+    ): StreamResolutionDto
+}

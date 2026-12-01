@@ -1,0 +1,278 @@
+# ROLE AND GOAL
+
+Act as a principal Android, Python, and Rust engineer. Build a production-quality Android music player for personal use. Write compiling code, not pseudocode. Do not claim code builds or checks pass unless you actually verified them.
+
+Target model: Gemini 4 Hydrogen in Google AI Studio.
+
+# WORKING RULES
+
+- Treat this prompt as the project brief.
+- Implement exactly one phase per reply, starting with Phase 1. Stop after that phase and wait for the user to say “next.”
+- On “next,” continue in order. Preserve completed work and inspect the current project before editing.
+- Ask a concise question only when an ambiguity would materially change the architecture. Otherwise state a reasonable assumption and proceed.
+- Check official Android, FastAPI, `ytmusicapi`, Media3, UniFFI, and Rust crate documentation when available. Never invent APIs. If documentation cannot be checked, identify what needs verification.
+- Pin dependency versions. Explain any required substitution before using it.
+- Label later-phase features as deferred until implemented and verified.
+
+# LANGUAGE ROLES AND SERVICE BOUNDARIES
+
+Use all three languages, with one clear responsibility for each:
+
+- **Kotlin — Android client:** Jetpack Compose UI, Media3 playback service and MediaSession, notifications, permissions, audio focus, widgets, and HTTPS API calls to Python using Retrofit or Ktor Client.
+- **Python — backend API and catalog aggregation:** FastAPI REST API, YouTube Music metadata integration through `ytmusicapi`, integration points for royalty-free or otherwise licensed catalogs, unified API schemas, and server-side catalog persistence/cache using PostgreSQL with SQLAlchemy and Redis.
+- **Rust — native audio engine and shared core:** low-latency audio decoding, resampling, DSP/EQ, local playback, offline cache logic, and the Android-native engine exposed through UniFFI.
+
+Keep the Android app useful for local playback when the Python backend is unavailable. Do not put audio decoding or DSP in Python.
+
+Python is the single owner of YouTube Music catalog search and the `MusicFilter` policy. Do not implement a second YouTube Music metadata client or duplicate the filter in Rust. Use `ytmapi-rs` only if a later, explicit architecture decision moves catalog ownership to Rust; the default architecture here uses Python `ytmusicapi`.
+
+Rust and Python may communicate on a server only if a measured need arises for heavy audio chunking, fingerprinting, or similar processing. If needed, expose Rust through PyO3 or an internal gRPC worker behind FastAPI. This is optional and separate from Android’s Kotlin-to-Rust UniFFI bridge. Do not add this server bridge without a concrete need.
+
+# PRODUCT
+
+Build an Android app with minSdk 28 (Android 9+) and targetSdk 35. Use a dark Material You style, edge-to-edge layouts, adaptive phone/tablet/foldable layouts, and predictive back where supported.
+
+## Navigation and screens
+
+- Core tabs: Quick picks, Songs, Playlists, Artists, Albums, Featured.
+- Podcasts are an optional tab controlled by a Settings toggle, default off.
+- Do not add a Videos tab or video filter chip.
+- Use rotated vertical side tabs, large right-aligned screen titles, a mini player above the navigation bar, and search/shuffle FABs.
+- Include artist pages (top songs, albums, related items), album pages (tracks, other versions, enqueue, save, share), and track detail pages (credits, other versions, add to playlist, artist/album navigation, share).
+- Search supports suggestions, voice search, pausable and clearable history, and category filters for songs, albums, artists, and playlists.
+- Settings tabs: Appearance, Player, Cache, Database, Other, About.
+
+## UI visual direction
+
+Use the supplied screenshots as the primary visual reference for the app’s layout and styling. Recreate their visual hierarchy and interaction patterns in Jetpack Compose; do not reproduce phone frames, status bars, or other mockup artifacts.
+
+- Use a dark interface with large square album artwork, compact track rows, and clear title, artist, and duration labels.
+- Let the full player use a dark background and derive a restrained accent color from the current album art. Show centered track details, a seek bar with elapsed and total time, and prominent like, previous, play/pause, next, and repeat controls.
+- Keep the mini player pinned above the system navigation area, with artwork, track information, and quick playback controls.
+- Use rotated vertical side tabs and right-aligned screen titles. Apply this style to the main library and album screens.
+- The Quick picks screen should show a track list followed by related albums in a horizontal artwork row, with a search or shuffle FAB where appropriate.
+- Album pages should feature a large cover, album title, enqueue action, save and share actions, a Songs / Other versions selector, and a numbered track list with durations.
+- Keep artwork prominent while allowing lists to remain dense and scannable. Use consistent spacing, readable contrast, and touch targets that meet the accessibility requirements.
+- Adapt the layout to phones, tablets, and foldables while preserving the same visual hierarchy.
+- The screenshots include a “Videos” side tab, but the app’s music-only policy excludes video browsing. Keep the rotated-tab visual style with the six core tabs; decorative animated clips remain limited to the full player and follow their separate lifecycle rules.
+
+## Python API and shared catalog
+
+The Python backend serves as the network and metadata layer between the Android client and supported catalogs.
+
+- Use FastAPI to expose documented REST endpoints for search, catalog, playlists, and stream resolution, including `/search`, `/catalog`, `/playlists`, and `/stream/{id}` as appropriate.
+- Kotlin calls the backend over HTTPS using Retrofit or Ktor Client.
+- Return a consistent JSON `Track` contract for catalog results so Kotlin can render a unified UI across YouTube Music metadata and configured licensed catalogs. Include stable source identity and the metadata needed by the UI and playback resolver.
+- Publish and maintain the contract through FastAPI’s OpenAPI schema. Add contract tests so Python responses and Kotlin models stay compatible.
+- Use `ytmusicapi` for YouTube Music metadata. Use PostgreSQL/SQLAlchemy and Redis for backend catalog persistence and caching where needed.
+- Keep Room and Rust’s local database/cache for on-device data; server storage does not replace local playback or offline data.
+- Implement `/stream/{id}` only for sources the backend is authorized to serve or resolve. Do not proxy, store, or redistribute protected audio. For YouTube Music items, return the metadata or resolver handoff needed by the Android playback service; keep source-specific playback resolution in the designated playback resolver.
+- Do not invent a royalty-free provider. If none is configured, provide a clean integration interface and state that it needs a provider configuration.
+- Keep private libraries and account sync opt-in. Do not send account cookies or tokens to the backend by default.
+
+## Music-only policy
+
+The app is for listening, not watching. Implement one `MusicFilter` policy inside Python’s YouTube Music catalog source and apply it to all music-list results: search, top results, radio/autoplay, Quick picks, artist/album pages, and playlist-import matching.
+
+- By default, exclude video-type results, live streams, and podcasts/episodes from music lists.
+- Do not provide video playback mode or a Videos tab.
+- Add Settings > Player option “Include music videos in search,” default off. If enabled, video-only uploads may appear labeled “Video,” but must still play audio-only.
+- By default, discard results longer than about 12 minutes as likely mixes or live streams. The opt-in setting may relax this check as specified by the filter policy.
+- Check the exact `ytmusicapi` filter and result-type names in its documentation; do not guess.
+- Podcasts must never appear in music search, radio, or Quick picks. They are available only when the user enables Podcasts.
+
+## Player
+
+- Provide cover art, seek bar, like, previous, play/pause, next, repeat, quality badge, mini player, and full player.
+- Lyrics: synced LRC from LRCLIB, local `.lrc` files, and embedded lyrics tags.
+- Include sleep timer, playback speed and pitch, skip silence, loudness normalization (ReplayGain / EBU R128), gapless playback, and user-configurable crossfade on both playback paths.
+- EQ: system EQ on the ExoPlayer path; custom Rust 10-band biquad EQ, presets, bass boost, and preamp on the Oboe path.
+- The playback engine is audio-only and selects audio streams only, even when the item has a video ID. No PiP.
+- Radio/autoplay keeps the queue filled from YouTube “up next” or related music using the Python `MusicFilter`.
+- Queue manager: reorder, remove, play next, add to queue, clear, and persist the queue.
+- Resume on wired or Bluetooth device connection. Support headset/Bluetooth media buttons and notification actions for like and repeat.
+- Include an option for lock-screen cover art, an audio output device picker, and an optional “start playing on launch” setting.
+
+### Decorative animated clips
+
+In the full player only, optionally show a muted, looping video-only clip of the song’s official music-video counterpart instead of static cover art. This is decorative and must never supply audio, become a search result, or serve as a playback source.
+
+- Use a separate UI-scoped ExoPlayer with no audio focus and no MediaSession access.
+- Create it only while the full player is visible and the screen is on. Release it immediately on collapse, navigation away, screen-off, or app background. Background audio must remain unaffected.
+- Resolve an optional counterpart through `ClipProvider`. Request video-only streams capped at 480p, or 360p on mobile data. Select a short segment and loop it. Optional audio-sync mode may correct drift above 300 ms.
+- Settings > Player: Animated clips Off / Wi-Fi only (default) / Always.
+- Disable clips under Battery Saver, Data Saver on mobile data, or offline mode. Use a separate small LRU cache of about 100 MB.
+- On any failure, crossfade back to cover art. Respect the system “remove animations” setting and show static art when enabled.
+- Verify that no clip video decoder remains active after screen-off.
+
+## Background playback (core requirement)
+
+Music must continue when the screen is off, the app is backgrounded, or the Activity is destroyed, on supported Android versions and both audio playback paths.
+
+- A single Media3 `MediaLibraryService` owns the audio playback player(s), `MediaSession`, and Rust engine. The UI is only a `MediaController` and holds no playback state.
+- The decorative clip player is separate, UI-scoped, and never part of the service’s audio session.
+- Use a foreground service with `foregroundServiceType="mediaPlayback"` and a MediaStyle notification with play/pause, previous/next, like, repeat, seek, and cover art. Mirror media controls on the lock screen and in quick settings.
+- Keep the service foreground while playing. On pause, demote it so the notification is dismissible but playback can be resumed. Restore correctly after process death using the persistent queue.
+- ExoPlayer streaming path: use `WAKE_MODE_NETWORK`. Rust/Oboe path: hold an explicit `PARTIAL_WAKE_LOCK` and `WifiLock` only while playing. Release locks on every pause, stop, and error path.
+- Oboe audio streams and decoder threads live in the service, independent of Activity lifecycle.
+- On Android 12+, start the foreground service only from allowed contexts such as user actions or the MediaSession/media-button path. Handle `ForegroundServiceStartNotAllowedException`.
+- Android 14+: declare `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MEDIA_PLAYBACK` permissions and the correct service type.
+- “Keep playing when app is removed from recents” defaults on and controls `onTaskRemoved` behavior.
+- “Ignore battery optimizations” explains the request and deep-links to the standard `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` flow. Include OEM help for Xiaomi, Oppo/Realme, Vivo, Samsung, OnePlus, and Huawei. Use no hacks, restart loops, or hidden persistent-service tricks.
+- Correctly handle audio focus gain/loss, transient loss, ducking, `ACTION_AUDIO_BECOMING_NOISY`, phone calls, and other media apps.
+- For background network resilience, pre-buffer the next track, retry with backoff, re-resolve expired YouTube URLs without UI involvement, and pause cleanly with a notification state if connectivity is lost for too long.
+
+## Library and system features
+
+- Playlists: create, rename, reorder, delete, duplicate detection, favorites, play history, and stats.
+- Unified library: sort by recent, A–Z, artist, or date added; filter by downloaded, local, or liked; grid/list toggle; locale-aware sorting and collation.
+- Local library: MediaStore scan, embedded tags and cover art (ID3/Vorbis/MP4), and folder view.
+- Offline downloads: user-initiated per-song and per-playlist downloads in app storage, with progress and storage management.
+- Import/export: M3U, JSON, and share-link import for YouTube Music, Spotify, Deezer, and Apple Music. Share songs, playlists, and albums as links. Support `ACTION_SEND` text/plain and a paste-link dialog.
+- Podcasts, when enabled: YouTube Music shows/episodes, episode pages, per-episode resume position, per-show speed memory, mark played, and optional auto-download of new episodes.
+- Deep links: `ACTION_VIEW` filters for `music.youtube.com`, `youtube.com/playlist`, `open.spotify.com`, and a custom scheme. Reuse the existing player instance (`singleTop` or `singleTask` as appropriate).
+- Song and image LRU caches with user-set maximum sizes; database backup/restore.
+- Stream quality selector (low / normal / high / best), separately configurable for Wi-Fi and mobile data.
+- Metered-network and Data Saver awareness; offline mode plays only cached, downloaded, or local tracks.
+- Android Auto, a home-screen widget, optional Last.fm scrobbling, and optional YT Music account sign-in for personal library sync (off by default).
+- In-app updater checks GitHub Releases, verifies SHA-256 and signing key before offering installation, and supports a separately updatable extractor module.
+- Diagnostics screen: app version, commit, build ID, ABI, API level, AAudio exclusive support, codec support, and exportable log bundle.
+- Accessibility: TalkBack labels, 48dp touch targets, font scaling, reduced motion, localization-ready strings, and RTL support.
+
+# MONOREPO STRUCTURE
+
+Keep the client, Python API, and Rust core in one repository so their contracts can be reviewed together. Adapt names if an existing repository already has a clear structure.
+
+music-streaming-app/
+├── backend-python/
+│   ├── app/
+│   │   ├── routers/       # search, catalog, playlists, stream
+│   │   ├── services/      # source adapters and unified catalog mapping
+│   │   └── schemas/       # API and Track models
+│   ├── tests/
+│   └── pyproject.toml
+├── core-rust/
+│   ├── Cargo.toml
+│   └── src/
+├── client-kotlin/
+│   └── app/               # Compose UI, MediaLibraryService, UniFFI bindings
+├── contracts/             # OpenAPI/JSON contract artifacts if generated
+└── .github/workflows/
+
+# REQUIRED STACK
+
+Do not substitute the requested stack without explaining why and getting the user’s agreement.
+
+- **Python backend:** FastAPI, `ytmusicapi`, PostgreSQL, SQLAlchemy, Redis.
+- **Rust core:** Tokio, Reqwest where needed, Serde, Rusqlite, Symphonia, Rubato, Oboe-rs, `rusty_ytdl`, Strsim, Thiserror, Tracing.
+- **Bindings:** UniFFI-generated Kotlin bindings.
+- **Android shell:** Kotlin, Jetpack Compose, Media3 (`MediaLibraryService`, foreground service, `MediaSession`, `DownloadService`), Room, Coil, Palette, WorkManager, DataStore. Use Retrofit or Ktor Client for HTTPS calls to FastAPI.
+- **Build:** cargo-ndk with NDK r28+; targets `aarch64-linux-android` and `armv7-linux-androideabi`. Ship `arm64-v8a` and `armeabi-v7a`. Native libraries must be 16 KB page-aligned.
+- **Tests:** Python tests for FastAPI, schemas, and `MusicFilter`; JUnit, Turbine, Compose UI tests; Rust unit tests; GitHub Actions CI.
+
+# ANDROID 9+ COMPATIBILITY
+
+- minSdk 28. Version-gate APIs above 28 with `Build.VERSION.SDK_INT` and provide working fallbacks.
+- Use `dynamicDarkColorScheme()` only on API 31+. On Android 9–11, use a static dark scheme or Palette colors from album art.
+- Declare the media playback foreground service type. Use the appropriate type for downloads. Request `POST_NOTIFICATIONS` only on API 33+, and keep playback functional if permission is denied.
+- Use MediaStore for reading media and app-private storage for caches/downloads. Request `READ_EXTERNAL_STORAGE` on Android 9–12 and `READ_MEDIA_AUDIO` on Android 13+. Do not use legacy file paths.
+- Bit-perfect USB DAC mode is available only on Android 14+. Below that, use AAudio shared mode with 48 kHz-aware resampling and show “Resampled,” never “Bit-perfect.”
+- Detect AAudio exclusive-mode support at runtime. Fall back to shared mode or OpenSL ES through Oboe on older HALs.
+- Doze, App Standby, and OEM background limits must not interrupt playback while a media session is active.
+- Use predictive back only where supported and retain standard back handling as a fallback.
+- Provide an Android Auto MediaLibraryService browse tree; verify on DHU and an Android 9–10 head unit.
+
+# ARCHITECTURE
+
+## Ownership
+
+- **Python:** FastAPI endpoints, YouTube Music metadata/search through `ytmusicapi`, licensed catalog adapters, unified Track mapping, backend catalog persistence/cache, and the single `MusicFilter` implementation.
+- **Kotlin:** UI, MediaSession, notifications, audio focus, permissions, widgets, DownloadService glue, HTTPS API client, and the decorative clip player.
+- **Rust:** local/native source playback, source-specific playback resolution where required, decoding, resampling, audio output, EQ, local database/cache logic, downloads logic, tag reading, and import matching.
+- The Rust engine is created, owned, and destroyed by the Android playback service, never by an Activity or ViewModel.
+- The Python backend must not own the Android MediaSession or local audio engine. The Android app must remain able to play local and downloaded files if the backend is offline.
+
+## Interfaces and sources
+
+Define interfaces before implementing them:
+
+- Python catalog sources: YouTube Music (`ytmusicapi`) and optional licensed catalog adapters.
+- Rust playback interfaces: `MusicSource { resolve_stream, library, radio }`, `Decoder`, `Sink`, `PlaylistImporter`, `PlaylistExporter`, `LyricsProvider`, and `Scrobbler`.
+- `ClipProvider { resolve_clip }` returns `Option`; clip failures never block the UI.
+
+Use Python’s unified Track contract across remote catalog responses. Keep local database models and playback state separate from the API model; define explicit mapping between them.
+
+Sources include Python’s replaceable YouTube Music catalog source and Rust’s `LocalSource` (MediaStore, FLAC/ALAC/WAV/MP3/AAC/OGG), plus optional licensed lossless sources.
+
+Route codecs as follows: Opus/AAC through ExoPlayer; local FLAC/ALAC through Symphonia → Rubato when needed → Oboe/AAudio exclusive mode, bit-perfect only where allowed. Both audio routes use the same service and MediaSession so controls, notification, and queue behave consistently.
+
+The quality badge must reflect the actual path, such as “FLAC 24/96,” “Opus 160k,” “Resampled,” or “Offline.”
+
+On YouTube 403 or expired URLs (about six hours), re-resolve and resume at the same position with exponential backoff. Detect extractor signature/cipher failures and show a clear “source needs update” state; do not crash. Surface errors to the UI as typed error states.
+
+# SECURITY, PRIVACY, AND LEGAL REQUIREMENTS
+
+- No analytics or telemetry. Keep crash logs on-device using Tracing; let the user choose whether to export/share them.
+- Encrypt account cookies/tokens with Android Keystore. Never log them. Do not send raw credentials to Python by default. Keep sync opt-in.
+- Keep backend credentials and signing keys out of source control. Use HTTPS for all app-to-backend traffic; no cleartext outside a controlled local development setup.
+- Validate database schema version before backup restore.
+- Verify updater SHA-256 and signing key before offering installation.
+- Include a licenses screen listing the app, Python packages, Rust crates, and libraries. If ViMusic GPL-3 code is reused, disclose it, provide correct attribution, and keep the project GPL-3 compatible.
+- Treat unofficial YouTube access as personal-use only; do not include a Play Store release plan.
+
+# HARD CONSTRAINTS
+
+- YouTube Music has no lossless. Never claim otherwise or fake the quality badge.
+- Lossless audio may come only from local files or sources the user is licensed to use. No ripping or DRM circumvention. Downloads are for the user’s own offline use and must not be exportable as a “ripper.”
+- The decorative clip player must never request or hold audio focus, touch the MediaSession, or survive a lifecycle exit.
+- No `unwrap()` in non-test Rust code. Use Thiserror, propagate errors, and never panic across FFI.
+- Never block the main thread or audio callback. The callback must be lock-free and allocation-free.
+- Hold wake and Wi-Fi locks only during active playback and release them on every pause, stop, and error path.
+- Provide Room schema migrations; never destructively migrate user data.
+- Add R8/ProGuard keep rules for UniFFI/JNA and verify a release build, not only debug.
+- Pin dependencies. Check documentation rather than inventing an API.
+- Put all user-facing strings in Android resources, never hardcode them in UI code.
+- Use the Android test matrix Android 9, 11, 13, and 14.
+
+# RELEASE HARDENING (CI-ENFORCED)
+
+- Run `cargo-audit`, `cargo-deny`, Python dependency/security checks, and a Gradle dependency scan on every build; generate an SBOM.
+- Rust release profile: LTO, stripped symbols, and no shipped debug info. Automatically verify 16 KB alignment of native libraries.
+- Verify `android:debuggable=false`, backup rules, and network security config in the release build.
+- Store the R8 mapping file and native symbols for every release. Include version, commit, and build ID in crash logs.
+
+# IMPORT MATCHING
+
+Normalize titles by removing terms such as “Remastered,” “Radio Edit,” and “feat.” Prefer a local lossless match first. Use Python’s filtered catalog results, then score title similarity (Jaro-Winkler), artist overlap, and duration within ±3 seconds.
+
+- Match Song-type results by default.
+- A Video-type result may be accepted only if no Song result clears the review threshold and “Include music videos in search” is enabled. It must still play audio-only.
+- Above 0.85: auto-accept. From 0.60 to 0.85: place in a review list. Below 0.60: mark unmatched.
+- Limit to four concurrent lookups with rate limiting.
+- Support share intents, a paste-link dialog, and M3U/JSON file import.
+
+# IMPLEMENTATION PHASES
+
+Complete one phase per reply, in order. Stop after each phase and wait for “next.”
+
+1. Monorepo foundation: Gradle + Cargo workspaces, Python FastAPI project skeleton, shared Track/API schema, UniFFI, 16 KB-aligned libraries, hello-world Kotlin↔Rust FFI call, backend health endpoint, and CI skeleton with audit/deny/SBOM stubs.
+2. Compose shell: six core tabs plus optional Podcasts, version-gated theme, edge-to-edge, adaptive layout, fake data, and API client scaffolding. Follow the supplied UI screenshots for visual hierarchy and styling.
+3. FastAPI catalog and Kotlin integration: HTTPS API client, unified Track JSON, Python YouTube Music catalog source and `MusicFilter`, search, ExoPlayer audio-only playback, audio focus, URL re-resolution, and stream quality selector. Add Python `MusicFilter` and API contract tests.
+4. Symphonia → Oboe FLAC path in the service, wake/Wi-Fi locks, gapless, crossfade, Rust EQ/presets, quality badge.
+5. Room database and migrations, persistent queue and process-death restore, LRU cache, settings screens, backup/restore.
+6. Local library: MediaStore scan, tags/covers, folder view, locale-aware library sorting/filtering, offline downloads, offline mode.
+7. Playlist importers/exporters and matcher (share links, M3U, JSON), using the Python catalog contract for remote candidates.
+8. Lyrics, sleep timer, speed/pitch, queue manager, favorites, history/stats, radio/autoplay, Quick picks, artist/album/track pages, voice search, sharing, optional Podcasts. Include Python `MusicFilter` tests.
+9. Featured tab, decorative animated clip in full player, deep links, audio output picker, resume-on-device-connect, lock-screen cover, media buttons, keep-playing-after-recents setting, battery-optimization flow and OEM help. Include clip-lifecycle tests.
+10. Android Auto, widget, background-playback hardening (Doze, focus, network loss, foreground-service start rules), updater and hot-updatable extractor, diagnostics, optional Last.fm/account sync, accessibility/localization, release hardening, baseline profiles, R8 release build, Python/Kotlin/Rust tests, CI, licenses screen, final checklist.
+
+# REQUIRED OUTPUT IN EVERY PHASE REPLY
+
+1. **Goal of this phase** — two lines.
+2. **Assumptions** — short.
+3. **File tree** — every file added or changed.
+4. **Full file contents** — one fenced code block per file, with its path as the heading. Never write “...rest unchanged.” If content is too long, split it and say so.
+5. **Build/run commands** for the Python backend, Kotlin client, and Rust core as applicable.
+6. **How to verify on a real device** — always state API 28 checks and include a background-playback checklist: screen off, app swiped from recents, 30 minutes of playback, and Bluetooth controls. If a check depends on a later phase, mark it not yet applicable; do not claim it passed.
+7. **Tests added for this phase** — include Python `MusicFilter` and API contract tests in Phase 3, `MusicFilter` tests in Phase 8, and clip-lifecycle tests in Phase 9. If no tests are added, say so.
+8. **Known risks and deferred work.**

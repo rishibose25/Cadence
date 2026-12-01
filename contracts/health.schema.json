@@ -1,0 +1,44 @@
+{
+  "properties": {
+    "contract_version": {
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "database_configured": {
+      "title": "Database Configured",
+      "type": "boolean"
+    },
+    "music_filter_active": {
+      "title": "Music Filter Active",
+      "type": "boolean"
+    },
+    "redis_configured": {
+      "title": "Redis Configured",
+      "type": "boolean"
+    },
+    "service": {
+      "title": "Service",
+      "type": "string"
+    },
+    "status": {
+      "enum": ["ok", "degraded"],
+      "title": "Status",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "service",
+    "version",
+    "contract_version",
+    "music_filter_active",
+    "database_configured",
+    "redis_configured"
+  ],
+  "title": "HealthResponse",
+  "type": "object"
+}

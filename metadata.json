@@ -1,0 +1,6 @@
+{
+  "name": "Cadence",
+  "description": "Personal audio-only music player with Kotlin/Compose, Python FastAPI catalog backend, and Rust/Oboe native audio core.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,251 @@
+package com.example.data.local.db
+
+import com.example.R
+import com.example.ui.model.RepeatMode
+import com.example.ui.model.UiAlbum
+import com.example.ui.model.UiPlaylist
+import com.example.ui.model.UiPodcastEpisode
+import com.example.ui.model.UiPodcastShow
+import com.example.ui.model.UiTrack
+
+fun TrackEntity.toUiTrack(): UiTrack = UiTrack(
+    id = id,
+    title = title,
+    artistId = artistId,
+    artistName = artistName,
+    albumId = albumId,
+    albumTitle = albumTitle,
+    durationSeconds = durationSeconds,
+    artworkRes = artworkRes.takeIf { it != 0 } ?: R.drawable.img_album_midnight_echo_1795789382133,
+    artworkUrl = artworkUrl,
+    trackNumber = trackNumber,
+    year = year,
+    qualityLabel = qualityLabel,
+    credits = credits,
+    isExplicit = isExplicit,
+)
+
+fun UiTrack.toTrackEntity(
+    isLiked: Boolean = false,
+    addedAtMs: Long = System.currentTimeMillis(),
+): TrackEntity {
+    val sourceName = when {
+        id.startsWith("local:") || qualityLabel.startsWith("Local") || qualityLabel.contains("FLAC") -> "local"
+        else -> "youtube_music"
+    }
+    return TrackEntity(
+        id = id,
+        source = sourceName,
+        sourceId = id.substringAfter(':'),
+        resultType = if (qualityLabel.equals("Video", ignoreCase = true)) "video" else "song",
+        title = title,
+        artistId = artistId,
+        artistName = artistName,
+        albumId = albumId,
+        albumTitle = albumTitle,
+        durationSeconds = durationSeconds,
+        artworkRes = artworkRes,
+        artworkUrl = artworkUrl,
+        trackNumber = trackNumber,
+        year = year,
+        qualityLabel = qualityLabel,
+        credits = credits,
+        isExplicit = isExplicit,
+        isLiked = isLiked,
+        addedAtMs = addedAtMs,
+    )
+}
+
+fun UiTrack.toQueueItemEntity(
+    positionIndex: Int,
+    addedAtMs: Long = System.currentTimeMillis(),
+): QueueItemEntity = QueueItemEntity(
+    positionIndex = positionIndex,
+    trackId = id,
+    title = title,
+    artistId = artistId,
+    artistName = artistName,
+    albumId = albumId,
+    albumTitle = albumTitle,
+    durationSeconds = durationSeconds,
+    artworkRes = artworkRes,
+    artworkUrl = artworkUrl,
+    year = year,
+    qualityLabel = qualityLabel,
+    isExplicit = isExplicit,
+    addedAtMs = addedAtMs,
+)
+
+fun QueueItemEntity.toUiTrack(): UiTrack = UiTrack(
+    id = trackId,
+    title = title,
+    artistId = artistId,
+    artistName = artistName,
+    albumId = albumId,
+    albumTitle = albumTitle,
+    durationSeconds = durationSeconds,
+    artworkRes = artworkRes.takeIf { it != 0 } ?: R.drawable.img_album_midnight_echo_1795789382133,
+    artworkUrl = artworkUrl,
+    trackNumber = positionIndex + 1,
+    year = year,
+    qualityLabel = qualityLabel,
+    credits = "",
+    isExplicit = isExplicit,
+)
+
+fun UiAlbum.toSavedAlbumEntity(nowMs: Long = System.currentTimeMillis()): SavedAlbumEntity =
+    SavedAlbumEntity(
+        albumId = id,
+        title = title,
+        artistId = artistId,
+        artistName = artistName,
+        year = year,
+        artworkRes = artworkRes,
+        artworkUrl = artworkUrl ?: tracks.firstOrNull()?.artworkUrl,
+        savedAtMs = nowMs,
+    )
+
+fun RepeatMode.toStoredName(): String = name
+
+fun String.toRepeatModeOrDefault(): RepeatMode =
+    RepeatMode.entries.firstOrNull { it.name.equals(this, ignoreCase = true) } ?: RepeatMode.OFF
+
+fun LocalTrackEntity.toUiTrack(): UiTrack = UiTrack(
+    id = id,
+    title = title,
+    artistId = artistId,
+    artistName = artistName,
+    albumId = albumId,
+    albumTitle = albumTitle,
+    durationSeconds = durationSeconds,
+    artworkRes = R.drawable.img_album_midnight_echo_1795789382133,
+    artworkUrl = artworkUri,
+    trackNumber = trackNumber,
+    year = year,
+    qualityLabel = qualityLabel,
+    credits = buildString {
+        append("Folder: ").append(folderPath)
+        if (sampleRateHz > 0) {
+            append(" · ").append(sampleRateHz / 1000).append(" kHz")
+        }
+        if (bitsPerSample > 0) {
+            append(" / ").append(bitsPerSample).append("-bit")
+        }
+    },
+    isExplicit = false,
+)
+
+fun UiTrack.toPlaylistTrackEntity(
+    playlistId: String,
+    positionIndex: Int,
+    addedAtMs: Long = System.currentTimeMillis(),
+): PlaylistTrackEntity = PlaylistTrackEntity(
+    playlistId = playlistId,
+    positionIndex = positionIndex,
+    trackId = id,
+    title = title,
+    artistId = artistId,
+    artistName = artistName,
+    albumId = albumId,
+    albumTitle = albumTitle,
+    durationSeconds = durationSeconds,
+    artworkRes = artworkRes,
+    artworkUrl = artworkUrl,
+    year = year,
+    qualityLabel = qualityLabel,
+    isExplicit = isExplicit,
+    addedAtMs = addedAtMs,
+)
+
+fun PlaylistTrackEntity.toUiTrack(): UiTrack = UiTrack(
+    id = trackId,
+    title = title,
+    artistId = artistId,
+    artistName = artistName,
+    albumId = albumId,
+    albumTitle = albumTitle,
+    durationSeconds = durationSeconds,
+    artworkRes = artworkRes.takeIf { it != 0 } ?: R.drawable.img_album_abyssal_bloom_1795789384016,
+    artworkUrl = artworkUrl,
+    trackNumber = positionIndex + 1,
+    year = year,
+    qualityLabel = qualityLabel,
+    credits = "",
+    isExplicit = isExplicit,
+)
+
+fun PlaylistEntity.toUiPlaylist(tracks: List<PlaylistTrackEntity>): UiPlaylist {
+    val uiTracks = tracks.sortedBy { it.positionIndex }.map { it.toUiTrack() }
+    val resolvedArtwork = artworkRes.takeIf { it != 0 }
+        ?: uiTracks.firstOrNull()?.artworkRes
+        ?: R.drawable.img_album_abyssal_bloom_1795789384016
+    return UiPlaylist(
+        id = id,
+        title = title,
+        subtitle = subtitle.ifBlank { "${uiTracks.size} tracks" },
+        artworkRes = resolvedArtwork,
+        artworkUrl = uiTracks.firstOrNull()?.artworkUrl,
+        tracks = uiTracks,
+    )
+}
+
+fun PodcastShowEntity.toUiPodcastShow(episodes: List<PodcastEpisodeEntity> = emptyList()): UiPodcastShow =
+    UiPodcastShow(
+        id = showId,
+        title = title,
+        host = host,
+        artworkRes = artworkRes.takeIf { it != 0 } ?: R.drawable.img_album_velvet_static_1795789382118,
+        artworkUrl = artworkUrl,
+        description = description,
+        episodeCount = episodes.size,
+        latestEpisodeTitle = episodes.firstOrNull()?.title.orEmpty(),
+        preferredSpeed = preferredSpeed.coerceIn(0.5f, 2.0f),
+        autoDownloadEnabled = autoDownloadEnabled,
+        isSubscribed = isSubscribed,
+    )
+
+fun UiPodcastShow.toEntity(updatedAtMs: Long = System.currentTimeMillis()): PodcastShowEntity =
+    PodcastShowEntity(
+        showId = id,
+        title = title,
+        host = host,
+        description = description,
+        artworkRes = artworkRes,
+        artworkUrl = artworkUrl,
+        preferredSpeed = preferredSpeed.coerceIn(0.5f, 2.0f),
+        autoDownloadEnabled = autoDownloadEnabled,
+        isSubscribed = isSubscribed,
+        updatedAtMs = updatedAtMs,
+    )
+
+fun PodcastEpisodeEntity.toUiPodcastEpisode(): UiPodcastEpisode =
+    UiPodcastEpisode(
+        id = episodeId,
+        showId = showId,
+        showTitle = showTitle,
+        title = title,
+        description = description,
+        publishedLabel = publishedLabel,
+        durationSeconds = durationSeconds,
+        artworkRes = artworkRes.takeIf { it != 0 } ?: R.drawable.img_album_velvet_static_1795789382118,
+        artworkUrl = artworkUrl,
+        resumePositionMs = resumePositionMs,
+        isPlayed = isPlayed,
+    )
+
+fun UiPodcastEpisode.toEntity(updatedAtMs: Long = System.currentTimeMillis()): PodcastEpisodeEntity =
+    PodcastEpisodeEntity(
+        episodeId = id,
+        showId = showId,
+        showTitle = showTitle,
+        title = title,
+        description = description,
+        publishedLabel = publishedLabel,
+        durationSeconds = durationSeconds,
+        artworkRes = artworkRes,
+        artworkUrl = artworkUrl,
+        resumePositionMs = resumePositionMs,
+        isPlayed = isPlayed,
+        updatedAtMs = updatedAtMs,
+    )
+

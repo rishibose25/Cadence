@@ -1,0 +1,15 @@
+# Cadence ART Baseline Profile (app/src/main/baseline-prof.txt)
+# Hot startup, Compose navigation shell, and background MediaLibraryService paths.
+HSPLcom/example/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/example/MainActivityKt;->CadenceAppShell(**)**
+HSPLcom/example/playback/CadencePlaybackService;->*(**)**
+HSPLcom/example/playback/PlaybackControllerConnection;->*(**)**
+HSPLcom/example/playback/StreamResolver;->*(**)**
+HSPLcom/example/playback/CadenceDspAudioProcessor;->*(**)**
+HSPLcom/example/ui/viewmodel/CadenceShellViewModel;->*(**)**
+HSPLcom/example/ui/screens/MainLibraryScreenKt;->*(**)**
+HSPLcom/example/ui/screens/SettingsScreenKt;->*(**)**
+HSPLcom/example/ui/components/PlayerOverlaysKt;->*(**)**
+HSPLcom/example/data/local/LibraryPersistenceRepository;->*(**)**
+HSPLcom/example/core/ffi/RustCoreBridge;->*(**)**
+HSPLcom/example/widget/CadenceWidgetProvider;->*(**)**

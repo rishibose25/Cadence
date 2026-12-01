@@ -1,0 +1,1 @@
+"""Cadence FastAPI catalog backend."""

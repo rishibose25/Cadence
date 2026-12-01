@@ -1,0 +1,318 @@
+package com.example.core.ffi
+
+import com.example.playback.DspSettings
+import com.sun.jna.Library
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+data class EngineHandshakeDto(
+    @SerialName("engine_name")
+    val engineName: String,
+    @SerialName("engine_version")
+    val engineVersion: String,
+    @SerialName("target_arch")
+    val targetArch: String,
+    @SerialName("page_alignment_bytes")
+    val pageAlignmentBytes: Long,
+    val greeting: String,
+)
+
+@Serializable
+data class AudioFormatMetadataDto(
+    val codec: String,
+    @SerialName("sample_rate_hz")
+    val sampleRateHz: Int,
+    val channels: Int,
+    @SerialName("bits_per_sample")
+    val bitsPerSample: Int,
+    @SerialName("duration_ms")
+    val durationMs: Long,
+    @SerialName("is_lossless")
+    val isLossless: Boolean,
+    @SerialName("replay_gain_db")
+    val replayGainDb: Float? = null,
+)
+
+@Serializable
+data class RustEngineStatusDto(
+    @SerialName("is_playing")
+    val isPlaying: Boolean = false,
+    @SerialName("is_active")
+    val isActive: Boolean = false,
+    @SerialName("track_id")
+    val trackId: String = "",
+    @SerialName("position_ms")
+    val positionMs: Long = 0L,
+    @SerialName("duration_ms")
+    val durationMs: Long = 0L,
+    @SerialName("output_sample_rate_hz")
+    val outputSampleRateHz: Int = 48_000,
+    @SerialName("is_exclusive_mode")
+    val isExclusiveMode: Boolean = false,
+    @SerialName("is_bit_perfect_usb")
+    val isBitPerfectUsb: Boolean = false,
+    @SerialName("is_resampled")
+    val isResampled: Boolean = false,
+    @SerialName("quality_badge")
+    val qualityBadge: String = "",
+    @SerialName("last_error")
+    val lastError: String? = null,
+)
+
+@Serializable
+data class RustDspConfigDto(
+    @SerialName("eq_enabled")
+    val eqEnabled: Boolean,
+    val preset: String,
+    @SerialName("band_gains_db")
+    val bandGainsDb: List<Float>,
+    @SerialName("bass_boost_db")
+    val bassBoostDb: Float,
+    @SerialName("preamp_db")
+    val preampDb: Float,
+    @SerialName("loudness_normalization_enabled")
+    val loudnessNormalizationEnabled: Boolean,
+    @SerialName("gapless_enabled")
+    val gaplessEnabled: Boolean,
+    @SerialName("crossfade_ms")
+    val crossfadeMs: Int,
+) {
+    companion object {
+        fun from(settings: DspSettings): RustDspConfigDto {
+            val c = settings.clamped()
+            return RustDspConfigDto(
+                eqEnabled = c.eqEnabled,
+                preset = c.eqPreset.serializedName,
+                bandGainsDb = c.bandGainsDb,
+                bassBoostDb = c.bassBoostDb,
+                preampDb = c.preampDb,
+                loudnessNormalizationEnabled = c.loudnessNormalizationEnabled,
+                gaplessEnabled = c.gaplessEnabled,
+                crossfadeMs = c.crossfadeSeconds * 1_000,
+            )
+        }
+    }
+}
+
+@Serializable
+private data class RustCommandEnvelope(
+    val op: String,
+    @SerialName("track_id")
+    val trackId: String? = null,
+    @SerialName("file_path")
+    val filePath: String? = null,
+    @SerialName("start_position_ms")
+    val startPositionMs: Long? = null,
+    @SerialName("preferred_sample_rate_hz")
+    val preferredSampleRateHz: Int? = null,
+    @SerialName("request_exclusive")
+    val requestExclusive: Boolean? = null,
+    @SerialName("is_bit_perfect_usb")
+    val isBitPerfectUsb: Boolean? = null,
+    @SerialName("position_ms")
+    val positionMs: Long? = null,
+    val config: RustDspConfigDto? = null,
+)
+
+sealed interface NativeBridgeResult {
+    data class Connected(
+        val handshake: EngineHandshakeDto,
+        val transport: String,
+    ) : NativeBridgeResult
+
+    data class LibraryNotBundled(
+        val reason: String,
+    ) : NativeBridgeResult
+
+    data class Error(
+        val message: String,
+    ) : NativeBridgeResult
+}
+
+internal interface CadenceNativeLibrary : Library {
+    fun cadence_hello_json(caller: String): Pointer?
+    fun cadence_probe_audio_json(path: String): Pointer?
+    fun cadence_engine_command_json(cmdJson: String): Pointer?
+    fun cadence_free_c_string(ptr: Pointer?)
+}
+
+/**
+ * Bridge to the Rust `cadence-core` native library.
+ *
+ * Uses generated UniFFI bindings (`uniffi.cadence_core`) when present, with a JNA C-ABI
+ * fallback, and safely surfaces `LibraryNotBundled` when `.so` artifacts
+ * have not yet been compiled with `cargo-ndk`.
+ */
+object RustCoreBridge {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+    }
+
+    @Volatile
+    private var cachedLibrary: CadenceNativeLibrary? = null
+
+    @Volatile
+    private var loadAttempted = false
+
+    fun isNativeLibraryLoaded(): Boolean = loadNativeLibrary() != null
+
+    private fun loadNativeLibrary(): CadenceNativeLibrary? {
+        if (loadAttempted) return cachedLibrary
+        synchronized(this) {
+            if (!loadAttempted) {
+                loadAttempted = true
+                cachedLibrary = runCatching {
+                    Native.load("cadence_core", CadenceNativeLibrary::class.java)
+                }.getOrNull()
+            }
+            return cachedLibrary
+        }
+    }
+
+    fun helloRustCore(caller: String): NativeBridgeResult {
+        tryUniFfiBinding(caller)?.let { return it }
+
+        return try {
+            val lib = loadNativeLibrary()
+                ?: return NativeBridgeResult.LibraryNotBundled(
+                    reason = "libcadence_core.so not found in jniLibs",
+                )
+            val ptr = lib.cadence_hello_json(caller)
+                ?: return NativeBridgeResult.Error("Native library returned null pointer")
+            try {
+                val payload = ptr.getString(0, "UTF-8")
+                if (payload.contains("\"error\"")) {
+                    NativeBridgeResult.Error(payload)
+                } else {
+                    val handshake = json.decodeFromString<EngineHandshakeDto>(payload)
+                    NativeBridgeResult.Connected(
+                        handshake = handshake,
+                        transport = "JNA/C-ABI fallback",
+                    )
+                }
+            } finally {
+                lib.cadence_free_c_string(ptr)
+            }
+        } catch (err: UnsatisfiedLinkError) {
+            NativeBridgeResult.LibraryNotBundled(
+                reason = err.message ?: "libcadence_core.so not found in jniLibs",
+            )
+        } catch (err: Throwable) {
+            NativeBridgeResult.Error(err.message ?: err::class.java.simpleName)
+        }
+    }
+
+    fun probeAudioFile(filePath: String): Result<AudioFormatMetadataDto> = runCatching {
+        val lib = loadNativeLibrary()
+            ?: error("libcadence_core.so not bundled")
+        val ptr = lib.cadence_probe_audio_json(filePath)
+            ?: error("Native library returned null pointer")
+        try {
+            val payload = ptr.getString(0, "UTF-8")
+            if (payload.contains("\"error\"")) {
+                error(payload)
+            }
+            json.decodeFromString<AudioFormatMetadataDto>(payload)
+        } finally {
+            lib.cadence_free_c_string(ptr)
+        }
+    }
+
+    fun playLocalFile(
+        trackId: String,
+        filePath: String,
+        startPositionMs: Long,
+        preferredSampleRateHz: Int,
+        requestExclusive: Boolean,
+        isBitPerfectUsb: Boolean,
+    ): Result<RustEngineStatusDto> = sendCommand(
+        RustCommandEnvelope(
+            op = "play",
+            trackId = trackId,
+            filePath = filePath,
+            startPositionMs = startPositionMs,
+            preferredSampleRateHz = preferredSampleRateHz,
+            requestExclusive = requestExclusive,
+            isBitPerfectUsb = isBitPerfectUsb,
+        ),
+    )
+
+    fun queueNextLocalFile(trackId: String, filePath: String): Result<RustEngineStatusDto> =
+        sendCommand(
+            RustCommandEnvelope(
+                op = "queue_next",
+                trackId = trackId,
+                filePath = filePath,
+            ),
+        )
+
+    fun pauseEngine(): Result<RustEngineStatusDto> = sendCommand(RustCommandEnvelope(op = "pause"))
+
+    fun resumeEngine(): Result<RustEngineStatusDto> = sendCommand(RustCommandEnvelope(op = "resume"))
+
+    fun seekEngine(positionMs: Long): Result<RustEngineStatusDto> =
+        sendCommand(RustCommandEnvelope(op = "seek", positionMs = positionMs))
+
+    fun stopEngine(): Result<RustEngineStatusDto> = sendCommand(RustCommandEnvelope(op = "stop"))
+
+    fun updateDsp(settings: DspSettings): Result<RustEngineStatusDto> =
+        sendCommand(
+            RustCommandEnvelope(
+                op = "update_dsp",
+                config = RustDspConfigDto.from(settings),
+            ),
+        )
+
+    fun pollStatus(): Result<RustEngineStatusDto> = sendCommand(RustCommandEnvelope(op = "status"))
+
+    private fun sendCommand(cmd: RustCommandEnvelope): Result<RustEngineStatusDto> = runCatching {
+        val lib = loadNativeLibrary()
+            ?: error("libcadence_core.so not bundled")
+        val encoded = json.encodeToString(cmd)
+        val ptr = lib.cadence_engine_command_json(encoded)
+            ?: error("Native library returned null pointer")
+        try {
+            val payload = ptr.getString(0, "UTF-8")
+            if (payload.contains("\"error\"")) {
+                error(payload)
+            }
+            json.decodeFromString<RustEngineStatusDto>(payload)
+        } finally {
+            lib.cadence_free_c_string(ptr)
+        }
+    }
+
+    private fun tryUniFfiBinding(caller: String): NativeBridgeResult? {
+        return try {
+            val ktClass = Class.forName("uniffi.cadence_core.Cadence_coreKt")
+            val method = ktClass.getMethod("helloRustCore", String::class.java)
+            val record = method.invoke(null, caller) ?: return null
+            val recordClass = record::class.java
+            val handshake = EngineHandshakeDto(
+                engineName = recordClass.getMethod("getEngineName").invoke(record) as String,
+                engineVersion = recordClass.getMethod("getEngineVersion").invoke(record) as String,
+                targetArch = recordClass.getMethod("getTargetArch").invoke(record) as String,
+                pageAlignmentBytes = (recordClass.getMethod("getPageAlignmentBytes").invoke(record) as Number).toLong(),
+                greeting = recordClass.getMethod("getGreeting").invoke(record) as String,
+            )
+            NativeBridgeResult.Connected(
+                handshake = handshake,
+                transport = "UniFFI Kotlin bindings",
+            )
+        } catch (_: ClassNotFoundException) {
+            null
+        } catch (err: UnsatisfiedLinkError) {
+            NativeBridgeResult.LibraryNotBundled(
+                reason = err.message ?: "libcadence_core.so not found in jniLibs",
+            )
+        } catch (err: Throwable) {
+            NativeBridgeResult.Error(err.cause?.message ?: err.message ?: "UniFFI invocation failed")
+        }
+    }
+}

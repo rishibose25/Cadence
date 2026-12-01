@@ -1,0 +1,354 @@
+pub mod decoder;
+pub mod dsp;
+pub mod engine;
+pub mod error;
+pub mod lyrics;
+pub mod playlist;
+pub mod ringbuf;
+pub mod scrobble;
+pub mod source;
+
+use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
+use std::sync::OnceLock;
+
+use serde::{Deserialize, Serialize};
+
+pub use dsp::{EqPreset, RustDspConfig};
+pub use engine::{RustAudioEngine, RustEngineStatusSnapshot};
+pub use error::CoreError;
+pub use lyrics::{
+    find_active_line_index, LrcLyricsParser, LyricsDocument, LyricsProvider, SyncedLyricLine,
+};
+pub use playlist::{
+    jaro_winkler_similarity, normalize_match_title, ParsedPlaylist, PlaylistExporter,
+    PlaylistImporter, PlaylistTrackEntry, StandardPlaylistPortability,
+};
+pub use scrobble::{
+    evaluate_scrobble_eligibility, InMemoryScrobbler, ScrobbleDecision, ScrobbleTrack, Scrobbler,
+};
+pub use source::AudioFormatMetadata;
+
+uniffi::setup_scaffolding!();
+
+pub const PAGE_ALIGNMENT_BYTES: u64 = 16_384;
+
+static ENGINE_SINGLETON: OnceLock<RustAudioEngine> = OnceLock::new();
+
+fn global_engine() -> &'static RustAudioEngine {
+    ENGINE_SINGLETON.get_or_init(RustAudioEngine::new)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, uniffi::Record)]
+pub struct EngineHandshake {
+    pub engine_name: String,
+    pub engine_version: String,
+    pub target_arch: String,
+    pub page_alignment_bytes: u64,
+    pub greeting: String,
+}
+
+#[uniffi::export]
+pub fn core_page_alignment_bytes() -> u64 {
+    PAGE_ALIGNMENT_BYTES
+}
+
+#[uniffi::export]
+pub fn hello_rust_core(caller: String) -> Result<EngineHandshake, CoreError> {
+    let trimmed = caller.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::EmptyCaller);
+    }
+
+    tracing::info!(caller = trimmed, "Rust audio core handshake requested");
+
+    Ok(EngineHandshake {
+        engine_name: "cadence-core".to_string(),
+        engine_version: env!("CARGO_PKG_VERSION").to_string(),
+        target_arch: std::env::consts::ARCH.to_string(),
+        page_alignment_bytes: PAGE_ALIGNMENT_BYTES,
+        greeting: format!("Hello from Rust cadence-core, {trimmed}!"),
+    })
+}
+
+#[uniffi::export]
+pub fn probe_audio_file(file_path: String) -> Result<AudioFormatMetadata, CoreError> {
+    decoder::SymphoniaDecoder::probe_metadata(&file_path)
+}
+
+#[uniffi::export]
+pub fn engine_play_file(
+    track_id: String,
+    file_path: String,
+    start_position_ms: u64,
+    preferred_sample_rate_hz: u32,
+    request_exclusive: bool,
+    is_bit_perfect_usb: bool,
+) -> Result<RustEngineStatusSnapshot, CoreError> {
+    global_engine().play_file(
+        track_id,
+        file_path,
+        start_position_ms,
+        preferred_sample_rate_hz,
+        request_exclusive,
+        is_bit_perfect_usb,
+    )
+}
+
+#[uniffi::export]
+pub fn engine_queue_next_file(track_id: String, file_path: String) -> Result<(), CoreError> {
+    global_engine().queue_next_file(track_id, file_path)
+}
+
+#[uniffi::export]
+pub fn engine_pause() -> Result<RustEngineStatusSnapshot, CoreError> {
+    global_engine().pause()
+}
+
+#[uniffi::export]
+pub fn engine_resume() -> Result<RustEngineStatusSnapshot, CoreError> {
+    global_engine().resume()
+}
+
+#[uniffi::export]
+pub fn engine_seek(position_ms: u64) -> Result<RustEngineStatusSnapshot, CoreError> {
+    global_engine().seek(position_ms)
+}
+
+#[uniffi::export]
+pub fn engine_stop() -> Result<RustEngineStatusSnapshot, CoreError> {
+    global_engine().stop()
+}
+
+#[uniffi::export]
+pub fn engine_update_dsp(config: RustDspConfig) -> Result<(), CoreError> {
+    global_engine().update_dsp_config(&config)
+}
+
+#[uniffi::export]
+pub fn engine_status() -> RustEngineStatusSnapshot {
+    global_engine().status_snapshot()
+}
+
+#[uniffi::export]
+pub fn parse_m3u_playlist(raw: String, default_title: String) -> Result<ParsedPlaylist, CoreError> {
+    StandardPlaylistPortability.import_m3u(&raw, &default_title)
+}
+
+#[uniffi::export]
+pub fn parse_json_playlist(raw: String, default_title: String) -> Result<ParsedPlaylist, CoreError> {
+    StandardPlaylistPortability.import_json(&raw, &default_title)
+}
+
+#[uniffi::export]
+pub fn export_m3u_playlist(playlist: ParsedPlaylist) -> Result<String, CoreError> {
+    StandardPlaylistPortability.export_m3u(&playlist)
+}
+
+#[uniffi::export]
+pub fn export_json_playlist(playlist: ParsedPlaylist) -> Result<String, CoreError> {
+    StandardPlaylistPortability.export_json(&playlist)
+}
+
+#[uniffi::export]
+pub fn rust_normalize_match_title(raw: String) -> String {
+    normalize_match_title(&raw)
+}
+
+#[uniffi::export]
+pub fn rust_jaro_winkler_similarity(left: String, right: String) -> f64 {
+    jaro_winkler_similarity(&left, &right)
+}
+
+#[uniffi::export]
+pub fn parse_lrc_lyrics(raw: String) -> Result<LyricsDocument, CoreError> {
+    LrcLyricsParser.parse(&raw)
+}
+
+#[uniffi::export]
+pub fn active_lyric_line_index(lines: Vec<SyncedLyricLine>, position_ms: i64) -> i32 {
+    find_active_line_index(&lines, position_ms)
+}
+
+#[uniffi::export]
+pub fn rust_evaluate_scrobble(duration_seconds: u32, listened_ms: u64) -> ScrobbleDecision {
+    evaluate_scrobble_eligibility(duration_seconds, listened_ms)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum CAbiCommand {
+    Play {
+        track_id: String,
+        file_path: String,
+        start_position_ms: u64,
+        preferred_sample_rate_hz: u32,
+        request_exclusive: bool,
+        is_bit_perfect_usb: bool,
+    },
+    QueueNext {
+        track_id: String,
+        file_path: String,
+    },
+    Pause,
+    Resume,
+    Seek {
+        position_ms: u64,
+    },
+    Stop,
+    UpdateDsp {
+        config: RustDspConfig,
+    },
+    Status,
+}
+
+/// Optional C-ABI entrypoint returning a JSON-serialized `EngineHandshake`
+/// for diagnostics before generated UniFFI bindings are refreshed.
+/// Caller must release non-null pointers via `cadence_free_c_string`.
+#[no_mangle]
+pub unsafe extern "C" fn cadence_hello_json(caller_ptr: *const c_char) -> *mut c_char {
+    let caller = match cstr_to_string(caller_ptr) {
+        Ok(s) => s,
+        Err(err_json) => return to_raw_c_string(err_json),
+    };
+
+    let json = match hello_rust_core(caller) {
+        Ok(handshake) => serialize_or_error(&handshake),
+        Err(err) => error_json("core_error", &err.to_string()),
+    };
+    to_raw_c_string(json)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cadence_probe_audio_json(path_ptr: *const c_char) -> *mut c_char {
+    let path = match cstr_to_string(path_ptr) {
+        Ok(s) => s,
+        Err(err_json) => return to_raw_c_string(err_json),
+    };
+    let json = match probe_audio_file(path) {
+        Ok(meta) => serialize_or_error(&meta),
+        Err(err) => error_json("probe_error", &err.to_string()),
+    };
+    to_raw_c_string(json)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cadence_engine_command_json(cmd_json_ptr: *const c_char) -> *mut c_char {
+    let raw_cmd = match cstr_to_string(cmd_json_ptr) {
+        Ok(s) => s,
+        Err(err_json) => return to_raw_c_string(err_json),
+    };
+
+    let parsed: CAbiCommand = match serde_json::from_str(&raw_cmd) {
+        Ok(c) => c,
+        Err(err) => return to_raw_c_string(error_json("invalid_command", &err.to_string())),
+    };
+
+    let result = match parsed {
+        CAbiCommand::Play {
+            track_id,
+            file_path,
+            start_position_ms,
+            preferred_sample_rate_hz,
+            request_exclusive,
+            is_bit_perfect_usb,
+        } => engine_play_file(
+            track_id,
+            file_path,
+            start_position_ms,
+            preferred_sample_rate_hz,
+            request_exclusive,
+            is_bit_perfect_usb,
+        ),
+        CAbiCommand::QueueNext {
+            track_id,
+            file_path,
+        } => match engine_queue_next_file(track_id, file_path) {
+            Ok(()) => Ok(engine_status()),
+            Err(err) => Err(err),
+        },
+        CAbiCommand::Pause => engine_pause(),
+        CAbiCommand::Resume => engine_resume(),
+        CAbiCommand::Seek { position_ms } => engine_seek(position_ms),
+        CAbiCommand::Stop => engine_stop(),
+        CAbiCommand::UpdateDsp { config } => match engine_update_dsp(config) {
+            Ok(()) => Ok(engine_status()),
+            Err(err) => Err(err),
+        },
+        CAbiCommand::Status => Ok(engine_status()),
+    };
+
+    let json = match result {
+        Ok(snap) => serialize_or_error(&snap),
+        Err(err) => error_json("engine_error", &err.to_string()),
+    };
+    to_raw_c_string(json)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cadence_free_c_string(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        drop(CString::from_raw(ptr));
+    }
+}
+
+unsafe fn cstr_to_string(ptr: *const c_char) -> Result<String, String> {
+    if ptr.is_null() {
+        return Ok(String::new());
+    }
+    CStr::from_ptr(ptr)
+        .to_str()
+        .map(|s| s.to_string())
+        .map_err(|err| error_json("invalid_utf8", &err.to_string()))
+}
+
+fn serialize_or_error<T: Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap_or_else(|err| error_json("serialization", &err.to_string()))
+}
+
+fn error_json(code: &str, detail: &str) -> String {
+    format!(
+        r#"{{"error":"{}","detail":"{}"}}"#,
+        code.replace('"', "'"),
+        detail.replace('"', "'")
+    )
+}
+
+fn to_raw_c_string(payload: String) -> *mut c_char {
+    CString::new(payload)
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handshake_succeeds_for_valid_caller() {
+        let res = hello_rust_core("Cadence Android".to_string()).expect("valid handshake");
+        assert_eq!(res.engine_name, "cadence-core");
+        assert_eq!(res.page_alignment_bytes, 16_384);
+        assert!(res.greeting.contains("Cadence Android"));
+    }
+
+    #[test]
+    fn handshake_rejects_blank_caller() {
+        let err = hello_rust_core("   ".to_string()).expect_err("blank caller must fail");
+        assert!(matches!(err, CoreError::EmptyCaller));
+    }
+
+    #[test]
+    fn c_abi_roundtrip_returns_valid_json_and_frees() {
+        let input = CString::new("TestClient").expect("cstring");
+        let out_ptr = unsafe { cadence_hello_json(input.as_ptr()) };
+        assert!(!out_ptr.is_null());
+        let out_str = unsafe { CStr::from_ptr(out_ptr) }
+            .to_str()
+            .expect("utf8")
+            .to_owned();
+        unsafe { cadence_free_c_string(out_ptr) };
+        assert!(out_str.contains("cadence-core"));
+        assert!(out_str.contains("TestClient"));
+    }
+}

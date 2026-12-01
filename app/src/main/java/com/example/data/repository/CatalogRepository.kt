@@ -1,0 +1,507 @@
+package com.example.data.repository
+
+import com.example.R
+import com.example.data.contract.AlbumDetailResponseDto
+import com.example.data.contract.ArtistDetailResponseDto
+import com.example.data.contract.HealthResponseDto
+import com.example.data.contract.PlaylistSummaryDto
+import com.example.data.contract.PodcastEpisodeDto
+import com.example.data.contract.PodcastShowDetailDto
+import com.example.data.contract.PodcastShowSummaryDto
+import com.example.data.contract.ResultType
+import com.example.data.contract.SourceType
+import com.example.data.contract.StreamQuality
+import com.example.data.contract.StreamResolutionDto
+import com.example.data.contract.TrackDto
+import com.example.data.fake.FakeCatalogRepository
+import com.example.data.remote.BackendClientFactory
+import com.example.data.remote.CadenceApiService
+import com.example.ui.model.ClipResolutionInfo
+import com.example.ui.model.FeaturedSectionKind
+import com.example.ui.model.SearchCategory
+import com.example.ui.model.UiAlbum
+import com.example.ui.model.UiArtist
+import com.example.ui.model.UiFeaturedSection
+import com.example.ui.model.UiPlaylist
+import com.example.ui.model.UiPodcastEpisode
+import com.example.ui.model.UiPodcastShow
+import com.example.ui.model.UiTrack
+import com.example.ui.model.toUiTrack
+
+sealed interface CatalogSyncStatus {
+    data object Idle : CatalogSyncStatus
+    data object Loading : CatalogSyncStatus
+    data class LiveBackend(val version: String) : CatalogSyncStatus
+    data class OfflineFallback(val reason: String) : CatalogSyncStatus
+}
+
+data class SearchExecutionResult(
+    val tracks: List<UiTrack> = emptyList(),
+    val albums: List<UiAlbum> = emptyList(),
+    val artists: List<UiArtist> = emptyList(),
+    val playlists: List<UiPlaylist> = emptyList(),
+    val status: CatalogSyncStatus,
+)
+
+data class PodcastSearchExecutionResult(
+    val shows: List<UiPodcastShow> = emptyList(),
+    val episodes: List<UiPodcastEpisode> = emptyList(),
+    val status: CatalogSyncStatus,
+)
+
+data class ArtistDetailHydration(
+    val artist: UiArtist,
+    val relatedArtists: List<UiArtist>,
+)
+
+/**
+ * Coordinates live HTTPS FastAPI catalog queries with deterministic local sample fallback
+ * when no FastAPI instance is reachable from the emulator/device.
+ */
+class CatalogRepository(
+    private val serviceProvider: (String) -> CadenceApiService = { url ->
+        BackendClientFactory.createApiService(baseUrl = url)
+    },
+) {
+    suspend fun checkHealth(baseUrl: String): Result<HealthResponseDto> = runCatching {
+        serviceProvider(baseUrl).getHealth()
+    }
+
+    suspend fun fetchQuickPicks(baseUrl: String): Pair<List<UiTrack>, CatalogSyncStatus> {
+        return try {
+            val response = serviceProvider(baseUrl).getQuickPicks(limit = 16)
+            val uiTracks = response.items
+                .filter { it.isAudioOnly }
+                .map { it.toCatalogUiTrack() }
+            if (uiTracks.isEmpty()) {
+                FakeCatalogRepository.tracks to CatalogSyncStatus.OfflineFallback(
+                    "FastAPI returned empty quick picks; showing sample catalog.",
+                )
+            } else {
+                uiTracks to CatalogSyncStatus.LiveBackend(response.schemaVersion)
+            }
+        } catch (t: Throwable) {
+            FakeCatalogRepository.tracks to CatalogSyncStatus.OfflineFallback(
+                t.message ?: "FastAPI backend unreachable",
+            )
+        }
+    }
+
+    suspend fun fetchFeaturedSections(baseUrl: String): Pair<List<UiFeaturedSection>, CatalogSyncStatus> {
+        return try {
+            val response = serviceProvider(baseUrl).getFeaturedCatalog(limitPerSection = 12)
+            val mapped = response.sections.mapNotNull { sectionDto ->
+                val audioItems = sectionDto.items.filter { it.isAudioOnly }
+                if (audioItems.isEmpty()) return@mapNotNull null
+                val kind = when (sectionDto.kind.lowercase()) {
+                    "albums" -> FeaturedSectionKind.ALBUMS
+                    "tracks" -> FeaturedSectionKind.TRACKS
+                    else -> FeaturedSectionKind.PLAYLISTS
+                }
+                when (kind) {
+                    FeaturedSectionKind.ALBUMS -> UiFeaturedSection(
+                        id = sectionDto.id,
+                        title = sectionDto.title,
+                        kind = kind,
+                        albums = audioItems.map { it.toUiAlbum() },
+                    )
+                    FeaturedSectionKind.PLAYLISTS -> UiFeaturedSection(
+                        id = sectionDto.id,
+                        title = sectionDto.title,
+                        kind = kind,
+                        playlists = audioItems.map { it.toUiPlaylist() },
+                    )
+                    FeaturedSectionKind.TRACKS -> UiFeaturedSection(
+                        id = sectionDto.id,
+                        title = sectionDto.title,
+                        kind = kind,
+                        tracks = audioItems.map { it.toCatalogUiTrack() },
+                    )
+                }
+            }
+            if (mapped.isEmpty()) {
+                sampleFeaturedSections() to CatalogSyncStatus.OfflineFallback(
+                    "FastAPI returned empty featured sections; showing sample highlights.",
+                )
+            } else {
+                mapped to CatalogSyncStatus.LiveBackend(response.schemaVersion)
+            }
+        } catch (t: Throwable) {
+            sampleFeaturedSections() to CatalogSyncStatus.OfflineFallback(
+                t.message ?: "FastAPI backend unreachable",
+            )
+        }
+    }
+
+    private fun sampleFeaturedSections(): List<UiFeaturedSection> = listOf(
+        UiFeaturedSection(
+            id = "featured_sample_playlists",
+            title = "Featured playlists",
+            kind = FeaturedSectionKind.PLAYLISTS,
+            playlists = FakeCatalogRepository.playlists,
+        ),
+        UiFeaturedSection(
+            id = "featured_sample_albums",
+            title = "Featured releases",
+            kind = FeaturedSectionKind.ALBUMS,
+            albums = FakeCatalogRepository.albums,
+        ),
+        UiFeaturedSection(
+            id = "featured_sample_picks",
+            title = "Essential rotation",
+            kind = FeaturedSectionKind.TRACKS,
+            tracks = FakeCatalogRepository.tracks.take(4),
+        ),
+    )
+
+    suspend fun search(
+        baseUrl: String,
+        query: String,
+        category: SearchCategory,
+        includeMusicVideos: Boolean,
+    ): SearchExecutionResult {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            return SearchExecutionResult(
+                tracks = FakeCatalogRepository.tracks,
+                albums = FakeCatalogRepository.albums,
+                artists = FakeCatalogRepository.artists,
+                playlists = FakeCatalogRepository.playlists,
+                status = CatalogSyncStatus.Idle,
+            )
+        }
+
+        val apiCategory = when (category) {
+            SearchCategory.SONGS -> "songs"
+            SearchCategory.ALBUMS -> "albums"
+            SearchCategory.ARTISTS -> "artists"
+            SearchCategory.PLAYLISTS -> "playlists"
+        }
+
+        return try {
+            val response = serviceProvider(baseUrl).searchCatalog(
+                query = trimmed,
+                category = apiCategory,
+                includeMusicVideos = includeMusicVideos,
+            )
+            val dtos = response.items.filter { it.isAudioOnly }
+            when (category) {
+                SearchCategory.SONGS -> SearchExecutionResult(
+                    tracks = dtos.map { it.toCatalogUiTrack() },
+                    status = CatalogSyncStatus.LiveBackend(response.schemaVersion),
+                )
+
+                SearchCategory.ALBUMS -> SearchExecutionResult(
+                    albums = dtos.map { it.toUiAlbum() },
+                    status = CatalogSyncStatus.LiveBackend(response.schemaVersion),
+                )
+
+                SearchCategory.ARTISTS -> SearchExecutionResult(
+                    artists = dtos.map { it.toUiArtist() },
+                    status = CatalogSyncStatus.LiveBackend(response.schemaVersion),
+                )
+
+                SearchCategory.PLAYLISTS -> SearchExecutionResult(
+                    playlists = dtos.map { it.toUiPlaylist() },
+                    status = CatalogSyncStatus.LiveBackend(response.schemaVersion),
+                )
+            }
+        } catch (t: Throwable) {
+            localSampleSearch(
+                query = trimmed,
+                reason = t.message ?: "FastAPI backend unreachable",
+            )
+        }
+    }
+
+    suspend fun searchCatalogCandidates(
+        baseUrl: String,
+        query: String,
+        includeMusicVideos: Boolean,
+    ): Result<List<TrackDto>> = runCatching {
+        serviceProvider(baseUrl)
+            .searchCatalog(
+                query = query.trim(),
+                category = "songs",
+                includeMusicVideos = includeMusicVideos,
+            )
+            .items
+            .filter { it.isAudioOnly }
+    }
+
+    suspend fun fetchPlaylist(
+        baseUrl: String,
+        playlistId: String,
+    ): Result<PlaylistSummaryDto> = runCatching {
+        serviceProvider(baseUrl).getPlaylist(playlistId)
+    }
+
+    suspend fun fetchTrackMetadata(
+        baseUrl: String,
+        trackId: String,
+    ): Result<TrackDto> = runCatching {
+        serviceProvider(baseUrl).getTrackMetadata(trackId)
+    }
+
+    suspend fun fetchAlbumDetail(
+        baseUrl: String,
+        albumId: String,
+    ): Result<UiAlbum> = runCatching {
+        val dto: AlbumDetailResponseDto = serviceProvider(baseUrl).getAlbumDetail(albumId)
+        val primaryArtist = dto.artists.firstOrNull()
+        val mappedTracks = dto.tracks.filter { it.isAudioOnly }.mapIndexed { index, trackDto ->
+            trackDto.toCatalogUiTrack().copy(
+                albumId = dto.id,
+                albumTitle = dto.title,
+                artworkUrl = trackDto.artworkUrl ?: dto.artworkUrl,
+                trackNumber = index + 1,
+                year = dto.year ?: trackDto.album?.year ?: 2024,
+            )
+        }
+        UiAlbum(
+            id = dto.id,
+            title = dto.title,
+            artistId = primaryArtist?.id ?: mappedTracks.firstOrNull()?.artistId ?: "artist_unknown",
+            artistName = dto.artists.joinToString(", ") { it.name }.ifBlank { "Various Artists" },
+            year = dto.year ?: 2024,
+            artworkRes = R.drawable.img_album_midnight_echo_1795789382133,
+            artworkUrl = dto.artworkUrl,
+            description = dto.description,
+            tracks = mappedTracks,
+            otherVersionTitles = dto.otherVersions.map { it.title },
+        )
+    }
+
+    suspend fun fetchArtistDetail(
+        baseUrl: String,
+        artistId: String,
+    ): Result<ArtistDetailHydration> = runCatching {
+        val dto: ArtistDetailResponseDto = serviceProvider(baseUrl).getArtistDetail(artistId)
+        val topTracks = dto.topTracks.filter { it.isAudioOnly }.map { it.toCatalogUiTrack() }
+        val albums = dto.albums.mapIndexed { idx, ref ->
+            UiAlbum(
+                id = ref.id ?: "${dto.id}_album_$idx",
+                title = ref.title,
+                artistId = dto.id,
+                artistName = dto.name,
+                year = ref.year ?: 2024,
+                artworkRes = R.drawable.img_album_midnight_echo_1795789382133,
+                artworkUrl = ref.artworkUrl ?: dto.artworkUrl,
+                tracks = emptyList(),
+            )
+        }
+        val related = dto.relatedArtists.mapIndexed { idx, rel ->
+            UiArtist(
+                id = rel.id ?: "rel_${dto.id}_$idx",
+                name = rel.name,
+                monthlyListenersLabel = "Related artist",
+                artworkRes = R.drawable.img_album_velvet_static_1795789382118,
+                artworkUrl = null,
+                topTracks = emptyList(),
+                albums = emptyList(),
+                relatedArtistIds = emptyList(),
+            )
+        }
+        val artist = UiArtist(
+            id = dto.id,
+            name = dto.name,
+            monthlyListenersLabel = dto.subscribersLabel ?: "YouTube Music",
+            artworkRes = R.drawable.img_album_velvet_static_1795789382118,
+            artworkUrl = dto.artworkUrl,
+            description = dto.description,
+            topTracks = topTracks,
+            albums = albums,
+            relatedArtistIds = related.map { it.id },
+        )
+        ArtistDetailHydration(artist = artist, relatedArtists = related)
+    }
+
+    suspend fun fetchRadioQueue(
+        baseUrl: String,
+        trackId: String,
+        limit: Int = 25,
+    ): Result<List<UiTrack>> = runCatching {
+        serviceProvider(baseUrl)
+            .getRadioQueue(trackId = trackId, limit = limit)
+            .items
+            .filter { it.isAudioOnly }
+            .map { it.toCatalogUiTrack() }
+    }
+
+    suspend fun searchPodcasts(
+        baseUrl: String,
+        query: String,
+    ): PodcastSearchExecutionResult {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            return PodcastSearchExecutionResult(
+                shows = FakeCatalogRepository.podcastShows,
+                episodes = FakeCatalogRepository.podcastEpisodes,
+                status = CatalogSyncStatus.Idle,
+            )
+        }
+        return try {
+            val response = serviceProvider(baseUrl).searchPodcasts(query = trimmed, limit = 20)
+            PodcastSearchExecutionResult(
+                shows = response.shows.map { it.toUiPodcastShow() },
+                episodes = response.episodes.filter { it.isAudioOnly }.map { it.toUiPodcastEpisode() },
+                status = CatalogSyncStatus.LiveBackend(response.schemaVersion),
+            )
+        } catch (t: Throwable) {
+            val matchedShows = FakeCatalogRepository.podcastShows.filter {
+                it.title.contains(trimmed, ignoreCase = true) ||
+                    it.host.contains(trimmed, ignoreCase = true)
+            }
+            val matchedEpisodes = FakeCatalogRepository.podcastEpisodes.filter {
+                it.title.contains(trimmed, ignoreCase = true) ||
+                    it.showTitle.contains(trimmed, ignoreCase = true)
+            }
+            PodcastSearchExecutionResult(
+                shows = matchedShows,
+                episodes = matchedEpisodes,
+                status = CatalogSyncStatus.OfflineFallback(
+                    t.message ?: "Podcast search unreachable",
+                ),
+            )
+        }
+    }
+
+    suspend fun fetchPodcastShow(
+        baseUrl: String,
+        showId: String,
+    ): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>> = runCatching {
+        val dto: PodcastShowDetailDto = serviceProvider(baseUrl).getPodcastShow(showId = showId, limit = 30)
+        val episodes = dto.episodes.filter { it.isAudioOnly }.map { it.toUiPodcastEpisode() }
+        val show = UiPodcastShow(
+            id = dto.id,
+            title = dto.title,
+            host = dto.host ?: "Podcast",
+            artworkRes = R.drawable.img_album_velvet_static_1795789382118,
+            artworkUrl = dto.artworkUrl,
+            description = dto.description,
+            episodeCount = episodes.size,
+            latestEpisodeTitle = episodes.firstOrNull()?.title.orEmpty(),
+        )
+        show to episodes
+    }
+
+    suspend fun resolveStream(
+        baseUrl: String,
+        trackId: String,
+        quality: StreamQuality,
+    ): StreamResolutionDto = serviceProvider(baseUrl).resolveStream(
+        trackId = trackId,
+        quality = quality.name.lowercase(),
+    )
+
+    suspend fun resolveClip(
+        baseUrl: String,
+        trackId: String,
+        maxHeight: Int,
+    ): ClipResolutionInfo? = runCatching {
+        val dto = serviceProvider(baseUrl).resolveDecorativeClip(
+            trackId = trackId,
+            maxHeight = maxHeight.coerceIn(240, 480),
+        )
+        val url = dto.clipUrl?.takeIf { dto.videoOnly && it.isNotBlank() } ?: return null
+        ClipResolutionInfo(
+            trackId = dto.trackId,
+            clipUrl = url,
+            maxHeight = dto.height ?: dto.maxHeight,
+            loopStartMs = dto.loopStartMs,
+            loopEndMs = dto.loopEndMs,
+        )
+    }.getOrNull()
+
+    fun dtoToUiTrack(dto: TrackDto): UiTrack = dto.toCatalogUiTrack()
+
+    private fun localSampleSearch(query: String, reason: String): SearchExecutionResult {
+        val tracks = FakeCatalogRepository.tracks.filter {
+            it.title.contains(query, ignoreCase = true) ||
+                it.artistName.contains(query, ignoreCase = true) ||
+                it.albumTitle.contains(query, ignoreCase = true)
+        }
+        val albums = FakeCatalogRepository.albums.filter {
+            it.title.contains(query, ignoreCase = true) ||
+                it.artistName.contains(query, ignoreCase = true)
+        }
+        val artists = FakeCatalogRepository.artists.filter {
+            it.name.contains(query, ignoreCase = true)
+        }
+        val playlists = FakeCatalogRepository.playlists.filter {
+            it.title.contains(query, ignoreCase = true)
+        }
+        return SearchExecutionResult(
+            tracks = tracks,
+            albums = albums,
+            artists = artists,
+            playlists = playlists,
+            status = CatalogSyncStatus.OfflineFallback(reason),
+        )
+    }
+
+    private fun TrackDto.toCatalogUiTrack(): UiTrack {
+        val label = when {
+            resultType == ResultType.VIDEO -> "Video"
+            !badgeLabel.isNullOrBlank() -> badgeLabel
+            source == SourceType.YOUTUBE_MUSIC -> "YT Music"
+            else -> "Catalog"
+        }
+        return toUiTrack(fallbackArtworkRes = R.drawable.img_album_midnight_echo_1795789382133)
+            .copy(qualityLabel = label)
+    }
+
+    private fun TrackDto.toUiAlbum(): UiAlbum = UiAlbum(
+        id = id,
+        title = title,
+        artistId = artists.firstOrNull()?.id ?: "artist_unknown",
+        artistName = artists.joinToString(", ") { it.name }.ifBlank { "Various Artists" },
+        year = album?.year ?: 2024,
+        artworkRes = R.drawable.img_album_midnight_echo_1795789382133,
+        artworkUrl = artworkUrl ?: album?.artworkUrl,
+        tracks = emptyList(),
+    )
+
+    private fun TrackDto.toUiArtist(): UiArtist = UiArtist(
+        id = id,
+        name = title,
+        monthlyListenersLabel = "YouTube Music",
+        artworkRes = R.drawable.img_album_velvet_static_1795789382118,
+        artworkUrl = artworkUrl,
+        topTracks = emptyList(),
+        albums = emptyList(),
+        relatedArtistIds = emptyList(),
+    )
+
+    private fun TrackDto.toUiPlaylist(): UiPlaylist = UiPlaylist(
+        id = id,
+        title = title,
+        subtitle = artists.joinToString(", ") { it.name }.ifBlank { "Playlist" },
+        artworkRes = R.drawable.img_album_abyssal_bloom_1795789384016,
+        artworkUrl = artworkUrl,
+        tracks = emptyList(),
+    )
+
+    private fun PodcastShowSummaryDto.toUiPodcastShow(): UiPodcastShow = UiPodcastShow(
+        id = id,
+        title = title,
+        host = host ?: "Podcast",
+        artworkRes = R.drawable.img_album_velvet_static_1795789382118,
+        artworkUrl = artworkUrl,
+        description = description,
+        episodeCount = 0,
+        latestEpisodeTitle = description.orEmpty(),
+    )
+
+    private fun PodcastEpisodeDto.toUiPodcastEpisode(): UiPodcastEpisode = UiPodcastEpisode(
+        id = id,
+        showId = showId,
+        showTitle = showTitle,
+        title = title,
+        description = description,
+        publishedLabel = publishedLabel,
+        durationSeconds = durationSeconds ?: 0,
+        artworkRes = R.drawable.img_album_velvet_static_1795789382118,
+        artworkUrl = artworkUrl,
+    )
+}

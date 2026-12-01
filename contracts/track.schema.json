@@ -1,0 +1,170 @@
+{
+  "$defs": {
+    "AlbumRef": {
+      "properties": {
+        "artwork_url": {
+          "anyOf": [
+            { "type": "string" },
+            { "type": "null" }
+          ],
+          "default": null,
+          "title": "Artwork Url"
+        },
+        "id": {
+          "anyOf": [
+            { "type": "string" },
+            { "type": "null" }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "title": {
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "year": {
+          "anyOf": [
+            { "type": "integer" },
+            { "type": "null" }
+          ],
+          "default": null,
+          "title": "Year"
+        }
+      },
+      "required": ["title"],
+      "title": "AlbumRef",
+      "type": "object"
+    },
+    "ArtistRef": {
+      "properties": {
+        "id": {
+          "anyOf": [
+            { "type": "string" },
+            { "type": "null" }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": ["name"],
+      "title": "ArtistRef",
+      "type": "object"
+    },
+    "ResultType": {
+      "enum": [
+        "song",
+        "album",
+        "artist",
+        "playlist",
+        "podcast_show",
+        "podcast_episode",
+        "video"
+      ],
+      "title": "ResultType",
+      "type": "string"
+    },
+    "SourceType": {
+      "enum": [
+        "youtube_music",
+        "licensed_catalog",
+        "local"
+      ],
+      "title": "SourceType",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "album": {
+      "anyOf": [
+        { "$ref": "#/$defs/AlbumRef" },
+        { "type": "null" }
+      ],
+      "default": null
+    },
+    "artists": {
+      "items": { "$ref": "#/$defs/ArtistRef" },
+      "title": "Artists",
+      "type": "array"
+    },
+    "artwork_url": {
+      "anyOf": [
+        { "type": "string" },
+        { "type": "null" }
+      ],
+      "default": null,
+      "title": "Artwork Url"
+    },
+    "badge_label": {
+      "anyOf": [
+        { "type": "string" },
+        { "type": "null" }
+      ],
+      "default": null,
+      "title": "Badge Label"
+    },
+    "duration_seconds": {
+      "anyOf": [
+        { "minimum": 0, "type": "integer" },
+        { "type": "null" }
+      ],
+      "default": null,
+      "title": "Duration Seconds"
+    },
+    "id": {
+      "description": "Canonical source-qualified identifier",
+      "minLength": 1,
+      "title": "Id",
+      "type": "string"
+    },
+    "is_audio_only": {
+      "default": true,
+      "title": "Is Audio Only",
+      "type": "boolean"
+    },
+    "is_explicit": {
+      "default": false,
+      "title": "Is Explicit",
+      "type": "boolean"
+    },
+    "playback_uri": {
+      "anyOf": [
+        { "type": "string" },
+        { "type": "null" }
+      ],
+      "default": null,
+      "title": "Playback Uri"
+    },
+    "result_type": {
+      "$ref": "#/$defs/ResultType",
+      "default": "song"
+    },
+    "schema_version": {
+      "default": "1.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/SourceType"
+    },
+    "source_id": {
+      "description": "Upstream catalog identifier",
+      "minLength": 1,
+      "title": "Source Id",
+      "type": "string"
+    },
+    "title": {
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": ["id", "source", "source_id", "title"],
+  "title": "Track",
+  "type": "object"
+}

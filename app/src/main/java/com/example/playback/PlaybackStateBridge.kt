@@ -1,0 +1,228 @@
+package com.example.playback
+
+import android.net.Uri
+import android.os.Bundle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import com.example.R
+import com.example.ui.model.SleepTimerState
+import com.example.ui.model.UiTrack
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+data class ServicePlaybackMeta(
+    val activeTrackId: String? = null,
+    val activeQualityLabel: String = "Preview",
+    val activeTransportLabel: String = "Local",
+    val activeEngineRoute: AudioEngineRoute = AudioEngineRoute.EXOPLAYER_LOCAL_FALLBACK,
+    val outputCapabilitiesSummary: String = "",
+    val availableOutputDevices: List<AudioOutputDeviceItem> = emptyList(),
+    val selectedOutputDeviceId: Int? = null,
+    val playbackError: PlaybackError? = null,
+    val retryAttempt: Int = 0,
+    val isNetworkPaused: Boolean = false,
+    val resolvedQualityByTrackId: Map<String, String> = emptyMap(),
+    val sleepTimer: SleepTimerState = SleepTimerState(),
+)
+
+/**
+ * Lightweight in-process bridge surfacing service-owned playback metadata
+ * (active codec/bitrate badge, audio engine route, network transport, retry count,
+ * audio output devices, sleep timer, and typed PlaybackError) to UI observers
+ * without breaking Media3 service ownership.
+ */
+object PlaybackStateBridge {
+    private val _meta = MutableStateFlow(ServicePlaybackMeta())
+    val meta: StateFlow<ServicePlaybackMeta> = _meta.asStateFlow()
+
+    fun reportCapabilitiesSummary(summary: String) {
+        _meta.update { it.copy(outputCapabilitiesSummary = summary) }
+    }
+
+    fun reportAudioOutputDevices(
+        devices: List<AudioOutputDeviceItem>,
+        selectedDeviceId: Int?,
+    ) {
+        _meta.update {
+            it.copy(
+                availableOutputDevices = devices,
+                selectedOutputDeviceId = selectedDeviceId,
+            )
+        }
+    }
+
+    fun reportResolvedStream(trackId: String, entry: ResolvedStreamEntry) {
+        _meta.update { current ->
+            current.copy(
+                activeTrackId = trackId,
+                activeQualityLabel = entry.qualityLabel,
+                activeTransportLabel = entry.transportLabel,
+                activeEngineRoute = entry.engineRoute,
+                playbackError = null,
+                retryAttempt = 0,
+                resolvedQualityByTrackId = current.resolvedQualityByTrackId + (trackId to entry.qualityLabel),
+            )
+        }
+    }
+
+    fun reportNativeEngineStatus(
+        trackId: String,
+        qualityLabel: String,
+        engineRoute: AudioEngineRoute,
+        transportLabel: String,
+    ) {
+        _meta.update { current ->
+            current.copy(
+                activeTrackId = trackId,
+                activeQualityLabel = qualityLabel,
+                activeTransportLabel = transportLabel,
+                activeEngineRoute = engineRoute,
+                resolvedQualityByTrackId = current.resolvedQualityByTrackId + (trackId to qualityLabel),
+            )
+        }
+    }
+
+    fun reportRetryAttempt(trackId: String, attempt: Int) {
+        _meta.update {
+            it.copy(
+                activeTrackId = trackId,
+                retryAttempt = attempt,
+            )
+        }
+    }
+
+    fun reportSleepTimer(state: SleepTimerState) {
+        _meta.update { it.copy(sleepTimer = state) }
+    }
+
+    fun reportError(error: PlaybackError?) {
+        _meta.update {
+            it.copy(
+                playbackError = error,
+                retryAttempt = 0,
+            )
+        }
+    }
+
+    fun reportNetworkPaused(paused: Boolean) {
+        _meta.update { it.copy(isNetworkPaused = paused) }
+    }
+
+    fun clearError() {
+        _meta.update { it.copy(playbackError = null, retryAttempt = 0, isNetworkPaused = false) }
+    }
+}
+
+object MediaItemMapper {
+    const val EXTRA_ARTWORK_RES = "cadence_artwork_res"
+    const val EXTRA_ARTWORK_URL = "cadence_artwork_url"
+    const val EXTRA_DURATION_SECONDS = "cadence_duration_seconds"
+    const val EXTRA_QUALITY_LABEL = "cadence_quality_label"
+    const val EXTRA_ARTIST_ID = "cadence_artist_id"
+    const val EXTRA_ALBUM_ID = "cadence_album_id"
+    const val EXTRA_YEAR = "cadence_year"
+    const val EXTRA_EXPLICIT = "cadence_explicit"
+    const val EXTRA_IS_PODCAST_EPISODE = "cadence_is_podcast_episode"
+    const val EXTRA_PODCAST_SHOW_ID = "cadence_podcast_show_id"
+
+    fun toMediaItem(
+        track: UiTrack,
+        virtualUri: Uri,
+        includeLockScreenCover: Boolean = PlaybackPreferencesStore.state.value.lockScreenCoverEnabled,
+    ): MediaItem {
+        val extras = Bundle().apply {
+            putInt(EXTRA_ARTWORK_RES, track.artworkRes)
+            track.artworkUrl?.let { putString(EXTRA_ARTWORK_URL, it) }
+            putInt(EXTRA_DURATION_SECONDS, track.durationSeconds)
+            putString(EXTRA_QUALITY_LABEL, track.qualityLabel)
+            putString(EXTRA_ARTIST_ID, track.artistId)
+            putString(EXTRA_ALBUM_ID, track.albumId)
+            putInt(EXTRA_YEAR, track.year)
+            putBoolean(EXTRA_EXPLICIT, track.isExplicit)
+            putBoolean(EXTRA_IS_PODCAST_EPISODE, track.isPodcastEpisode)
+            track.podcastShowId?.let { putString(EXTRA_PODCAST_SHOW_ID, it) }
+        }
+        val sessionArtworkUri = if (includeLockScreenCover) {
+            track.artworkUrl?.let(Uri::parse)
+        } else {
+            null
+        }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artistName)
+            .setAlbumTitle(track.albumTitle)
+            .setArtworkUri(sessionArtworkUri)
+            .setIsBrowsable(false)
+            .setIsPlayable(true)
+            .setExtras(extras)
+            .build()
+
+        return MediaItem.Builder()
+            .setMediaId(track.id)
+            .setUri(virtualUri)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    fun withLockScreenCoverApplied(item: MediaItem, showCover: Boolean): MediaItem {
+        val meta = item.mediaMetadata
+        val preservedUrl = meta.extras?.getString(EXTRA_ARTWORK_URL) ?: meta.artworkUri?.toString()
+        val desiredUri = if (showCover) preservedUrl?.let(Uri::parse) else null
+        if (meta.artworkUri == desiredUri) {
+            return item
+        }
+        val updatedExtras = Bundle(meta.extras ?: Bundle()).apply {
+            preservedUrl?.let { putString(EXTRA_ARTWORK_URL, it) }
+        }
+        val updatedMeta = meta.buildUpon()
+            .setArtworkUri(desiredUri)
+            .setExtras(updatedExtras)
+            .build()
+        return item.buildUpon()
+            .setMediaMetadata(updatedMeta)
+            .build()
+    }
+
+    fun isPodcastMediaItem(item: MediaItem?): Boolean =
+        item?.mediaMetadata?.extras?.getBoolean(EXTRA_IS_PODCAST_EPISODE, false) == true ||
+            item?.mediaId?.startsWith("sample_pod:") == true
+
+    fun toUiTrack(item: MediaItem, fallbackLookup: ((String) -> UiTrack?)? = null): UiTrack {
+        val fallback = fallbackLookup?.invoke(item.mediaId)
+        val meta = item.mediaMetadata
+        val extras = meta.extras
+        val artworkRes = extras?.getInt(EXTRA_ARTWORK_RES, R.drawable.img_album_midnight_echo_1795789382133)
+            ?.takeIf { it != 0 }
+            ?: fallback?.artworkRes
+            ?: R.drawable.img_album_midnight_echo_1795789382133
+
+        return UiTrack(
+            id = item.mediaId,
+            title = meta.title?.toString() ?: fallback?.title ?: item.mediaId,
+            artistId = extras?.getString(EXTRA_ARTIST_ID) ?: fallback?.artistId ?: "artist_unknown",
+            artistName = meta.artist?.toString() ?: fallback?.artistName ?: "Unknown Artist",
+            albumId = extras?.getString(EXTRA_ALBUM_ID) ?: fallback?.albumId ?: "album_unknown",
+            albumTitle = meta.albumTitle?.toString() ?: fallback?.albumTitle ?: "Single",
+            durationSeconds = extras?.getInt(EXTRA_DURATION_SECONDS, fallback?.durationSeconds ?: 0)
+                ?: fallback?.durationSeconds ?: 0,
+            artworkRes = artworkRes,
+            artworkUrl = extras?.getString(EXTRA_ARTWORK_URL)
+                ?: meta.artworkUri?.toString()
+                ?: fallback?.artworkUrl,
+            trackNumber = fallback?.trackNumber ?: 1,
+            year = extras?.getInt(EXTRA_YEAR, fallback?.year ?: 2024) ?: fallback?.year ?: 2024,
+            qualityLabel = PlaybackStateBridge.meta.value.resolvedQualityByTrackId[item.mediaId]
+                ?: extras?.getString(EXTRA_QUALITY_LABEL)
+                ?: fallback?.qualityLabel
+                ?: "Audio",
+            credits = fallback?.credits ?: "",
+            isExplicit = extras?.getBoolean(EXTRA_EXPLICIT, fallback?.isExplicit ?: false)
+                ?: fallback?.isExplicit ?: false,
+            isPodcastEpisode = extras?.getBoolean(EXTRA_IS_PODCAST_EPISODE, fallback?.isPodcastEpisode ?: false)
+                ?: fallback?.isPodcastEpisode ?: false,
+            podcastShowId = extras?.getString(EXTRA_PODCAST_SHOW_ID) ?: fallback?.podcastShowId,
+        )
+    }
+}
