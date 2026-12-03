@@ -4,6 +4,8 @@ import com.example.R
 import com.example.data.contract.AlbumDetailResponseDto
 import com.example.data.contract.ArtistDetailResponseDto
 import com.example.data.contract.HealthResponseDto
+import com.example.data.contract.PlaybackResolutionDto
+import com.example.data.contract.PlaybackResolutionRequestDto
 import com.example.data.contract.PlaylistSummaryDto
 import com.example.data.contract.PodcastEpisodeDto
 import com.example.data.contract.PodcastShowDetailDto
@@ -67,9 +69,12 @@ class CatalogRepository(
         serviceProvider(baseUrl).getHealth()
     }
 
-    suspend fun fetchQuickPicks(baseUrl: String): Pair<List<UiTrack>, CatalogSyncStatus> {
+    suspend fun fetchQuickPicks(
+        baseUrl: String,
+        acceptCodecs: String? = null,
+    ): Pair<List<UiTrack>, CatalogSyncStatus> {
         return try {
-            val response = serviceProvider(baseUrl).getQuickPicks(limit = 16)
+            val response = serviceProvider(baseUrl).getQuickPicks(limit = 16, acceptCodecs = acceptCodecs)
             val uiTracks = response.items
                 .filter { it.isAudioOnly }
                 .map { it.toCatalogUiTrack() }
@@ -87,9 +92,15 @@ class CatalogRepository(
         }
     }
 
-    suspend fun fetchFeaturedSections(baseUrl: String): Pair<List<UiFeaturedSection>, CatalogSyncStatus> {
+    suspend fun fetchFeaturedSections(
+        baseUrl: String,
+        acceptCodecs: String? = null,
+    ): Pair<List<UiFeaturedSection>, CatalogSyncStatus> {
         return try {
-            val response = serviceProvider(baseUrl).getFeaturedCatalog(limitPerSection = 12)
+            val response = serviceProvider(baseUrl).getFeaturedCatalog(
+                limitPerSection = 12,
+                acceptCodecs = acceptCodecs,
+            )
             val mapped = response.sections.mapNotNull { sectionDto ->
                 val audioItems = sectionDto.items.filter { it.isAudioOnly }
                 if (audioItems.isEmpty()) return@mapNotNull null
@@ -159,6 +170,7 @@ class CatalogRepository(
         query: String,
         category: SearchCategory,
         includeMusicVideos: Boolean,
+        acceptCodecs: String? = null,
     ): SearchExecutionResult {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
@@ -183,6 +195,7 @@ class CatalogRepository(
                 query = trimmed,
                 category = apiCategory,
                 includeMusicVideos = includeMusicVideos,
+                acceptCodecs = acceptCodecs,
             )
             val dtos = response.items.filter { it.isAudioOnly }
             when (category) {
@@ -218,12 +231,14 @@ class CatalogRepository(
         baseUrl: String,
         query: String,
         includeMusicVideos: Boolean,
+        acceptCodecs: String? = null,
     ): Result<List<TrackDto>> = runCatching {
         serviceProvider(baseUrl)
             .searchCatalog(
                 query = query.trim(),
                 category = "songs",
                 includeMusicVideos = includeMusicVideos,
+                acceptCodecs = acceptCodecs,
             )
             .items
             .filter { it.isAudioOnly }
@@ -385,13 +400,28 @@ class CatalogRepository(
         show to episodes
     }
 
+    suspend fun resolvePlayback(
+        baseUrl: String,
+        request: PlaybackResolutionRequestDto,
+        authorizationHeader: String? = null,
+    ): PlaybackResolutionDto = serviceProvider(baseUrl).resolvePlayback(
+        request = request,
+        authorization = authorizationHeader,
+    )
+
     suspend fun resolveStream(
         baseUrl: String,
         trackId: String,
         quality: StreamQuality,
+        acceptCodecs: String? = null,
+        allowTranscode: Boolean = false,
+        preferredCodec: String? = null,
     ): StreamResolutionDto = serviceProvider(baseUrl).resolveStream(
         trackId = trackId,
         quality = quality.name.lowercase(),
+        acceptCodecs = acceptCodecs,
+        allowTranscode = allowTranscode,
+        preferredCodec = preferredCodec,
     )
 
     suspend fun resolveClip(

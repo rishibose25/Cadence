@@ -130,5 +130,26 @@ object LicensesCatalog {
             ecosystem = LicenseEcosystem.RUST,
             summary = "FFI bindings, structured JSON envelopes, and diagnostics tracing.",
         ),
+        OpenSourceLicenseEntry(
+            name = "symphonia-adapter-libopus & libopus",
+            version = "0.1 / 1.5",
+            licenseName = "MIT / Apache-2.0 / BSD-3-Clause",
+            ecosystem = LicenseEcosystem.RUST,
+            summary = "GPL-3 compatible Opus decoding adapter candidate for experimental Rust engine mode (symphonia-adapter-fdk-aac excluded due to non-free license).",
+        ),
+        OpenSourceLicenseEntry(
+            name = "rquickjs & boa_engine (Extractor Sandbox)",
+            version = "Phase 11a verified candidates",
+            licenseName = "MIT / Unlicense",
+            ecosystem = LicenseEcosystem.RUST,
+            summary = "Sandboxed JavaScript runtime candidates evaluated for isolated transform execution in Phase 11.",
+        ),
+        OpenSourceLicenseEntry(
+            name = "Media3 FFmpeg Decoder (Optional Tier 2)",
+            version = "LGPL-2.1+ profile",
+            licenseName = "LGPL-2.1-or-later",
+            ecosystem = LicenseEcosystem.ANDROID,
+            summary = "Optional LGPL-only Media3 FFmpeg module profile (no GPL components) or server ffmpeg transcoding for Tier 2 formats.",
+        ),
     )
 }

@@ -1,0 +1,599 @@
+import asyncio
+import logging
+import time
+from collections import deque
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+import httpx
+
+from app.config import Settings
+from app.schemas.track import (
+    PlaybackMode,
+    PlaybackResolution,
+    PlaybackResolutionRequest,
+    PlaybackStatus,
+    SourceType,
+    StreamQuality,
+)
+from app.services.url_security import (
+    InvalidIdentifierError,
+    InvalidPlaybackHostError,
+    redact_sensitive_text,
+    validate_authorized_tls_uri,
+    validate_request_id,
+    validate_safe_identifier,
+)
+
+logger = logging.getLogger("cadence.playback_resolver")
+
+
+@dataclass(frozen=True)
+class ProviderAuthContext:
+    """Ephemeral per-request authorization context (no raw cookies or PII)."""
+
+    bearer_token: str | None = None
+
+    @classmethod
+    def from_authorization_header(cls, raw_header: str | None) -> "ProviderAuthContext":
+        if not raw_header:
+            return cls(bearer_token=None)
+        parts = raw_header.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+            return cls(bearer_token=parts[1].strip())
+        return cls(bearer_token=None)
+
+
+class SlidingWindowRateLimiter:
+    """Lightweight async rate limiter respecting provider RPS quotas."""
+
+    def __init__(self, max_per_second: float) -> None:
+        self._max_calls = max(1, int(max_per_second))
+        self._window_seconds = 1.0
+        self._timestamps: deque[float] = deque()
+        self._lock = asyncio.Lock()
+
+    async def try_acquire(self) -> bool:
+        now = time.monotonic()
+        async with self._lock:
+            while self._timestamps and (now - self._timestamps[0]) >= self._window_seconds:
+                self._timestamps.popleft()
+            if len(self._timestamps) >= self._max_calls:
+                return False
+            self._timestamps.append(now)
+            return True
+
+
+class AuthorizedPlaybackAdapter(Protocol):
+    """Contract for resolving authorized playback descriptors from a source provider."""
+
+    source_type: SourceType
+    allowed_playback_hosts: frozenset[str]
+
+    async def resolve_playback(
+        self,
+        req: PlaybackResolutionRequest,
+        auth_context: ProviderAuthContext,
+    ) -> PlaybackResolution: ...
+
+
+class YouTubeMusicMetadataOnlyAdapter:
+    """YouTube Music adapter strictly scoped to catalog metadata (`MusicFilter`).
+
+    Does NOT spoof internal clients, decipher signatures, or extract undocumented
+    playable media URLs. Returns a typed `unsupported_source` descriptor unless an
+    official documented YouTube Music playback interface is integrated and authorized.
+    """
+
+    source_type = SourceType.YOUTUBE_MUSIC
+    allowed_playback_hosts: frozenset[str] = frozenset()
+
+    async def resolve_playback(
+        self,
+        req: PlaybackResolutionRequest,
+        auth_context: ProviderAuthContext,
+    ) -> PlaybackResolution:
+        return PlaybackResolution(
+            request_id=req.request_id,
+            track_id=req.track_id,
+            source=SourceType.YOUTUBE_MUSIC,
+            source_id=req.source_id,
+            status=PlaybackStatus.UNSUPPORTED_SOURCE,
+            playback_mode=PlaybackMode.NONE,
+            audio_only=True,
+            playback_uri=None,
+            quality=req.quality,
+            offline_permitted=False,
+            refresh_supported=False,
+            error_code="metadata_only_source",
+            error_message=(
+                "YouTube Music provides catalog metadata only; no official authorized "
+                "playback interface is configured."
+            ),
+        )
+
+
+class LicensedCatalogPlaybackAdapter:
+    """Adapter for authorized remote catalog providers implementing a documented TLS API.
+
+    Calls ONLY the provider's configured HTTPS endpoint, enforces strict timeouts,
+    respects 401/403 without retry loops, validates returned playback hosts, and
+    returns playback URIs only when provider entitlement authorizes client delivery.
+    """
+
+    source_type = SourceType.LICENSED_CATALOG
+
+    def __init__(
+        self,
+        settings: Settings,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._settings = settings
+        self._http_client = http_client
+        self.allowed_playback_hosts: frozenset[str] = settings.allowed_licensed_hosts()
+
+    def _resolve_bearer_token(self, auth_context: ProviderAuthContext) -> str | None:
+        if auth_context.bearer_token:
+            return auth_context.bearer_token
+        configured = self._settings.licensed_api_token
+        return configured.strip() if configured and configured.strip() else None
+
+    async def resolve_playback(
+        self,
+        req: PlaybackResolutionRequest,
+        auth_context: ProviderAuthContext,
+    ) -> PlaybackResolution:
+        base_url = (self._settings.licensed_api_base_url or "").strip().rstrip("/")
+        if not base_url:
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                offline_permitted=False,
+                refresh_supported=False,
+                error_code="provider_not_configured",
+                error_message="Authorized remote catalog provider is not configured on this server.",
+            )
+
+        try:
+            validate_authorized_tls_uri(
+                base_url,
+                allowed_hosts=self.allowed_playback_hosts,
+            )
+        except InvalidPlaybackHostError as exc:
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                error_code="invalid_provider_endpoint",
+                error_message=str(exc),
+            )
+
+        token = self._resolve_bearer_token(auth_context)
+        if not token:
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.NOT_AUTHORIZED,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                offline_permitted=False,
+                refresh_supported=False,
+                error_code="missing_authorization",
+                error_message="Provider authorization credentials are required for playback.",
+            )
+
+        endpoint_path = "/v1/playback/refresh" if req.refresh else "/v1/playback/resolve"
+        target_url = f"{base_url}{endpoint_path}"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+            "X-Request-Id": req.request_id,
+        }
+        payload: dict[str, Any] = {
+            "source_id": req.source_id,
+            "track_id": req.track_id,
+            "quality": req.quality.value,
+            "request_id": req.request_id,
+        }
+        if req.accept_codecs:
+            payload["accept_codecs"] = req.accept_codecs
+        if req.allow_transcode:
+            payload["allow_transcode"] = True
+        if req.preferred_codec:
+            payload["preferred_codec"] = req.preferred_codec
+
+        max_transient_attempts = 2
+        response: httpx.Response | None = None
+        last_network_exc: httpx.RequestError | None = None
+        for attempt in range(max_transient_attempts):
+            try:
+                response = await self._execute_provider_post(target_url, headers=headers, json_body=payload)
+                last_network_exc = None
+                # Never retry 401/403 or other client/access controls.
+                if response.status_code in (502, 503, 504) and attempt + 1 < max_transient_attempts:
+                    await asyncio.sleep(0.05 * (attempt + 1))
+                    continue
+                break
+            except httpx.RequestError as exc:
+                last_network_exc = exc
+                if attempt + 1 < max_transient_attempts:
+                    await asyncio.sleep(0.05 * (attempt + 1))
+                    continue
+
+        if last_network_exc is not None or response is None:
+            safe_detail = redact_sensitive_text(str(last_network_exc or "network error"))
+            logger.warning(
+                "Provider network failure request_id=%s source=%s detail=%s",
+                req.request_id,
+                req.source.value,
+                safe_detail,
+            )
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.NETWORK_FAILURE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                error_code="provider_network_failure",
+                error_message="Network failure while contacting the authorized playback provider.",
+            )
+
+        # Never retry 401/403; return typed access denial immediately.
+        if response.status_code in (401, 403):
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.NOT_AUTHORIZED,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                offline_permitted=False,
+                refresh_supported=False,
+                error_code=f"http_{response.status_code}",
+                error_message="Playback denied by provider authorization controls.",
+            )
+
+        if response.status_code == 410:
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.EXPIRED,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                offline_permitted=False,
+                refresh_supported=True,
+                error_code="descriptor_expired",
+                error_message="Playback descriptor expired; refresh through authorized provider flow.",
+            )
+
+        if response.status_code in (404, 429, 451) or response.status_code >= 500:
+            code = "provider_rate_limited" if response.status_code == 429 else f"http_{response.status_code}"
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                offline_permitted=False,
+                error_code=code,
+                error_message=f"Provider playback unavailable (HTTP {response.status_code}).",
+            )
+
+        if not response.is_success:
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                error_code=f"http_{response.status_code}",
+                error_message="Provider did not authorize a playable descriptor.",
+            )
+
+        try:
+            body: dict[str, Any] = response.json()
+        except ValueError:
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                error_code="invalid_provider_response",
+                error_message="Provider returned malformed JSON.",
+            )
+
+        return self._map_provider_descriptor(req=req, body=body)
+
+    async def _execute_provider_post(
+        self,
+        url: str,
+        headers: dict[str, str],
+        json_body: dict[str, Any],
+    ) -> httpx.Response:
+        timeout = httpx.Timeout(
+            self._settings.playback_request_timeout_seconds,
+            connect=min(5.0, self._settings.playback_request_timeout_seconds),
+        )
+        if self._http_client is not None:
+            return await self._http_client.post(
+                url,
+                headers=headers,
+                json=json_body,
+                timeout=timeout,
+            )
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            return await client.post(url, headers=headers, json=json_body)
+
+    def _map_provider_descriptor(
+        self,
+        req: PlaybackResolutionRequest,
+        body: dict[str, Any],
+    ) -> PlaybackResolution:
+        entitled = bool(body.get("entitled", body.get("authorized", True)))
+        if not entitled:
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.NOT_AUTHORIZED,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                error_code="entitlement_denied",
+                error_message="Account entitlement does not permit playback of this item.",
+            )
+
+        raw_uri = body.get("playback_uri") or body.get("stream_url")
+        if not isinstance(raw_uri, str) or not raw_uri.strip():
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                error_code="missing_playback_uri",
+                error_message="Provider did not supply an authorized playback URI.",
+            )
+
+        try:
+            validated_uri = validate_authorized_tls_uri(
+                raw_uri,
+                allowed_hosts=self.allowed_playback_hosts,
+            )
+        except InvalidPlaybackHostError as exc:
+            logger.warning(
+                "Rejected invalid playback host request_id=%s source=%s reason=%s",
+                req.request_id,
+                req.source.value,
+                redact_sensitive_text(str(exc)),
+            )
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                offline_permitted=False,
+                error_code="invalid_playback_host",
+                error_message=str(exc),
+            )
+
+        expires_at_ms = body.get("expires_at_epoch_ms")
+        if expires_at_ms is not None:
+            expires_at_ms = int(expires_at_ms)
+            if expires_at_ms <= int(time.time() * 1000):
+                return PlaybackResolution(
+                    request_id=req.request_id,
+                    track_id=req.track_id,
+                    source=SourceType.LICENSED_CATALOG,
+                    source_id=req.source_id,
+                    status=PlaybackStatus.EXPIRED,
+                    playback_mode=PlaybackMode.NONE,
+                    quality=req.quality,
+                    refresh_supported=bool(body.get("refresh_supported", True)),
+                    error_code="descriptor_expired",
+                    error_message="Provider returned an already-expired playback descriptor.",
+                )
+
+        mime_type = str(body.get("mime_type") or "").strip() or None
+        codec = str(body.get("codec") or "").strip() or None
+        sample_rate_hz = int(body["sample_rate_hz"]) if body.get("sample_rate_hz") else None
+        bitrate_kbps = int(body["bitrate_kbps"]) if body.get("bitrate_kbps") else None
+        loudness_val = body.get("loudness_db")
+        loudness_db = float(loudness_val) if isinstance(loudness_val, (int, float)) else None
+        offline_permitted = bool(body.get("offline_permitted", False))
+        refresh_supported = bool(body.get("refresh_supported", True))
+        is_transcoded = bool(body.get("is_transcoded", False))
+        transcode_source_codec = (
+            str(body.get("transcode_source_codec") or "").strip() or None
+        )
+
+        return PlaybackResolution(
+            request_id=req.request_id,
+            track_id=req.track_id,
+            source=SourceType.LICENSED_CATALOG,
+            source_id=req.source_id,
+            status=PlaybackStatus.READY,
+            playback_mode=PlaybackMode.DIRECT_TLS_STREAM,
+            audio_only=True,
+            playback_uri=validated_uri,
+            mime_type=mime_type,
+            codec=codec,
+            sample_rate_hz=sample_rate_hz,
+            bitrate_kbps=bitrate_kbps,
+            loudness_db=loudness_db,
+            quality=req.quality,
+            expires_at_epoch_ms=expires_at_ms,
+            offline_permitted=offline_permitted,
+            refresh_supported=refresh_supported,
+            is_transcoded=is_transcoded,
+            transcode_source_codec=transcode_source_codec,
+            accepted_codecs=list(req.accept_codecs),
+        )
+
+
+class PlaybackResolutionPipeline:
+    """Coordinates validation, authorization checks, concurrency/rate limits, and adapter dispatch."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        adapters: dict[SourceType, AuthorizedPlaybackAdapter] | None = None,
+    ) -> None:
+        self._settings = settings
+        self._semaphore = asyncio.Semaphore(max(1, settings.playback_max_concurrency))
+        self._rate_limiter = SlidingWindowRateLimiter(settings.playback_rate_limit_per_sec)
+        self._adapters: dict[SourceType, AuthorizedPlaybackAdapter] = adapters or {
+            SourceType.YOUTUBE_MUSIC: YouTubeMusicMetadataOnlyAdapter(),
+            SourceType.LICENSED_CATALOG: LicensedCatalogPlaybackAdapter(settings=settings),
+        }
+
+    async def resolve(
+        self,
+        req: PlaybackResolutionRequest,
+        auth_context: ProviderAuthContext | None = None,
+    ) -> PlaybackResolution:
+        auth = auth_context or ProviderAuthContext()
+        try:
+            clean_req_id = validate_request_id(req.request_id)
+            clean_source_id = validate_safe_identifier(req.source_id, "source_id")
+            clean_track_id = validate_safe_identifier(req.track_id, "track_id")
+        except InvalidIdentifierError as exc:
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=req.source,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                error_code="invalid_identifier",
+                error_message=str(exc),
+            )
+
+        normalized_req = req.model_copy(
+            update={
+                "request_id": clean_req_id,
+                "source_id": clean_source_id,
+                "track_id": clean_track_id,
+            }
+        )
+
+        if normalized_req.source == SourceType.LOCAL:
+            return PlaybackResolution(
+                request_id=normalized_req.request_id,
+                track_id=normalized_req.track_id,
+                source=SourceType.LOCAL,
+                source_id=normalized_req.source_id,
+                status=PlaybackStatus.READY,
+                playback_mode=PlaybackMode.LOCAL_FILE,
+                audio_only=True,
+                playback_uri=None,
+                quality=StreamQuality.BEST,
+                offline_permitted=True,
+                refresh_supported=False,
+            )
+
+        adapter = self._adapters.get(normalized_req.source)
+        if adapter is None:
+            return PlaybackResolution(
+                request_id=normalized_req.request_id,
+                track_id=normalized_req.track_id,
+                source=normalized_req.source,
+                source_id=normalized_req.source_id,
+                status=PlaybackStatus.UNSUPPORTED_SOURCE,
+                playback_mode=PlaybackMode.NONE,
+                quality=normalized_req.quality,
+                error_code="unsupported_source",
+                error_message=f"Source '{normalized_req.source.value}' has no authorized playback adapter.",
+            )
+
+        if not await self._rate_limiter.try_acquire():
+            return PlaybackResolution(
+                request_id=normalized_req.request_id,
+                track_id=normalized_req.track_id,
+                source=normalized_req.source,
+                source_id=normalized_req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=normalized_req.quality,
+                error_code="rate_limit_exceeded",
+                error_message="Playback resolution rate limit exceeded; retry briefly.",
+            )
+
+        async with self._semaphore:
+            result = await adapter.resolve_playback(normalized_req, auth)
+
+        # Defense-in-depth post-adapter URI validation
+        if result.status == PlaybackStatus.READY and result.playback_mode == PlaybackMode.DIRECT_TLS_STREAM:
+            if not result.playback_uri:
+                return result.model_copy(
+                    update={
+                        "status": PlaybackStatus.UNAVAILABLE,
+                        "playback_mode": PlaybackMode.NONE,
+                        "playback_uri": None,
+                        "error_code": "missing_playback_uri",
+                        "error_message": "Adapter returned Ready without a playback URI.",
+                    }
+                )
+            try:
+                safe_uri = validate_authorized_tls_uri(
+                    result.playback_uri,
+                    allowed_hosts=adapter.allowed_playback_hosts,
+                )
+                result = result.model_copy(update={"playback_uri": safe_uri})
+            except InvalidPlaybackHostError as exc:
+                logger.warning(
+                    "Post-adapter URI check blocked playback request_id=%s source=%s reason=%s",
+                    normalized_req.request_id,
+                    normalized_req.source.value,
+                    redact_sensitive_text(str(exc)),
+                )
+                return PlaybackResolution(
+                    request_id=normalized_req.request_id,
+                    track_id=normalized_req.track_id,
+                    source=normalized_req.source,
+                    source_id=normalized_req.source_id,
+                    status=PlaybackStatus.UNAVAILABLE,
+                    playback_mode=PlaybackMode.NONE,
+                    quality=normalized_req.quality,
+                    offline_permitted=False,
+                    error_code="invalid_playback_host",
+                    error_message=str(exc),
+                )
+
+        logger.info(
+            "Playback resolved request_id=%s source=%s status=%s mode=%s",
+            result.request_id,
+            result.source.value,
+            result.status.value,
+            result.playback_mode.value,
+        )
+        return result

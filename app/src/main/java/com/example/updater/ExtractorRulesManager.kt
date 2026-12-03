@@ -15,14 +15,14 @@ import java.io.File
 import java.security.MessageDigest
 
 /**
- * Declarative audio-extractor configuration manifest.
- * Updates metadata, client identifiers, audio-only itag preferences, and signature parameter keys
- * purely via verified JSON — strictly zero dynamic `.dex`, `.jar`, or `.so` loading.
+ * Declarative playback policy and authorized host allowlist manifest.
+ * Updates provider host allowlists and audio quality preferences purely via SHA-256 verified JSON —
+ * strictly zero dynamic `.dex`, `.jar`, or `.so` loading, and zero signature-deciphering rules.
  */
 @Serializable
 data class ExtractorRulesManifest(
     @SerialName("extractor_id")
-    val extractorId: String = "ytmusic_audio_rules",
+    val extractorId: String = "authorized_provider_policy",
     @SerialName("bundle_version")
     val bundleVersion: Int = 20261201,
     @SerialName("schema_version")
@@ -30,15 +30,15 @@ data class ExtractorRulesManifest(
     @SerialName("updated_at_iso")
     val updatedAtIso: String = "2026-12-01T00:00:00Z",
     @SerialName("client_name")
-    val clientName: String = "ANDROID_MUSIC",
+    val clientName: String = "CADENCE_OFFICIAL",
     @SerialName("client_version")
-    val clientVersion: String = "7.29.52",
+    val clientVersion: String = "0.1.0",
     @SerialName("audio_itag_preference")
     val audioItagPreference: List<Int> = listOf(251, 250, 249, 141, 140, 139),
     @SerialName("signature_param_keys")
-    val signatureParamKeys: List<String> = listOf("sig", "s", "n"),
+    val signatureParamKeys: List<String> = emptyList(),
     @SerialName("stream_url_hosts")
-    val streamUrlHosts: List<String> = listOf("googlevideo.com", "youtube.com", "music.youtube.com"),
+    val streamUrlHosts: List<String> = listOf("audio.licensed-catalog.example", "cdn.licensed-catalog.example"),
     val sha256: String = "",
 )
 

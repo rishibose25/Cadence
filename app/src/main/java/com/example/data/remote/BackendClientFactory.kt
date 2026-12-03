@@ -1,6 +1,8 @@
 package com.example.data.remote
 
+import android.util.Log
 import com.example.BuildConfig
+import com.example.diagnostics.CadenceDiagnosticsLog
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -14,6 +16,15 @@ object BackendClientFactory {
         ignoreUnknownKeys = true
         explicitNulls = false
     }
+
+    private val sensitiveQueryRegex =
+        Regex(
+            """([?&](?:sig|signature|lsig|s|n|ip|ipbits|pot|token|auth|key|cookie|expire|expires|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|key-pair-id|policy)=)([^&\s]+)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+    fun redactSensitiveUrl(raw: String): String =
+        sensitiveQueryRegex.replace(raw) { match -> "${match.groupValues[1]}[REDACTED]" }
 
     /**
      * Single shared OkHttpClient pooled across Retrofit catalog requests and
@@ -31,7 +42,15 @@ object BackendClientFactory {
 
         if (isDebug) {
             builder.addInterceptor(
-                HttpLoggingInterceptor().apply {
+                HttpLoggingInterceptor { message ->
+                    val cleaned = redactSensitiveUrl(message)
+                    runCatching { Log.d("CadenceHttp", cleaned) }
+                    CadenceDiagnosticsLog.info("HTTP", cleaned)
+                }.apply {
+                    redactHeader("Authorization")
+                    redactHeader("Cookie")
+                    redactHeader("Set-Cookie")
+                    redactHeader("X-Playback-Session")
                     level = HttpLoggingInterceptor.Level.BASIC
                 },
             )

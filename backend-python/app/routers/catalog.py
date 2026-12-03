@@ -19,10 +19,11 @@ router = APIRouter(prefix="/catalog", tags=["catalog"])
 @router.get("/quick-picks", response_model=SearchResponse, summary="Get filtered quick picks")
 async def get_quick_picks(
     limit: int = Query(12, ge=1, le=30),
+    accept_codecs: str | None = Query(None),
     source: CatalogSource = Depends(get_catalog_source),
     storage: BackendStorage | None = Depends(get_storage),
 ) -> SearchResponse:
-    cache_key = f"cadence:quick_picks:{limit}"
+    cache_key = f"cadence:quick_picks:{limit}:{accept_codecs or 'any'}"
     if storage is not None:
         cached = await storage.cache_get_json(cache_key)
         if cached is not None:
@@ -44,10 +45,11 @@ async def get_quick_picks(
 @router.get("/featured", response_model=FeaturedResponse, summary="Get filtered featured sections")
 async def get_featured_catalog(
     limit_per_section: int = Query(12, ge=1, le=25),
+    accept_codecs: str | None = Query(None),
     source: CatalogSource = Depends(get_catalog_source),
     storage: BackendStorage | None = Depends(get_storage),
 ) -> FeaturedResponse:
-    cache_key = f"cadence:featured:{limit_per_section}"
+    cache_key = f"cadence:featured:{limit_per_section}:{accept_codecs or 'any'}"
     if storage is not None:
         cached = await storage.cache_get_json(cache_key)
         if cached is not None:

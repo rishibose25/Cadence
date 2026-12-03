@@ -10,6 +10,8 @@ import com.example.data.contract.ArtistRefDto
 import com.example.data.contract.ClipResolutionDto
 import com.example.data.contract.FeaturedResponseDto
 import com.example.data.contract.HealthResponseDto
+import com.example.data.contract.PlaybackResolutionDto
+import com.example.data.contract.PlaybackResolutionRequestDto
 import com.example.data.contract.PlaylistSummaryDto
 import com.example.data.contract.PodcastSearchResponseDto
 import com.example.data.contract.PodcastShowDetailDto
@@ -27,6 +29,7 @@ import com.example.playback.PlaybackErrorMapper
 import com.example.ui.model.SearchCategory
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -51,6 +54,7 @@ private class FakeCadenceApiService(
         query: String,
         category: String,
         includeMusicVideos: Boolean,
+        acceptCodecs: String?,
     ): SearchResponseDto {
         if (shouldFail) throw IOException("Connection refused")
         val items = buildList {
@@ -90,7 +94,7 @@ private class FakeCadenceApiService(
         )
     }
 
-    override suspend fun getQuickPicks(limit: Int): SearchResponseDto = SearchResponseDto(
+    override suspend fun getQuickPicks(limit: Int, acceptCodecs: String?): SearchResponseDto = SearchResponseDto(
         query = "",
         filterCategory = "quick_picks",
         items = emptyList(),
@@ -117,7 +121,18 @@ private class FakeCadenceApiService(
     override suspend fun getPodcastShow(showId: String, limit: Int): PodcastShowDetailDto =
         throw UnsupportedOperationException()
 
-    override suspend fun resolveStream(trackId: String, quality: String): StreamResolutionDto =
+    override suspend fun resolvePlayback(
+        request: PlaybackResolutionRequestDto,
+        authorization: String?,
+    ): PlaybackResolutionDto = throw UnsupportedOperationException()
+
+    override suspend fun resolveStream(
+        trackId: String,
+        quality: String,
+        acceptCodecs: String?,
+        allowTranscode: Boolean,
+        preferredCodec: String?,
+    ): StreamResolutionDto =
         StreamResolutionDto(
             trackId = trackId,
             source = SourceType.YOUTUBE_MUSIC,
@@ -130,7 +145,7 @@ private class FakeCadenceApiService(
             requiresClientResolver = false,
         )
 
-    override suspend fun getFeaturedCatalog(limitPerSection: Int): FeaturedResponseDto =
+    override suspend fun getFeaturedCatalog(limitPerSection: Int, acceptCodecs: String?): FeaturedResponseDto =
         FeaturedResponseDto(sections = emptyList())
 
     override suspend fun resolveDecorativeClip(trackId: String, maxHeight: Int): ClipResolutionDto =
@@ -173,11 +188,12 @@ class CatalogMappingAndErrorTest {
     }
 
     @Test
-    fun playbackErrorMapperDetectsHttp403ExpiryAndTypedFailures() {
-        assertTrue(PlaybackErrorMapper.isRecoverableStatusCode(403))
+    fun playbackErrorMapperDetectsHttp410Expiry403NotAuthorizedAndTypedFailures() {
+        assertFalse(PlaybackErrorMapper.isRecoverableStatusCode(401))
+        assertFalse(PlaybackErrorMapper.isRecoverableStatusCode(403))
         assertTrue(PlaybackErrorMapper.isRecoverableStatusCode(410))
 
-        val expiryCause = IOException("Unexpected response code 403 Forbidden")
+        val expiryCause = IOException("Unexpected response code 410 Gone")
         assertTrue(
             PlaybackErrorMapper.isRecoverableCause(
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
@@ -192,6 +208,28 @@ class CatalogMappingAndErrorTest {
                 backendUrl = "https://10.0.2.2:8443",
             ) is PlaybackError.StreamExpired,
         )
+
+        val deniedCause = IOException("Unexpected response code 403 Forbidden")
+        assertFalse(
+            PlaybackErrorMapper.isRecoverableCause(
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                deniedCause,
+            ),
+        )
+        assertTrue(
+            PlaybackErrorMapper.isAuthorizationDeniedCause(
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                deniedCause,
+            ),
+        )
+        val mapped403 = PlaybackErrorMapper.mapErrorCode(
+            errorCode = PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+            errorCodeName = "ERROR_CODE_IO_BAD_HTTP_STATUS",
+            cause = deniedCause,
+            backendUrl = "https://10.0.2.2:8443",
+        )
+        assertTrue(mapped403 is PlaybackError.NotAuthorized)
+        assertFalse(mapped403.canRetry)
 
         assertTrue(
             PlaybackErrorMapper.mapErrorCode(

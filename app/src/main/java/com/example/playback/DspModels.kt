@@ -81,6 +81,13 @@ enum class AudioEngineRoute(val displayLabel: String) {
     RUST_SYMPHONIA_OBOE("Rust Symphonia → Oboe"),
 }
 
+enum class TransitionKind(val label: String) {
+    GAPLESS("Gapless"),
+    CROSSFADE("Crossfade"),
+    EXCLUSIVE_FADE("Exclusive Fade"),
+    TRANSCODED("Transcoded"),
+}
+
 data class AudioOutputCapabilitiesSnapshot(
     val apiLevel: Int,
     val hardwareSampleRateHz: Int,
@@ -91,8 +98,10 @@ data class AudioOutputCapabilitiesSnapshot(
     val usbBitPerfectSupported: Boolean,
     val usbDeviceName: String?,
     val rustLibraryBundled: Boolean,
+    val isBluetoothOutputActive: Boolean = false,
 ) {
     fun outputPathSummary(): String = when {
+        isBluetoothOutputActive -> "Bluetooth (re-encoded)"
         apiLevel >= 34 && usbBitPerfectSupported -> "USB DAC Bit-Perfect (API 34+)"
         hasProAudioFeature || hasLowLatencyFeature -> "AAudio Low-Latency (${hardwareSampleRateHz} Hz)"
         else -> "AAudio Shared (${hardwareSampleRateHz} Hz Resampled)"
@@ -100,26 +109,42 @@ data class AudioOutputCapabilitiesSnapshot(
 }
 
 object AudioPathRouter {
-    private val losslessExtensions = setOf("flac", "alac", "wav", "aiff")
+    private val losslessExtensions = setOf("flac", "alac", "wav", "aif", "aiff")
+    private val experimentalRustExtensions = setOf("flac", "alac", "wav", "aif", "aiff", "opus", "ogg", "oga", "mp3")
 
     fun isLocalLosslessCandidate(trackId: String, resolvedUriString: String): Boolean {
-        if (trackId == "sample:t5" || trackId == "sample:t8" || trackId.startsWith("local:")) {
+        if (trackId == "sample:t5" || trackId == "sample:t8") {
             return true
         }
         val lower = resolvedUriString.lowercase().substringBefore('?')
         val ext = lower.substringAfterLast('.', "")
+        if (trackId.startsWith("local:")) {
+            return ext.isBlank() || ext in losslessExtensions
+        }
         val isLocalScheme = lower.startsWith("file://") || lower.startsWith("/") || lower.startsWith("content://")
         return isLocalScheme && ext in losslessExtensions
+    }
+
+    fun isLocalFileUri(resolvedUriString: String): Boolean {
+        val lower = resolvedUriString.lowercase().substringBefore('?')
+        return lower.startsWith("file://") || lower.startsWith("/") || lower.startsWith("content://")
     }
 
     fun selectRoute(
         trackId: String,
         resolvedUriString: String,
         rustNativeLoaded: Boolean,
+        experimentalRustForAllFormats: Boolean = false,
     ): AudioEngineRoute {
         val localLossless = isLocalLosslessCandidate(trackId, resolvedUriString)
+        val ext = resolvedUriString.lowercase().substringBefore('?').substringAfterLast('.', "")
+        val experimentalRustMatch = experimentalRustForAllFormats &&
+            rustNativeLoaded &&
+            isLocalFileUri(resolvedUriString) &&
+            ext in experimentalRustExtensions
+
         return when {
-            localLossless && rustNativeLoaded -> AudioEngineRoute.RUST_SYMPHONIA_OBOE
+            (localLossless && rustNativeLoaded) || experimentalRustMatch -> AudioEngineRoute.RUST_SYMPHONIA_OBOE
             localLossless -> AudioEngineRoute.EXOPLAYER_LOCAL_FALLBACK
             else -> AudioEngineRoute.EXOPLAYER_STREAM
         }
@@ -153,26 +178,57 @@ object QualityBadgeFormatter {
         isBitPerfectUsbActive: Boolean,
         isLossless: Boolean,
         viaRustOboe: Boolean,
+        isBluetoothOutput: Boolean = false,
+        transitionLabel: String? = null,
     ): String {
         val cleanCodec = codec.uppercase().ifBlank { "PCM" }
         val srcKhz = formatKhz(sourceSampleRateHz)
         val spec = if (bitsPerSample > 0) "$bitsPerSample/$srcKhz" else "${srcKhz}k"
 
-        // Bit-perfect USB DAC output is strictly gated to Android 14+ (API 34+).
-        if (apiLevel >= 34 && isLossless && isBitPerfectUsbActive && sourceSampleRateHz == outputSampleRateHz) {
-            return "$cleanCodec $spec · Bit-Perfect"
-        }
-
-        if (outputSampleRateHz > 0 && sourceSampleRateHz != outputSampleRateHz) {
+        // Bit-perfect USB DAC output is strictly gated to Android 14+ (API 34+) and never over Bluetooth.
+        val base = if (!isBluetoothOutput && apiLevel >= 34 && isLossless && isBitPerfectUsbActive && sourceSampleRateHz == outputSampleRateHz) {
+            "$cleanCodec $spec · Bit-Perfect"
+        } else if (outputSampleRateHz > 0 && sourceSampleRateHz != outputSampleRateHz) {
             val outKhz = formatKhz(outputSampleRateHz)
-            return "$cleanCodec $spec → Resampled ${outKhz}k"
+            "$cleanCodec $spec → Resampled ${outKhz}k"
+        } else if (viaRustOboe) {
+            if (isLossless) "$cleanCodec $spec · Oboe" else "$cleanCodec ${srcKhz}k · Oboe"
+        } else {
+            "$cleanCodec ${srcKhz}k · Resampled"
         }
 
-        if (viaRustOboe) {
-            return if (isLossless) "$cleanCodec $spec · Oboe" else "$cleanCodec ${srcKhz}k · Oboe"
-        }
+        val withTransition = if (!transitionLabel.isNullOrBlank()) "$base · $transitionLabel" else base
+        return if (isBluetoothOutput) "$withTransition · Bluetooth (re-encoded)" else withTransition
+    }
 
-        return "$cleanCodec ${srcKhz}k · Resampled"
+    fun formatUnifiedBadge(
+        codec: String?,
+        bitrateKbps: Int?,
+        bitsPerSample: Int?,
+        sampleRateHz: Int?,
+        pathLabel: String,
+        transition: TransitionKind,
+        isBluetoothOutput: Boolean,
+        isTranscoded: Boolean = false,
+    ): String {
+        val cleanCodec = when {
+            codec.equals("opus", ignoreCase = true) -> "Opus"
+            codec.equals("he-aac", ignoreCase = true) -> "HE-AAC"
+            codec.equals("aac", ignoreCase = true) || codec.equals("mp4a", ignoreCase = true) -> "AAC"
+            codec.isNullOrBlank() -> "Audio"
+            else -> codec.uppercase()
+        }
+        val detail = when {
+            bitsPerSample != null && bitsPerSample > 0 && sampleRateHz != null && sampleRateHz > 0 ->
+                "$bitsPerSample/${formatKhz(sampleRateHz)}"
+            bitrateKbps != null && bitrateKbps > 0 -> "${bitrateKbps}k"
+            sampleRateHz != null && sampleRateHz > 0 -> "${formatKhz(sampleRateHz)}k"
+            else -> ""
+        }
+        val head = if (detail.isNotEmpty()) "$cleanCodec $detail" else cleanCodec
+        val state = if (isTranscoded) TransitionKind.TRANSCODED.label else transition.label
+        val core = "$head · $pathLabel · $state"
+        return if (isBluetoothOutput) "$core · Bluetooth (re-encoded)" else core
     }
 
     fun formatRemote(

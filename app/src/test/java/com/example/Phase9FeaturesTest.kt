@@ -12,6 +12,8 @@ import com.example.data.contract.ClipResolutionDto
 import com.example.data.contract.FeaturedResponseDto
 import com.example.data.contract.FeaturedSectionDto
 import com.example.data.contract.HealthResponseDto
+import com.example.data.contract.PlaybackResolutionDto
+import com.example.data.contract.PlaybackResolutionRequestDto
 import com.example.data.contract.PlaylistSummaryDto
 import com.example.data.contract.PodcastSearchResponseDto
 import com.example.data.contract.PodcastShowDetailDto
@@ -315,12 +317,13 @@ class Phase9FeaturesTest {
             query: String,
             category: String,
             includeMusicVideos: Boolean,
+            acceptCodecs: String?,
         ): SearchResponseDto = SearchResponseDto(query = query, filterCategory = category)
 
-        override suspend fun getQuickPicks(limit: Int): SearchResponseDto =
+        override suspend fun getQuickPicks(limit: Int, acceptCodecs: String?): SearchResponseDto =
             SearchResponseDto(query = "", filterCategory = "quick_picks")
 
-        override suspend fun getFeaturedCatalog(limitPerSection: Int): FeaturedResponseDto =
+        override suspend fun getFeaturedCatalog(limitPerSection: Int, acceptCodecs: String?): FeaturedResponseDto =
             FeaturedResponseDto(
                 sections = listOf(
                     FeaturedSectionDto(
@@ -416,7 +419,18 @@ class Phase9FeaturesTest {
             PodcastSearchResponseDto(query = query)
 
         override suspend fun getPodcastShow(showId: String, limit: Int): PodcastShowDetailDto = error("Unused")
-        override suspend fun resolveStream(trackId: String, quality: String): StreamResolutionDto =
+        override suspend fun resolvePlayback(
+            request: PlaybackResolutionRequestDto,
+            authorization: String?,
+        ): PlaybackResolutionDto = error("Unused")
+
+        override suspend fun resolveStream(
+            trackId: String,
+            quality: String,
+            acceptCodecs: String?,
+            allowTranscode: Boolean,
+            preferredCodec: String?,
+        ): StreamResolutionDto =
             StreamResolutionDto(
                 trackId = trackId,
                 source = SourceType.YOUTUBE_MUSIC,

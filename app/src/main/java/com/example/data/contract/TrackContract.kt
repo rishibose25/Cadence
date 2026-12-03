@@ -176,12 +176,113 @@ data class ArtistDetailResponseDto(
 )
 
 @Serializable
+enum class PlaybackResolutionStatusDto {
+    @SerialName("ready")
+    READY,
+
+    @SerialName("not_authorized")
+    NOT_AUTHORIZED,
+
+    @SerialName("unavailable")
+    UNAVAILABLE,
+
+    @SerialName("unsupported_source")
+    UNSUPPORTED_SOURCE,
+
+    @SerialName("expired")
+    EXPIRED,
+
+    @SerialName("network_failure")
+    NETWORK_FAILURE,
+}
+
+@Serializable
+enum class PlaybackModeDto {
+    @SerialName("none")
+    NONE,
+
+    @SerialName("direct_tls_stream")
+    DIRECT_TLS_STREAM,
+
+    @SerialName("local_file")
+    LOCAL_FILE,
+}
+
+@Serializable
+data class PlaybackResolutionRequestDto(
+    val source: SourceType = SourceType.LICENSED_CATALOG,
+    @SerialName("source_id")
+    val sourceId: String,
+    @SerialName("track_id")
+    val trackId: String,
+    val quality: StreamQuality = StreamQuality.HIGH,
+    @SerialName("request_id")
+    val requestId: String,
+    val refresh: Boolean = false,
+    @SerialName("accept_codecs")
+    val acceptCodecs: List<String> = emptyList(),
+    @SerialName("allow_transcode")
+    val allowTranscode: Boolean = false,
+    @SerialName("preferred_codec")
+    val preferredCodec: String? = null,
+)
+
+@Serializable
+data class PlaybackResolutionDto(
+    @SerialName("request_id")
+    val requestId: String,
+    @SerialName("track_id")
+    val trackId: String,
+    val source: SourceType,
+    @SerialName("source_id")
+    val sourceId: String,
+    val status: PlaybackResolutionStatusDto,
+    @SerialName("playback_mode")
+    val playbackMode: PlaybackModeDto = PlaybackModeDto.NONE,
+    @SerialName("audio_only")
+    val audioOnly: Boolean = true,
+    @SerialName("playback_uri")
+    val playbackUri: String? = null,
+    @SerialName("mime_type")
+    val mimeType: String? = null,
+    val codec: String? = null,
+    @SerialName("sample_rate_hz")
+    val sampleRateHz: Int? = null,
+    @SerialName("bitrate_kbps")
+    val bitrateKbps: Int? = null,
+    @SerialName("loudness_db")
+    val loudnessDb: Float? = null,
+    val quality: StreamQuality = StreamQuality.HIGH,
+    @SerialName("expires_at_epoch_ms")
+    val expiresAtEpochMs: Long? = null,
+    @SerialName("offline_permitted")
+    val offlinePermitted: Boolean = false,
+    @SerialName("refresh_supported")
+    val refreshSupported: Boolean = false,
+    @SerialName("is_transcoded")
+    val isTranscoded: Boolean = false,
+    @SerialName("transcode_source_codec")
+    val transcodeSourceCodec: String? = null,
+    @SerialName("accepted_codecs")
+    val acceptedCodecs: List<String> = emptyList(),
+    @SerialName("error_code")
+    val errorCode: String? = null,
+    @SerialName("error_message")
+    val errorMessage: String? = null,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+@Serializable
 data class StreamResolutionDto(
     @SerialName("track_id")
     val trackId: String,
     val source: SourceType,
     @SerialName("source_id")
     val sourceId: String,
+    val status: PlaybackResolutionStatusDto = PlaybackResolutionStatusDto.UNSUPPORTED_SOURCE,
+    @SerialName("playback_mode")
+    val playbackMode: PlaybackModeDto = PlaybackModeDto.NONE,
     @SerialName("audio_only")
     val audioOnly: Boolean = true,
     @SerialName("stream_url")
@@ -189,11 +290,29 @@ data class StreamResolutionDto(
     @SerialName("expires_at_epoch_ms")
     val expiresAtEpochMs: Long? = null,
     val codec: String? = null,
+    @SerialName("mime_type")
+    val mimeType: String? = null,
     @SerialName("bitrate_kbps")
     val bitrateKbps: Int? = null,
+    @SerialName("sample_rate_hz")
+    val sampleRateHz: Int? = null,
+    @SerialName("loudness_db")
+    val loudnessDb: Float? = null,
     val quality: StreamQuality = StreamQuality.HIGH,
+    @SerialName("is_transcoded")
+    val isTranscoded: Boolean = false,
+    @SerialName("transcode_source_codec")
+    val transcodeSourceCodec: String? = null,
+    @SerialName("accepted_codecs")
+    val acceptedCodecs: List<String> = emptyList(),
+    @SerialName("offline_permitted")
+    val offlinePermitted: Boolean = false,
     @SerialName("requires_client_resolver")
-    val requiresClientResolver: Boolean = true,
+    val requiresClientResolver: Boolean = false,
+    @SerialName("error_code")
+    val errorCode: String? = null,
+    @SerialName("error_message")
+    val errorMessage: String? = null,
     @SerialName("schema_version")
     val schemaVersion: String = CONTRACT_VERSION,
 )

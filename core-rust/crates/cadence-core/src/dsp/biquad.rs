@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::dsp::dither::AntiClickRamp;
+
 pub const EQ_BAND_FREQS_HZ: [f32; 10] = [
     31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
 ];
@@ -225,6 +227,7 @@ pub struct StereoBiquadEq {
     band_coeffs: [BiquadCoeffs; 10],
     band_states: [[BiquadChannelState; 2]; 10],
     last_generation: u32,
+    anti_click_ramp: AntiClickRamp,
 }
 
 impl StereoBiquadEq {
@@ -238,7 +241,13 @@ impl StereoBiquadEq {
             band_coeffs: [BiquadCoeffs::unity(); 10],
             band_states: [[BiquadChannelState::default(); 2]; 10],
             last_generation: 0,
+            anti_click_ramp: AntiClickRamp::default(),
         }
+    }
+
+    pub fn trigger_anti_click_fade(&mut self, duration_ms: u32) {
+        self.anti_click_ramp
+            .trigger_fade_in(self.sample_rate_hz as u32, duration_ms);
     }
 
     pub fn set_sample_rate(&mut self, sample_rate_hz: u32) {
@@ -270,7 +279,12 @@ impl StereoBiquadEq {
             0.0
         };
         let total_db = (preamp_db + rg_db).clamp(-24.0, 12.0);
-        self.linear_gain = 10.0f32.powf(total_db / 20.0);
+        let next_gain = 10.0f32.powf(total_db / 20.0);
+        if (next_gain - self.linear_gain).abs() > 0.01 {
+            self.anti_click_ramp
+                .trigger_gain_step(1.0, self.sample_rate_hz as u32, 8);
+        }
+        self.linear_gain = next_gain;
 
         let bass_db = if self.eq_enabled {
             params.bass_boost_mb.load(Ordering::Relaxed) as f32 / 100.0
@@ -295,14 +309,16 @@ impl StereoBiquadEq {
         let apply_filters = self.eq_enabled;
         let gain = self.linear_gain;
         let unity_gain = (gain - 1.0).abs() < 0.001;
+        let ramping = self.anti_click_ramp.is_ramping();
 
-        if !apply_filters && unity_gain {
+        if !apply_filters && unity_gain && !ramping {
             return;
         }
 
         for frame in samples.chunks_exact_mut(2) {
-            let mut l = frame[0] * gain;
-            let mut r = frame[1] * gain;
+            let ramp = self.anti_click_ramp.next_gain();
+            let mut l = frame[0] * gain * ramp;
+            let mut r = frame[1] * gain * ramp;
 
             if apply_filters {
                 l = self.bass_state[0].process_sample(l, &self.bass_coeffs);

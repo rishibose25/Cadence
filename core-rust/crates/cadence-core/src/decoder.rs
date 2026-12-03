@@ -22,6 +22,22 @@ pub struct SymphoniaDecoder {
     decoder: Box<dyn SymphoniaCodecDecoder>,
     track_id: u32,
     metadata: AudioFormatMetadata,
+    consecutive_decode_errors: u32,
+}
+
+/// Lists Symphonia decoders compiled into cadence-core (`features = ["all"]`).
+/// Note: Symphonia AAC-LC is non-gapless and Opus/HE-AAC default to ExoPlayer/MediaCodec
+/// unless the GPL-3 compatible `symphonia-adapter-libopus` / NDK AMediaCodec path is enabled.
+pub fn symphonia_compiled_codecs() -> Vec<String> {
+    vec![
+        "flac".to_string(),
+        "alac".to_string(),
+        "pcm_wav".to_string(),
+        "pcm_aiff".to_string(),
+        "mp3".to_string(),
+        "vorbis".to_string(),
+        "aac_non_gapless".to_string(),
+    ]
 }
 
 impl SymphoniaDecoder {
@@ -33,8 +49,13 @@ impl SymphoniaDecoder {
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
         let mut hint = Hint::new();
-        if let Some(ext) = path_ref.extension().and_then(|s| s.to_str()) {
-            hint.with_extension(ext);
+        let ext_str = path_ref
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !ext_str.is_empty() {
+            hint.with_extension(&ext_str);
         }
 
         let mut probed = symphonia::default::get_probe()
@@ -92,7 +113,7 @@ impl SymphoniaDecoder {
             _ => 0,
         };
 
-        let (codec_label, is_lossless) = classify_codec(params.codec);
+        let (codec_label, is_lossless) = classify_codec(params.codec, &ext_str);
 
         let decoder = symphonia::default::get_codecs()
             .make(&params, &DecoderOptions::default())
@@ -115,6 +136,7 @@ impl SymphoniaDecoder {
             decoder,
             track_id,
             metadata,
+            consecutive_decode_errors: 0,
         })
     }
 
@@ -144,6 +166,7 @@ impl Decoder for SymphoniaDecoder {
                 detail: format!("Seek to {position_ms}ms failed: {err}"),
             })?;
         self.decoder.reset();
+        self.consecutive_decode_errors = 0;
         Ok(())
     }
 
@@ -175,6 +198,7 @@ impl Decoder for SymphoniaDecoder {
 
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
+                    self.consecutive_decode_errors = 0;
                     audio_buffer_to_stereo_f32(&decoded, out_interleaved);
                     if out_interleaved.is_empty() {
                         continue;
@@ -187,8 +211,16 @@ impl Decoder for SymphoniaDecoder {
                     return Ok(false);
                 }
                 Err(SymphoniaError::DecodeError(msg)) => {
-                    tracing::warn!(detail = msg, "Skipping corrupt audio frame");
-                    continue;
+                    self.consecutive_decode_errors = self.consecutive_decode_errors.saturating_add(1);
+                    if self.consecutive_decode_errors <= 1 {
+                        tracing::warn!(detail = msg, "Concealing/skipping single corrupt audio frame");
+                        // Emit a short 256-frame zeroed concealment splice and keep decoding.
+                        out_interleaved.resize(512, 0.0);
+                        return Ok(true);
+                    }
+                    return Err(CoreError::DecodeError {
+                        detail: format!("Consecutive corrupt frames exceeded limit: {msg}"),
+                    });
                 }
                 Err(SymphoniaError::ResetRequired) => {
                     self.decoder.reset();
@@ -204,16 +236,23 @@ impl Decoder for SymphoniaDecoder {
     }
 }
 
-fn classify_codec(codec: CodecType) -> (String, bool) {
+pub(crate) fn classify_codec(codec: CodecType, ext_lower: &str) -> (String, bool) {
     match codec {
         CODEC_TYPE_FLAC => ("FLAC".to_string(), true),
         CODEC_TYPE_ALAC => ("ALAC".to_string(), true),
         CODEC_TYPE_PCM_S16LE | CODEC_TYPE_PCM_S24LE | CODEC_TYPE_PCM_S32LE
-        | CODEC_TYPE_PCM_F32LE => ("WAV".to_string(), true),
+        | CODEC_TYPE_PCM_F32LE => {
+            if ext_lower == "aif" || ext_lower == "aiff" {
+                ("AIFF".to_string(), true)
+            } else {
+                ("WAV".to_string(), true)
+            }
+        }
         CODEC_TYPE_MP3 => ("MP3".to_string(), false),
         CODEC_TYPE_VORBIS => ("VORBIS".to_string(), false),
         CODEC_TYPE_AAC => ("AAC".to_string(), false),
         CODEC_TYPE_OPUS => ("OPUS".to_string(), false),
+        _ if ext_lower == "aif" || ext_lower == "aiff" => ("AIFF".to_string(), true),
         _ => ("AUDIO".to_string(), false),
     }
 }
@@ -237,6 +276,65 @@ fn extract_replay_gain_db(revision: Option<&symphonia::core::meta::MetadataRevis
     None
 }
 
+/// ITU-R BS.775 stereo downmix for multi-channel (`>2` channels) PCM frames:
+/// channel layout order: 0=FL, 1=FR, 2=FC, 3=LFE (attenuated), 4=Ls, 5=Rs, 6=BackL, 7=BackR.
+pub(crate) fn downmix_multichannel_frame(channels: &[f32]) -> (f32, f32) {
+    match channels.len() {
+        0 => (0.0, 0.0),
+        1 => (channels[0], channels[0]),
+        2 => (channels[0], channels[1]),
+        _ => {
+            const INV_SQRT2: f32 = 0.707_106_77;
+            const SURROUND_GAIN: f32 = 0.707_106_77;
+            const LFE_GAIN: f32 = 0.25;
+            // Peak normalization prevents clipping when uncorrelated channels sum.
+            const NORM: f32 = 0.585_786_46;
+
+            let fl = channels[0];
+            let fr = channels[1];
+            let fc = channels.get(2).copied().unwrap_or(0.0);
+            let lfe = channels.get(3).copied().unwrap_or(0.0);
+            let ls = channels.get(4).copied().unwrap_or(0.0);
+            let rs = channels.get(5).copied().unwrap_or(0.0);
+            let bl = channels.get(6).copied().unwrap_or(0.0);
+            let br = channels.get(7).copied().unwrap_or(0.0);
+
+            let l = (fl + INV_SQRT2 * fc + SURROUND_GAIN * (ls + bl) + LFE_GAIN * lfe) * NORM;
+            let r = (fr + INV_SQRT2 * fc + SURROUND_GAIN * (rs + br) + LFE_GAIN * lfe) * NORM;
+            (l.clamp(-1.0, 1.0), r.clamp(-1.0, 1.0))
+        }
+    }
+}
+
+fn push_downmixed_planes<F>(channels: usize, frames: usize, out: &mut Vec<f32>, mut sample_at: F)
+where
+    F: FnMut(usize, usize) -> f32,
+{
+    if channels == 1 {
+        for i in 0..frames {
+            let s = sample_at(0, i);
+            out.push(s);
+            out.push(s);
+        }
+    } else if channels == 2 {
+        for i in 0..frames {
+            out.push(sample_at(0, i));
+            out.push(sample_at(1, i));
+        }
+    } else {
+        let ch_count = channels.min(8);
+        let mut frame_buf = [0.0f32; 8];
+        for i in 0..frames {
+            for (ch, slot) in frame_buf.iter_mut().enumerate().take(ch_count) {
+                *slot = sample_at(ch, i);
+            }
+            let (l, r) = downmix_multichannel_frame(&frame_buf[..ch_count]);
+            out.push(l);
+            out.push(r);
+        }
+    }
+}
+
 fn audio_buffer_to_stereo_f32(buffer: &AudioBufferRef<'_>, out: &mut Vec<f32>) {
     let frames = buffer.frames();
     if frames == 0 {
@@ -246,97 +344,53 @@ fn audio_buffer_to_stereo_f32(buffer: &AudioBufferRef<'_>, out: &mut Vec<f32>) {
 
     match buffer {
         AudioBufferRef::F32(buf) => {
-            let channels = buf.spec().channels.count();
-            let left = buf.chan(0);
-            let right = if channels > 1 { buf.chan(1) } else { left };
-            for i in 0..frames {
-                out.push(left[i]);
-                out.push(right[i]);
-            }
+            let ch = buf.spec().channels.count();
+            push_downmixed_planes(ch, frames, out, |c, i| buf.chan(c)[i]);
         }
         AudioBufferRef::S16(buf) => {
-            let channels = buf.spec().channels.count();
-            let left = buf.chan(0);
-            let right = if channels > 1 { buf.chan(1) } else { left };
+            let ch = buf.spec().channels.count();
             let scale = 1.0f32 / 32768.0;
-            for i in 0..frames {
-                out.push(left[i] as f32 * scale);
-                out.push(right[i] as f32 * scale);
-            }
+            push_downmixed_planes(ch, frames, out, |c, i| buf.chan(c)[i] as f32 * scale);
         }
         AudioBufferRef::S24(buf) => {
-            let channels = buf.spec().channels.count();
-            let left = buf.chan(0);
-            let right = if channels > 1 { buf.chan(1) } else { left };
+            let ch = buf.spec().channels.count();
             let scale = 1.0f32 / 8_388_608.0;
-            for i in 0..frames {
-                out.push(left[i].inner() as f32 * scale);
-                out.push(right[i].inner() as f32 * scale);
-            }
+            push_downmixed_planes(ch, frames, out, |c, i| buf.chan(c)[i].inner() as f32 * scale);
         }
         AudioBufferRef::S32(buf) => {
-            let channels = buf.spec().channels.count();
-            let left = buf.chan(0);
-            let right = if channels > 1 { buf.chan(1) } else { left };
+            let ch = buf.spec().channels.count();
             let scale = 1.0f32 / 2_147_483_648.0;
-            for i in 0..frames {
-                out.push(left[i] as f32 * scale);
-                out.push(right[i] as f32 * scale);
-            }
+            push_downmixed_planes(ch, frames, out, |c, i| buf.chan(c)[i] as f32 * scale);
         }
         AudioBufferRef::U8(buf) => {
-            let channels = buf.spec().channels.count();
-            let left = buf.chan(0);
-            let right = if channels > 1 { buf.chan(1) } else { left };
-            for i in 0..frames {
-                out.push((left[i] as f32 - 128.0) / 128.0);
-                out.push((right[i] as f32 - 128.0) / 128.0);
-            }
+            let ch = buf.spec().channels.count();
+            push_downmixed_planes(ch, frames, out, |c, i| (buf.chan(c)[i] as f32 - 128.0) / 128.0);
         }
         AudioBufferRef::F64(buf) => {
-            let channels = buf.spec().channels.count();
-            let left = buf.chan(0);
-            let right = if channels > 1 { buf.chan(1) } else { left };
-            for i in 0..frames {
-                out.push(left[i] as f32);
-                out.push(right[i] as f32);
-            }
+            let ch = buf.spec().channels.count();
+            push_downmixed_planes(ch, frames, out, |c, i| buf.chan(c)[i] as f32);
         }
         AudioBufferRef::U16(buf) => {
-            let channels = buf.spec().channels.count();
-            let left = buf.chan(0);
-            let right = if channels > 1 { buf.chan(1) } else { left };
-            for i in 0..frames {
-                out.push((left[i] as f32 - 32768.0) / 32768.0);
-                out.push((right[i] as f32 - 32768.0) / 32768.0);
-            }
+            let ch = buf.spec().channels.count();
+            push_downmixed_planes(ch, frames, out, |c, i| {
+                (buf.chan(c)[i] as f32 - 32768.0) / 32768.0
+            });
         }
         AudioBufferRef::U24(buf) => {
-            let channels = buf.spec().channels.count();
-            let left = buf.chan(0);
-            let right = if channels > 1 { buf.chan(1) } else { left };
-            for i in 0..frames {
-                out.push((left[i].inner() as f32 - 8_388_608.0) / 8_388_608.0);
-                out.push((right[i].inner() as f32 - 8_388_608.0) / 8_388_608.0);
-            }
+            let ch = buf.spec().channels.count();
+            push_downmixed_planes(ch, frames, out, |c, i| {
+                (buf.chan(c)[i].inner() as f32 - 8_388_608.0) / 8_388_608.0
+            });
         }
         AudioBufferRef::U32(buf) => {
-            let channels = buf.spec().channels.count();
-            let left = buf.chan(0);
-            let right = if channels > 1 { buf.chan(1) } else { left };
-            for i in 0..frames {
-                out.push(((left[i] as f64 - 2_147_483_648.0) / 2_147_483_648.0) as f32);
-                out.push(((right[i] as f64 - 2_147_483_648.0) / 2_147_483_648.0) as f32);
-            }
+            let ch = buf.spec().channels.count();
+            push_downmixed_planes(ch, frames, out, |c, i| {
+                ((buf.chan(c)[i] as f64 - 2_147_483_648.0) / 2_147_483_648.0) as f32
+            });
         }
         AudioBufferRef::S8(buf) => {
-            let channels = buf.spec().channels.count();
-            let left = buf.chan(0);
-            let right = if channels > 1 { buf.chan(1) } else { left };
-            for i in 0..frames {
-                out.push(left[i] as f32 / 128.0);
-                out.push(right[i] as f32 / 128.0);
-            }
+            let ch = buf.spec().channels.count();
+            push_downmixed_planes(ch, frames, out, |c, i| buf.chan(c)[i] as f32 / 128.0);
         }
     }
 }
@@ -406,5 +460,22 @@ mod tests {
 
         let _ = std::fs::remove_file(&wav_path);
         assert!(total_resampled > 20_000, "should produce resampled 48kHz stereo samples");
+    }
+
+    #[test]
+    fn downmixes_multichannel_5_1_with_itu_coefficients_and_bounds() {
+        let (l, r) = downmix_multichannel_frame(&[0.6, 0.2, 0.4, 0.8, 0.3, 0.1]);
+        assert!(l.is_finite() && r.is_finite());
+        assert!(l <= 1.0 && l >= -1.0);
+        assert!(r <= 1.0 && r >= -1.0);
+        assert!(l > r, "FL+Ls greater than FR+Rs should keep stereo separation");
+    }
+
+    #[test]
+    fn classifies_aiff_and_reports_compiled_codecs() {
+        assert_eq!(classify_codec(CODEC_TYPE_PCM_S16LE, "aiff"), ("AIFF".to_string(), true));
+        let codecs = symphonia_compiled_codecs();
+        assert!(codecs.contains(&"flac".to_string()));
+        assert!(codecs.contains(&"pcm_aiff".to_string()));
     }
 }

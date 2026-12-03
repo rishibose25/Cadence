@@ -11,8 +11,10 @@ import com.example.playback.AudioEngineRoute
 import com.example.playback.AudioOutputCapabilities
 import com.example.playback.AudioOutputCapabilitiesSnapshot
 import com.example.playback.BatteryOptimizationHelper
+import com.example.playback.CodecCapabilityMatrix
 import com.example.playback.PlaybackPreferencesStore
 import com.example.playback.PlaybackStateBridge
+import com.example.playback.ResolutionStrategy
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -82,6 +84,22 @@ data class DiagnosticsSnapshot(
     val scrobblingEnabled: Boolean,
     @SerialName("yt_music_sync_enabled")
     val ytMusicSyncEnabled: Boolean,
+    @SerialName("accept_codecs")
+    val acceptCodecs: String = "",
+    @SerialName("symphonia_compiled_codecs")
+    val symphoniaCompiledCodecs: List<String> = emptyList(),
+    @SerialName("active_transition_label")
+    val activeTransitionLabel: String = "Gapless",
+    @SerialName("is_bluetooth_output_active")
+    val isBluetoothOutputActive: Boolean = false,
+    @SerialName("allow_server_transcoding")
+    val allowServerTranscoding: Boolean = false,
+    @SerialName("experimental_rust_all_formats")
+    val experimentalRustAllFormats: Boolean = false,
+    @SerialName("resolution_strategy")
+    val resolutionStrategy: String = ResolutionStrategy.SERVER_FIRST.serializedName,
+    @SerialName("rust_in_flight_dedup_supported")
+    val rustInFlightDedupSupported: Boolean = true,
     @SerialName("audio_decoders")
     val audioDecoders: List<AudioCodecDiagnostic>,
     @SerialName("recent_logs")
@@ -160,6 +178,8 @@ object DiagnosticsReportBuilder {
         }
 
         val logs = CadenceDiagnosticsLog.snapshot().map { it.formatLine() }
+        val codecMatrix = CodecCapabilityMatrix.inspect(appContext)
+        val prefs = PlaybackPreferencesStore.state.value
 
         return DiagnosticsSnapshot(
             generatedAtEpochMs = System.currentTimeMillis(),
@@ -187,6 +207,14 @@ object DiagnosticsReportBuilder {
             extractorRulesVersion = extractorRulesVersion,
             scrobblingEnabled = scrobblingEnabled,
             ytMusicSyncEnabled = ytMusicSyncEnabled,
+            acceptCodecs = codecMatrix.acceptCodecsParam(),
+            symphoniaCompiledCodecs = codecMatrix.symphoniaCodecs,
+            activeTransitionLabel = bridgeMeta.activeTransitionLabel,
+            isBluetoothOutputActive = caps.isBluetoothOutputActive || bridgeMeta.isBluetoothOutputActive,
+            allowServerTranscoding = prefs.allowServerTranscoding,
+            experimentalRustAllFormats = prefs.rustEngineForAllFormats,
+            resolutionStrategy = prefs.resolutionStrategy.serializedName,
+            rustInFlightDedupSupported = true,
             audioDecoders = inspectAudioDecoders(),
             recentLogs = logs,
         )

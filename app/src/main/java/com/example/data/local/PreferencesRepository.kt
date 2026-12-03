@@ -14,6 +14,7 @@ import com.example.data.contract.StreamQuality
 import com.example.playback.DspSettings
 import com.example.playback.EqPreset
 import com.example.playback.PlaybackPreferencesStore
+import com.example.playback.ResolutionStrategy
 import com.example.ui.model.AnimatedClipMode
 import com.example.ui.model.LibraryFilter
 import com.example.ui.model.LibrarySort
@@ -65,6 +66,9 @@ data class PersistedPreferencesSnapshot(
     val lastFmScrobblingEnabled: Boolean = false,
     val ytMusicSyncEnabled: Boolean = false,
     val updaterRepoSlug: String = "cadence-audio/cadence",
+    val allowServerTranscoding: Boolean = false,
+    val rustEngineForAllFormats: Boolean = false,
+    val resolutionStrategy: String = ResolutionStrategy.SERVER_FIRST.name,
 ) {
     fun toDspSettings(): DspSettings {
         val preset = EqPreset.entries.firstOrNull { it.serializedName == eqPreset } ?: EqPreset.FLAT
@@ -130,6 +134,9 @@ class PreferencesRepository(private val context: Context) {
             lastFmScrobblingEnabled = prefs[Keys.LASTFM_SCROBBLING_ENABLED] ?: false,
             ytMusicSyncEnabled = prefs[Keys.YTM_SYNC_ENABLED] ?: false,
             updaterRepoSlug = prefs[Keys.UPDATER_REPO_SLUG] ?: "cadence-audio/cadence",
+            allowServerTranscoding = prefs[Keys.ALLOW_SERVER_TRANSCODING] ?: false,
+            rustEngineForAllFormats = prefs[Keys.RUST_ENGINE_ALL_FORMATS] ?: false,
+            resolutionStrategy = prefs[Keys.RESOLUTION_STRATEGY] ?: ResolutionStrategy.SERVER_FIRST.name,
         )
     }
 
@@ -158,6 +165,12 @@ class PreferencesRepository(private val context: Context) {
         PlaybackPreferencesStore.setLastFmScrobblingEnabled(snapshot.lastFmScrobblingEnabled)
         PlaybackPreferencesStore.setYtMusicSyncEnabled(snapshot.ytMusicSyncEnabled)
         PlaybackPreferencesStore.setUpdaterRepoSlug(snapshot.updaterRepoSlug)
+        PlaybackPreferencesStore.setAllowServerTranscoding(snapshot.allowServerTranscoding)
+        PlaybackPreferencesStore.setRustEngineForAllFormats(snapshot.rustEngineForAllFormats)
+        val strategy = ResolutionStrategy.entries.firstOrNull {
+            it.name == snapshot.resolutionStrategy || it.serializedName == snapshot.resolutionStrategy
+        } ?: ResolutionStrategy.SERVER_FIRST
+        PlaybackPreferencesStore.setResolutionStrategy(strategy)
     }
 
     suspend fun setPodcastsTabEnabled(enabled: Boolean) {
@@ -309,6 +322,9 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.LASTFM_SCROBBLING_ENABLED] = snapshot.lastFmScrobblingEnabled
             prefs[Keys.YTM_SYNC_ENABLED] = snapshot.ytMusicSyncEnabled
             prefs[Keys.UPDATER_REPO_SLUG] = snapshot.updaterRepoSlug
+            prefs[Keys.ALLOW_SERVER_TRANSCODING] = snapshot.allowServerTranscoding
+            prefs[Keys.RUST_ENGINE_ALL_FORMATS] = snapshot.rustEngineForAllFormats
+            prefs[Keys.RESOLUTION_STRATEGY] = snapshot.resolutionStrategy
         }
         applySnapshotToRuntimeStore(snapshot)
     }
@@ -325,6 +341,18 @@ class PreferencesRepository(private val context: Context) {
         context.cadenceDataStore.edit {
             it[Keys.UPDATER_REPO_SLUG] = slug.trim().ifBlank { "cadence-audio/cadence" }
         }
+    }
+
+    suspend fun setAllowServerTranscoding(enabled: Boolean) {
+        context.cadenceDataStore.edit { it[Keys.ALLOW_SERVER_TRANSCODING] = enabled }
+    }
+
+    suspend fun setRustEngineForAllFormats(enabled: Boolean) {
+        context.cadenceDataStore.edit { it[Keys.RUST_ENGINE_ALL_FORMATS] = enabled }
+    }
+
+    suspend fun setResolutionStrategy(strategy: ResolutionStrategy) {
+        context.cadenceDataStore.edit { it[Keys.RESOLUTION_STRATEGY] = strategy.name }
     }
 
     private object Keys {
@@ -363,5 +391,8 @@ class PreferencesRepository(private val context: Context) {
         val LASTFM_SCROBBLING_ENABLED = booleanPreferencesKey("lastfm_scrobbling_enabled")
         val YTM_SYNC_ENABLED = booleanPreferencesKey("ytm_sync_enabled")
         val UPDATER_REPO_SLUG = stringPreferencesKey("updater_repo_slug")
+        val ALLOW_SERVER_TRANSCODING = booleanPreferencesKey("allow_server_transcoding")
+        val RUST_ENGINE_ALL_FORMATS = booleanPreferencesKey("rust_engine_for_all_formats")
+        val RESOLUTION_STRATEGY = stringPreferencesKey("resolution_strategy")
     }
 }

@@ -11,6 +11,8 @@ from app.schemas.track import (
     ClipResolution,
     FeaturedResponse,
     FeaturedSection,
+    PlaybackMode,
+    PlaybackStatus,
     PlaylistSummary,
     PodcastEpisodeItem,
     PodcastSearchResponse,
@@ -27,6 +29,11 @@ from app.services.catalog_source import (
     CatalogNotFound,
     CatalogSourceUnavailable,
     StreamResolutionError,
+)
+from app.services.ffmpeg_transcoder import (
+    is_codec_accepted,
+    normalize_codec_name,
+    select_transcode_target,
 )
 from app.services.music_filter import (
     MusicFilter,
@@ -583,6 +590,9 @@ class YouTubeMusicCatalogSource:
         self,
         source_id: str,
         quality: StreamQuality = StreamQuality.HIGH,
+        accept_codecs: list[str] | None = None,
+        allow_transcode: bool = False,
+        preferred_codec: str | None = None,
     ) -> StreamResolution:
         clean_id = self._strip_prefix(source_id)
         client = self._get_client()
@@ -603,26 +613,84 @@ class YouTubeMusicCatalogSource:
         ]
 
         cap = _QUALITY_BITRATE_CAP_KBPS[quality]
-        selected: dict[str, Any] | None = None
-        if adaptive:
-            sorted_fmts = sorted(
-                adaptive,
-                key=lambda f: int((f.get("bitrate") or 0) // 1000),
-                reverse=True,
-            )
-            under_cap = [
-                f for f in sorted_fmts if int((f.get("bitrate") or 0) // 1000) <= cap
+        accepted = [c.strip().lower() for c in (accept_codecs or []) if c.strip()]
+        pref_norm = preferred_codec.strip().lower() if preferred_codec else None
+
+        sorted_fmts = sorted(
+            adaptive,
+            key=lambda f: int((f.get("bitrate") or 0) // 1000),
+            reverse=True,
+        )
+
+        compatible_fmts = (
+            [
+                f
+                for f in sorted_fmts
+                if is_codec_accepted(normalize_codec_name(str(f.get("mimeType") or "")), accepted)
             ]
-            selected = under_cap[0] if under_cap else sorted_fmts[-1]
+            if accepted
+            else sorted_fmts
+        )
+
+        selected: dict[str, Any] | None = None
+        is_transcoded = False
+        transcode_source_codec: str | None = None
+
+        if compatible_fmts:
+            under_cap = [
+                f for f in compatible_fmts if int((f.get("bitrate") or 0) // 1000) <= cap
+            ]
+            pool = under_cap if under_cap else [compatible_fmts[-1]]
+            if pref_norm:
+                matched_pref = [
+                    f
+                    for f in pool
+                    if normalize_codec_name(str(f.get("mimeType") or "")) == pref_norm
+                ]
+                selected = matched_pref[0] if matched_pref else pool[0]
+            else:
+                selected = pool[0]
+        elif sorted_fmts and accepted:
+            native = sorted_fmts[0]
+            native_codec = normalize_codec_name(str(native.get("mimeType") or ""))
+            if not allow_transcode:
+                raise StreamResolutionError(
+                    f"No compatible audio stream for client codecs ({','.join(accepted)}); source requires transcode."
+                )
+            target_codec = select_transcode_target(native_codec, accepted)
+            selected = native
+            is_transcoded = target_codec is not None
+            transcode_source_codec = native_codec
+        else:
+            target_codec = None
 
         bitrate_kbps = (
             max(1, int(selected["bitrate"]) // 1000)
             if selected and selected.get("bitrate")
             else None
         )
-        mime_type = str(selected.get("mimeType") or "") if selected else ""
-        codec = "opus" if "opus" in mime_type else ("aac" if "mp4a" in mime_type else None)
-        stream_url = str(selected["url"]) if selected and selected.get("url") else None
+        raw_mime = str(selected.get("mimeType") or "") if selected else ""
+        native_codec = normalize_codec_name(raw_mime)
+        codec = (
+            select_transcode_target(native_codec, accepted)
+            if is_transcoded and accepted
+            else native_codec
+        )
+        sample_rate_val = selected.get("audioSampleRate") if selected else None
+        sample_rate_hz = (
+            int(sample_rate_val)
+            if sample_rate_val is not None and str(sample_rate_val).isdigit()
+            else None
+        )
+        loudness_val = (
+            selected.get("loudnessDb")
+            if selected and selected.get("loudnessDb") is not None
+            else ((raw.get("playerConfig") or {}).get("audioConfig") or {}).get("loudnessDb")
+        )
+        loudness_db = float(loudness_val) if isinstance(loudness_val, (int, float)) else None
+
+        # YouTube Music catalog is strictly metadata-only unless an official, documented playback
+        # interface explicitly authorizes playback. Do not return playable stream URLs.
         expires_in_sec = int(streaming.get("expiresInSeconds") or 21600)
         expires_at_ms = int((time.time() + expires_in_sec) * 1000)
 
@@ -630,13 +698,27 @@ class YouTubeMusicCatalogSource:
             track_id=f"ytm:{clean_id}",
             source=SourceType.YOUTUBE_MUSIC,
             source_id=clean_id,
+            status=PlaybackStatus.UNSUPPORTED_SOURCE,
+            playback_mode=PlaybackMode.NONE,
             audio_only=True,
-            stream_url=stream_url,
+            stream_url=None,
             expires_at_epoch_ms=expires_at_ms,
             codec=codec,
+            mime_type=raw_mime.split(";")[0].strip() or None,
             bitrate_kbps=bitrate_kbps,
+            sample_rate_hz=sample_rate_hz,
+            loudness_db=loudness_db,
             quality=quality,
-            requires_client_resolver=stream_url is None,
+            is_transcoded=is_transcoded,
+            transcode_source_codec=transcode_source_codec,
+            accepted_codecs=accepted,
+            offline_permitted=False,
+            requires_client_resolver=False,
+            error_code="metadata_only_source",
+            error_message=(
+                "YouTube Music provides catalog metadata only; no official authorized "
+                "playback interface is configured."
+            ),
         )
 
     @staticmethod
@@ -689,35 +771,6 @@ class YouTubeMusicCatalogSource:
             max_height=bounded_height,
         )
 
-        # Fallback: ATV audio tracks often omit video formats; look up companion official MV only for visual clip.
-        if selected is None and details.get("title"):
-            query_parts = [str(details.get("title") or "").strip()]
-            if details.get("author"):
-                query_parts.append(str(details["author"]).strip())
-            mv_query = " ".join(part for part in query_parts if part)
-            if mv_query:
-                try:
-                    mv_candidates = await self._call_ytm(client.search, mv_query, filter="videos", limit=3)
-                except CatalogSourceUnavailable:
-                    mv_candidates = []
-                for candidate in mv_candidates or []:
-                    mv_id = candidate.get("videoId") if isinstance(candidate, dict) else None
-                    if not mv_id or mv_id == clean_id:
-                        continue
-                    try:
-                        mv_raw = await self._call_ytm(client.get_song, str(mv_id))
-                    except CatalogSourceUnavailable:
-                        continue
-                    mv_streaming = (mv_raw or {}).get("streamingData") or {}
-                    candidate_fmt = self._pick_video_only_format(
-                        mv_streaming.get("adaptiveFormats") or [],
-                        max_height=bounded_height,
-                    )
-                    if candidate_fmt is not None:
-                        selected = candidate_fmt
-                        streaming = mv_streaming
-                        break
-
         length_val = details.get("lengthSeconds")
         duration_ms = (int(length_val) * 1000) if str(length_val or "").isdigit() else 12000
         loop_end_ms = max(2000, min(8000, duration_ms))
@@ -729,7 +782,7 @@ class YouTubeMusicCatalogSource:
             source=SourceType.YOUTUBE_MUSIC,
             source_id=clean_id,
             video_only=True,
-            clip_url=str(selected["url"]) if selected and selected.get("url") else None,
+            clip_url=None,
             max_height=bounded_height,
             width=int(selected["width"]) if selected and isinstance(selected.get("width"), int) else None,
             height=int(selected["height"]) if selected and isinstance(selected.get("height"), int) else None,

@@ -72,6 +72,11 @@ pub fn hello_rust_core(caller: String) -> Result<EngineHandshake, CoreError> {
 }
 
 #[uniffi::export]
+pub fn rust_compiled_codecs() -> Vec<String> {
+    decoder::symphonia_compiled_codecs()
+}
+
+#[uniffi::export]
 pub fn probe_audio_file(file_path: String) -> Result<AudioFormatMetadata, CoreError> {
     decoder::SymphoniaDecoder::probe_metadata(&file_path)
 }
@@ -175,6 +180,35 @@ pub fn rust_evaluate_scrobble(duration_seconds: u32, listened_ms: u64) -> Scrobb
     evaluate_scrobble_eligibility(duration_seconds, listened_ms)
 }
 
+#[uniffi::export]
+pub fn rust_redact_stream_url(raw_url: String) -> String {
+    extractor::redact_stream_url(&raw_url)
+}
+
+#[uniffi::export]
+pub fn rust_validate_playback_uri(
+    raw_uri: String,
+    allowed_hosts: Vec<String>,
+) -> Result<String, CoreError> {
+    extractor::validate_https_playback_uri(&raw_uri, &allowed_hosts)
+        .map_err(|err| CoreError::EngineState(err.to_string()))
+}
+
+#[uniffi::export]
+pub fn rust_verify_profile_pack_json(
+    raw_json: String,
+    min_pack_version: u32,
+    now_epoch_sec: u64,
+) -> Result<bool, CoreError> {
+    let validator = extractor::ProfilePackValidator {
+        min_accepted_pack_version: min_pack_version,
+    };
+    validator
+        .verify_json(&raw_json, now_epoch_sec)
+        .map(|_| true)
+        .map_err(|err| CoreError::EngineState(err.to_string()))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum CAbiCommand {
@@ -228,6 +262,33 @@ pub unsafe extern "C" fn cadence_probe_audio_json(path_ptr: *const c_char) -> *m
     let json = match probe_audio_file(path) {
         Ok(meta) => serialize_or_error(&meta),
         Err(err) => error_json("probe_error", &err.to_string()),
+    };
+    to_raw_c_string(json)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cadence_redact_url_json(url_ptr: *const c_char) -> *mut c_char {
+    let url = match cstr_to_string(url_ptr) {
+        Ok(s) => s,
+        Err(err_json) => return to_raw_c_string(err_json),
+    };
+    let redacted = rust_redact_stream_url(url);
+    to_raw_c_string(serde_json::json!({ "redacted_url": redacted }).to_string())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cadence_verify_profile_pack_json(
+    pack_json_ptr: *const c_char,
+    min_pack_version: u32,
+    now_epoch_sec: u64,
+) -> *mut c_char {
+    let raw = match cstr_to_string(pack_json_ptr) {
+        Ok(s) => s,
+        Err(err_json) => return to_raw_c_string(err_json),
+    };
+    let json = match rust_verify_profile_pack_json(raw, min_pack_version, now_epoch_sec) {
+        Ok(valid) => serde_json::json!({ "valid": valid }).to_string(),
+        Err(err) => error_json("invalid_profile_pack", &err.to_string()),
     };
     to_raw_c_string(json)
 }

@@ -2,8 +2,10 @@ import hashlib
 import json
 from datetime import datetime, timezone
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
+
+from app.config import Settings, get_settings
 
 router = APIRouter(prefix="/system", tags=["system"])
 
@@ -21,16 +23,18 @@ class ExtractorRuleDescriptor(BaseModel):
     sha256: str
 
 
-def build_extractor_descriptor() -> ExtractorRuleDescriptor:
+def build_extractor_descriptor(settings: Settings | None = None) -> ExtractorRuleDescriptor:
+    cfg = settings or get_settings()
+    allowed_hosts = sorted(cfg.allowed_licensed_hosts())
     payload = {
-        "extractor_id": "ytmusic_audio_rules",
+        "extractor_id": "authorized_provider_policy",
         "bundle_version": 20261201,
         "schema_version": "1.0.0",
-        "client_name": "ANDROID_MUSIC",
-        "client_version": "7.29.52",
+        "client_name": "CADENCE_OFFICIAL",
+        "client_version": cfg.service_version,
         "audio_itag_preference": [251, 250, 249, 141, 140, 139],
-        "signature_param_keys": ["sig", "s", "n"],
-        "stream_url_hosts": ["googlevideo.com", "youtube.com", "music.youtube.com"],
+        "signature_param_keys": [],
+        "stream_url_hosts": allowed_hosts,
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     digest = hashlib.sha256(canonical).hexdigest()
@@ -44,7 +48,9 @@ def build_extractor_descriptor() -> ExtractorRuleDescriptor:
 @router.get(
     "/extractor-rules",
     response_model=ExtractorRuleDescriptor,
-    summary="Fetch declarative hot-updatable audio extractor configuration",
+    summary="Fetch declarative authorized playback policy and host allowlist",
 )
-async def get_extractor_rules() -> ExtractorRuleDescriptor:
-    return build_extractor_descriptor()
+async def get_extractor_rules(
+    settings: Settings = Depends(get_settings),
+) -> ExtractorRuleDescriptor:
+    return build_extractor_descriptor(settings)

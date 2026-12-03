@@ -74,6 +74,9 @@ class CatalogSource(Protocol):
         self,
         source_id: str,
         quality: StreamQuality = StreamQuality.HIGH,
+        accept_codecs: list[str] | None = None,
+        allow_transcode: bool = False,
+        preferred_codec: str | None = None,
     ) -> StreamResolution: ...
 
     async def resolve_clip(

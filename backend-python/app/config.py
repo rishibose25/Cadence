@@ -18,6 +18,21 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     max_music_duration_seconds: int = 720
 
+    # Authorized remote playback provider configuration (set via environment / Secrets store)
+    licensed_api_base_url: str | None = None
+    licensed_api_token: str | None = None
+    licensed_allowed_hosts: str = "audio.licensed-catalog.example,cdn.licensed-catalog.example"
+    playback_request_timeout_seconds: float = 8.0
+    playback_max_concurrency: int = 8
+    playback_rate_limit_per_sec: float = 20.0
+
+    def allowed_licensed_hosts(self) -> frozenset[str]:
+        return frozenset(
+            host.strip().lower()
+            for host in self.licensed_allowed_hosts.split(",")
+            if host.strip()
+        )
+
 
 @lru_cache
 def get_settings() -> Settings:

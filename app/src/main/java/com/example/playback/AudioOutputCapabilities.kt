@@ -45,9 +45,11 @@ object AudioOutputCapabilities {
         val hasProAudio = pm.hasSystemFeature(PackageManager.FEATURE_AUDIO_PRO)
 
         val usbDevice = findConnectedUsbOutputDevice(audioManager)
+        val bluetoothActive = isBluetoothOutputActive(audioManager)
         val bitPerfectUsbSupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             audioManager != null &&
-            usbDevice != null
+            usbDevice != null &&
+            !bluetoothActive
         ) {
             supportsBitPerfectUsbMixer(audioManager, usbDevice)
         } else {
@@ -64,8 +66,26 @@ object AudioOutputCapabilities {
             usbBitPerfectSupported = bitPerfectUsbSupported,
             usbDeviceName = usbDevice?.productName?.toString(),
             rustLibraryBundled = RustCoreBridge.isNativeLibraryLoaded(),
+            isBluetoothOutputActive = bluetoothActive,
         )
     }
+
+    fun isBluetoothOutputActive(audioManager: AudioManager?): Boolean {
+        if (audioManager == null) return false
+        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val hasBt = outputs.any { isBluetoothDeviceType(it.type) }
+        val hasUsb = outputs.any {
+            it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY
+        }
+        return hasBt && !hasUsb
+    }
+
+    fun isBluetoothDeviceType(type: Int): Boolean =
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+            type == AudioDeviceInfo.TYPE_BLE_SPEAKER
 
     fun findConnectedUsbOutputDevice(audioManager: AudioManager?): AudioDeviceInfo? {
         if (audioManager == null) return null
@@ -102,6 +122,9 @@ object AudioOutputCapabilities {
         }
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             ?: return false to null
+        if (isBluetoothOutputActive(audioManager)) {
+            return false to null
+        }
         val usbDevice = findConnectedUsbOutputDevice(audioManager) ?: return false to null
 
         val targetEncoding = when (bitsPerSample) {

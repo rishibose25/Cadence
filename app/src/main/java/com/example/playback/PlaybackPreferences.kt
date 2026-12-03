@@ -7,6 +7,28 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+enum class ResolutionStrategy(
+    val serializedName: String,
+    val label: String,
+    val description: String,
+) {
+    SERVER_FIRST(
+        serializedName = "server_first",
+        label = "Server first (Authorized API)",
+        description = "Resolve authorized streams through FastAPI backend first; use local files directly.",
+    ),
+    LOCAL_OR_AUTHORIZED(
+        serializedName = "local_or_authorized",
+        label = "Local or authorized only",
+        description = "Play local/downloaded files and authorized catalog streams; skip metadata-only remote lookups.",
+    ),
+    ON_DEVICE_POLICY(
+        serializedName = "on_device_policy",
+        label = "On-device policy first",
+        description = "Prefer on-device host/policy verification and local cache before querying remote descriptors.",
+    ),
+}
+
 data class PlaybackPreferencesState(
     val wifiQuality: StreamQuality = StreamQuality.HIGH,
     val mobileQuality: StreamQuality = StreamQuality.NORMAL,
@@ -27,6 +49,9 @@ data class PlaybackPreferencesState(
     val lastFmScrobblingEnabled: Boolean = false,
     val ytMusicSyncEnabled: Boolean = false,
     val updaterRepoSlug: String = "cadence-audio/cadence",
+    val allowServerTranscoding: Boolean = false,
+    val rustEngineForAllFormats: Boolean = false,
+    val resolutionStrategy: ResolutionStrategy = ResolutionStrategy.SERVER_FIRST,
 )
 
 /**
@@ -197,6 +222,18 @@ object PlaybackPreferencesStore {
     fun setUpdaterRepoSlug(slug: String) {
         val cleaned = slug.trim().ifBlank { "cadence-audio/cadence" }
         _state.update { it.copy(updaterRepoSlug = cleaned) }
+    }
+
+    fun setAllowServerTranscoding(enabled: Boolean) {
+        _state.update { it.copy(allowServerTranscoding = enabled) }
+    }
+
+    fun setRustEngineForAllFormats(enabled: Boolean) {
+        _state.update { it.copy(rustEngineForAllFormats = enabled) }
+    }
+
+    fun setResolutionStrategy(strategy: ResolutionStrategy) {
+        _state.update { it.copy(resolutionStrategy = strategy) }
     }
 
     fun activeQualityFor(transport: NetworkTransport): StreamQuality = when (transport) {

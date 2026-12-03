@@ -14,10 +14,13 @@ async def search_catalog(
     q: str = Query(..., min_length=1, description="Search query"),
     category: str = Query("songs", pattern="^(songs|albums|artists|playlists)$"),
     include_music_videos: bool = Query(False),
+    accept_codecs: str | None = Query(None),
     source: CatalogSource = Depends(get_catalog_source),
     storage: BackendStorage | None = Depends(get_storage),
 ) -> SearchResponse:
-    cache_digest = hashlib.sha256(f"{q}|{category}|{include_music_videos}".encode()).hexdigest()[:24]
+    cache_digest = hashlib.sha256(
+        f"{q}|{category}|{include_music_videos}|{accept_codecs or 'any'}".encode()
+    ).hexdigest()[:24]
     cache_key = f"cadence:search:{cache_digest}"
 
     if storage is not None:

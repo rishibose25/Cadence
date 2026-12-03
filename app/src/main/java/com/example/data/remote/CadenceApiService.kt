@@ -5,13 +5,18 @@ import com.example.data.contract.ArtistDetailResponseDto
 import com.example.data.contract.ClipResolutionDto
 import com.example.data.contract.FeaturedResponseDto
 import com.example.data.contract.HealthResponseDto
+import com.example.data.contract.PlaybackResolutionDto
+import com.example.data.contract.PlaybackResolutionRequestDto
 import com.example.data.contract.PlaylistSummaryDto
 import com.example.data.contract.PodcastSearchResponseDto
 import com.example.data.contract.PodcastShowDetailDto
 import com.example.data.contract.SearchResponseDto
 import com.example.data.contract.StreamResolutionDto
 import com.example.data.contract.TrackDto
+import retrofit2.http.Body
 import retrofit2.http.GET
+import retrofit2.http.Header
+import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
 
@@ -27,16 +32,19 @@ interface CadenceApiService {
         @Query("q") query: String,
         @Query("category") category: String = "songs",
         @Query("include_music_videos") includeMusicVideos: Boolean = false,
+        @Query("accept_codecs") acceptCodecs: String? = null,
     ): SearchResponseDto
 
     @GET("catalog/quick-picks")
     suspend fun getQuickPicks(
         @Query("limit") limit: Int = 12,
+        @Query("accept_codecs") acceptCodecs: String? = null,
     ): SearchResponseDto
 
     @GET("catalog/featured")
     suspend fun getFeaturedCatalog(
         @Query("limit_per_section") limitPerSection: Int = 12,
+        @Query("accept_codecs") acceptCodecs: String? = null,
     ): FeaturedResponseDto
 
     @GET("catalog/clip/{track_id}")
@@ -83,9 +91,18 @@ interface CadenceApiService {
         @Query("limit") limit: Int = 30,
     ): PodcastShowDetailDto
 
+    @POST("playback/resolve")
+    suspend fun resolvePlayback(
+        @Body request: PlaybackResolutionRequestDto,
+        @Header("Authorization") authorization: String? = null,
+    ): PlaybackResolutionDto
+
     @GET("stream/{track_id}")
     suspend fun resolveStream(
         @Path("track_id") trackId: String,
         @Query("quality") quality: String = "high",
+        @Query("accept_codecs") acceptCodecs: String? = null,
+        @Query("allow_transcode") allowTranscode: Boolean = false,
+        @Query("preferred_codec") preferredCodec: String? = null,
     ): StreamResolutionDto
 }

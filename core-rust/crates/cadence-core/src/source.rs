@@ -75,7 +75,8 @@ impl LocalSource {
 
         let supported = matches!(
             ext.as_str(),
-            "flac" | "alac" | "m4a" | "wav" | "mp3" | "ogg" | "oga" | "aac" | "opus"
+            "flac" | "alac" | "m4a" | "wav" | "aif" | "aiff" | "mp3" | "ogg" | "oga" | "aac"
+                | "opus" | "webm" | "mka"
         );
         if !supported {
             return Err(CoreError::UnsupportedCodec {
@@ -83,7 +84,7 @@ impl LocalSource {
             });
         }
 
-        let is_lossless = matches!(ext.as_str(), "flac" | "alac" | "wav");
+        let is_lossless = matches!(ext.as_str(), "flac" | "alac" | "wav" | "aif" | "aiff");
         Ok(LocalStreamDescriptor {
             track_id: track_id.to_string(),
             file_path: clean.to_string(),

@@ -150,6 +150,7 @@ class RustAudioPlaybackCoordinator(
         val probeMeta = RustCoreBridge.probeAudioFile(filePath).getOrNull()
         val (bitPerfectApplied, usbDevice) = if (
             dspSettings.bitPerfectUsbRequested &&
+            !caps.isBluetoothOutputActive &&
             probeMeta != null &&
             probeMeta.isLossless
         ) {
@@ -244,12 +245,20 @@ class RustAudioPlaybackCoordinator(
                 val snap = RustCoreBridge.pollStatus().getOrNull() ?: continue
                 _status.value = snap
                 if (snap.qualityBadge.isNotBlank()) {
-                    val transport = AudioOutputCapabilities.inspect(context).outputPathSummary()
+                    val caps = AudioOutputCapabilities.inspect(context)
+                    val transport = caps.outputPathSummary()
+                    val badge = if (caps.isBluetoothOutputActive && !snap.qualityBadge.contains("Bluetooth", ignoreCase = true)) {
+                        "${snap.qualityBadge} · Bluetooth (re-encoded)"
+                    } else {
+                        snap.qualityBadge
+                    }
                     PlaybackStateBridge.reportNativeEngineStatus(
                         trackId = snap.trackId,
-                        qualityLabel = snap.qualityBadge,
+                        qualityLabel = badge,
                         engineRoute = AudioEngineRoute.RUST_SYMPHONIA_OBOE,
                         transportLabel = transport,
+                        transitionLabel = snap.transitionKind.ifBlank { "Gapless" },
+                        isBluetoothOutput = caps.isBluetoothOutputActive,
                     )
                 }
                 if (wasPlaying && !snap.isPlaying && !snap.isActive) {

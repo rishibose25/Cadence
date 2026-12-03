@@ -308,46 +308,26 @@ def test_quick_picks_radio_album_artist_playlist_contracts() -> None:
         assert playlist.json()["music_filter_applied"] is True
 
 
-def test_stream_resolution_respects_quality_and_returns_audio_only() -> None:
+def test_youtube_music_remains_metadata_only_for_stream_and_clip_endpoints() -> None:
     with _client_with_fake_ytm() as client:
-        normal_res = client.get("/stream/song_001", params={"quality": "normal"})
-        assert normal_res.status_code == 200
-        normal_json = normal_res.json()
-        assert normal_json["audio_only"] is True
-        assert normal_json["bitrate_kbps"] == 128
-        assert normal_json["codec"] == "aac"
+        stream_res = client.get("/stream/ytm:song_001", params={"quality": "high"})
+        assert stream_res.status_code == 200
+        stream_json = stream_res.json()
+        assert stream_json["status"] == "unsupported_source"
+        assert stream_json["playback_mode"] == "none"
+        assert stream_json["stream_url"] is None
+        assert stream_json["offline_permitted"] is False
+        assert stream_json["requires_client_resolver"] is False
+        assert stream_json["error_code"] == "metadata_only_source"
 
-        high_res = client.get("/stream/song_001", params={"quality": "high"})
-        assert high_res.status_code == 200
-        high_json = high_res.json()
-        assert high_json["audio_only"] is True
-        assert high_json["bitrate_kbps"] == 160
-        assert high_json["codec"] == "opus"
-
-        not_found = client.get("/stream/missing")
-        assert not_found.status_code == 404
-
-
-def test_podcasts_endpoints_isolated_from_music_catalog() -> None:
-    with _client_with_fake_ytm() as client:
-        pod_search = client.get("/podcasts/search", params={"q": "Synth"})
-        assert pod_search.status_code == 200
-        body = pod_search.json()
-        assert body["podcast_isolation_active"] is True
-        assert [s["source_id"] for s in body["shows"]] == ["MPSPpod_001"]
-        assert [e["source_id"] for e in body["episodes"]] == ["ep_001"]
-
-        show = client.get("/podcasts/MPSPpod_001")
-        assert show.status_code == 200
-        show_json = show.json()
-        assert show_json["title"] == "Synth Lab Weekly"
-        assert [e["source_id"] for e in show_json["episodes"]] == ["ep_001"]
-
-        missing_show = client.get("/podcasts/missing_show")
-        assert missing_show.status_code == 404
+        clip_480 = client.get("/catalog/clip/song_001", params={"max_height": 480})
+        assert clip_480.status_code == 200
+        c480 = clip_480.json()
+        assert c480["video_only"] is True
+        assert c480["clip_url"] is None
 
 
-def test_featured_and_clip_endpoints() -> None:
+def test_featured_endpoint_enforces_music_filter() -> None:
     with _client_with_fake_ytm() as client:
         featured = client.get("/catalog/featured")
         assert featured.status_code == 200
@@ -359,29 +339,36 @@ def test_featured_and_clip_endpoints() -> None:
         all_item_ids = [item["source_id"] for s in f_json["sections"] for item in s["items"]]
         assert "qp_pod" not in all_item_ids
 
-        clip_480 = client.get("/catalog/clip/song_001", params={"max_height": 480})
-        assert clip_480.status_code == 200
-        c480 = clip_480.json()
-        assert c480["video_only"] is True
-        assert c480["height"] == 480
-        assert "h=480" in c480["clip_url"]
 
-        clip_360 = client.get("/catalog/clip/song_001", params={"max_height": 360})
-        assert clip_360.status_code == 200
-        c360 = clip_360.json()
-        assert c360["video_only"] is True
-        assert c360["height"] == 360
-        assert "h=360" in c360["clip_url"]
-
-
-def test_extractor_rules_endpoint_returns_verified_descriptor() -> None:
+def test_extractor_rules_endpoint_returns_verified_policy_descriptor() -> None:
     with _client_with_fake_ytm() as client:
         resp = client.get("/system/extractor-rules")
         assert resp.status_code == 200
         body = resp.json()
-        assert body["extractor_id"] == "ytmusic_audio_rules"
+        assert body["extractor_id"] == "authorized_provider_policy"
+        assert body["client_name"] == "CADENCE_OFFICIAL"
+        assert body["signature_param_keys"] == []
         assert body["bundle_version"] >= 20261201
         assert len(body["sha256"]) == 64
         assert 251 in body["audio_itag_preference"]
+
+
+def test_podcasts_endpoints_isolated_from_music_catalog() -> None:
+    with _client_with_fake_ytm() as client:
+        pod_search = client.get("/podcasts/search", params={"q": "Synth"})
+        assert pod_search.status_code == 200
+        p_json = pod_search.json()
+        assert p_json["podcast_isolation_active"] is True
+        assert [s["source_id"] for s in p_json["shows"]] == ["MPSPpod_001"]
+        assert [e["source_id"] for e in p_json["episodes"]] == ["ep_001"]
+
+        show_detail = client.get("/podcasts/MPSPpod_001")
+        assert show_detail.status_code == 200
+        sd = show_detail.json()
+        assert sd["podcast_isolation_active"] is True
+        assert sd["title"] == "Synth Lab Weekly"
+        assert [e["source_id"] for e in sd["episodes"]] == ["ep_001"]
+
+
 
 

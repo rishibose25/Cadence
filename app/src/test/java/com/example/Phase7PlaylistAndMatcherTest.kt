@@ -6,6 +6,8 @@ import com.example.data.contract.ArtistRefDto
 import com.example.data.contract.ClipResolutionDto
 import com.example.data.contract.FeaturedResponseDto
 import com.example.data.contract.HealthResponseDto
+import com.example.data.contract.PlaybackResolutionDto
+import com.example.data.contract.PlaybackResolutionRequestDto
 import com.example.data.contract.PlaylistSummaryDto
 import com.example.data.contract.ResultType
 import com.example.data.contract.SearchResponseDto
@@ -322,6 +324,7 @@ class Phase7PlaylistAndMatcherTest {
             query: String,
             category: String,
             includeMusicVideos: Boolean,
+            acceptCodecs: String?,
         ): SearchResponseDto {
             val q = query.lowercase()
             val items = when {
@@ -364,7 +367,7 @@ class Phase7PlaylistAndMatcherTest {
             return SearchResponseDto(query = query, filterCategory = category, items = items)
         }
 
-        override suspend fun getQuickPicks(limit: Int): SearchResponseDto = error("Unused")
+        override suspend fun getQuickPicks(limit: Int, acceptCodecs: String?): SearchResponseDto = error("Unused")
         override suspend fun getTrackMetadata(trackId: String): TrackDto = error("Unused")
         override suspend fun getAlbumDetail(albumId: String): AlbumDetailResponseDto = error("Unused")
         override suspend fun getArtistDetail(artistId: String): ArtistDetailResponseDto = error("Unused")
@@ -381,8 +384,19 @@ class Phase7PlaylistAndMatcherTest {
             limit: Int,
         ): com.example.data.contract.PodcastShowDetailDto = error("Unused")
 
-        override suspend fun resolveStream(trackId: String, quality: String): StreamResolutionDto = error("Unused")
-        override suspend fun getFeaturedCatalog(limitPerSection: Int): FeaturedResponseDto = error("Unused")
+        override suspend fun resolvePlayback(
+            request: PlaybackResolutionRequestDto,
+            authorization: String?,
+        ): PlaybackResolutionDto = error("Unused")
+
+        override suspend fun resolveStream(
+            trackId: String,
+            quality: String,
+            acceptCodecs: String?,
+            allowTranscode: Boolean,
+            preferredCodec: String?,
+        ): StreamResolutionDto = error("Unused")
+        override suspend fun getFeaturedCatalog(limitPerSection: Int, acceptCodecs: String?): FeaturedResponseDto = error("Unused")
         override suspend fun resolveDecorativeClip(trackId: String, maxHeight: Int): ClipResolutionDto = error("Unused")
     }
 }

@@ -9,11 +9,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::decoder::SymphoniaDecoder;
 use crate::dsp::{
-    format_native_quality_badge, AtomicDspParams, CadenceResampler, RustDspConfig, StereoBiquadEq,
+    estimate_loudness_offset_db, format_native_quality_badge, AtomicDspParams, CadenceResampler,
+    RustDspConfig, StereoBiquadEq,
 };
 use crate::error::CoreError;
 use crate::ringbuf::SpscRingBuffer;
 use crate::source::{AudioFormatMetadata, Decoder};
+
+const PRELOAD_LEAD_MS: u64 = 5_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct RustEngineStatusSnapshot {
@@ -27,6 +30,7 @@ pub struct RustEngineStatusSnapshot {
     pub is_bit_perfect_usb: bool,
     pub is_resampled: bool,
     pub quality_badge: String,
+    pub transition_kind: String,
     pub last_error: Option<String>,
 }
 
@@ -160,6 +164,7 @@ struct SharedStatus {
     is_resampled: AtomicBool,
     track_id: Mutex<String>,
     quality_badge: Mutex<String>,
+    transition_kind: Mutex<String>,
     last_error: Mutex<Option<String>>,
 }
 
@@ -176,6 +181,7 @@ impl Default for SharedStatus {
             is_resampled: AtomicBool::new(false),
             track_id: Mutex::new(String::new()),
             quality_badge: Mutex::new("Ready".to_string()),
+            transition_kind: Mutex::new("Gapless".to_string()),
             last_error: Mutex::new(None),
         }
     }
@@ -342,6 +348,12 @@ impl RustAudioEngine {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_else(|_| "Oboe".to_string());
+        let transition_kind = self
+            .status
+            .transition_kind
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "Gapless".to_string());
         let last_error = self
             .status
             .last_error
@@ -360,6 +372,7 @@ impl RustAudioEngine {
             is_bit_perfect_usb: self.status.is_bit_perfect_usb.load(Ordering::Acquire),
             is_resampled: self.status.is_resampled.load(Ordering::Acquire),
             quality_badge,
+            transition_kind,
             last_error,
         }
     }
@@ -427,6 +440,7 @@ fn decode_worker_loop(
                 }
                 EngineCommand::Resume => {
                     if active.is_some() {
+                        eq.trigger_anti_click_fade(8);
                         status.is_playing.store(true, Ordering::Release);
                     }
                 }
@@ -435,6 +449,7 @@ fn decode_worker_loop(
                     if let Some(cur) = active.as_mut() {
                         ring_buffer.clear();
                         crossfade_active = false;
+                        eq.trigger_anti_click_fade(8);
                         if let Err(err) = cur.seek(pos_ms, out_rate) {
                             set_last_error(&status, Some(err.to_string()));
                         } else {
@@ -454,12 +469,13 @@ fn decode_worker_loop(
                     file_path,
                     start_position_ms,
                     output_sample_rate_hz,
-                    request_exclusive: _,
+                    request_exclusive,
                     is_bit_perfect_usb,
                 } => {
                     ring_buffer.clear();
                     eq.set_sample_rate(output_sample_rate_hz);
                     eq.reset_state();
+                    eq.trigger_anti_click_fade(if request_exclusive { 24 } else { 8 });
                     crossfade_active = false;
                     preopened_next = None;
 
@@ -468,7 +484,16 @@ fn decode_worker_loop(
                             if start_position_ms > 0 {
                                 let _ = state.seek(start_position_ms, output_sample_rate_hz);
                             }
-                            dsp_params.set_track_replay_gain(state.meta.replay_gain_db);
+                            let _ = state.fill_at_least(1024);
+                            let rg_or_r128 = state.meta.replay_gain_db.or_else(|| {
+                                let slice: Vec<f32> = state.pcm_queue.iter().copied().collect();
+                                estimate_loudness_offset_db(&slice)
+                            });
+                            dsp_params.set_track_replay_gain(rg_or_r128);
+                            set_transition_kind(
+                                &status,
+                                if request_exclusive { "Exclusive Fade" } else { "Gapless" },
+                            );
                             update_status_for_active(
                                 &status,
                                 &state,
@@ -519,13 +544,14 @@ fn decode_worker_loop(
         let gapless = dsp_params.gapless_enabled.load(Ordering::Relaxed);
         let remaining_ms = cur.remaining_estimated_ms(out_rate);
 
-        // Pre-open next track ahead of crossfade/gapless transition
+        // Pre-open and demux next track at least 5s before end.
         if preopened_next.is_none()
             && queued_next.is_some()
-            && (remaining_ms <= crossfade_ms.max(1500) || cur.eof_reached)
+            && (remaining_ms <= crossfade_ms.max(PRELOAD_LEAD_MS) || cur.eof_reached)
         {
             if let Some((next_id, next_path)) = queued_next.take() {
-                if let Ok(next_state) = ActiveDecoderState::open(next_id, next_path, out_rate) {
+                if let Ok(mut next_state) = ActiveDecoderState::open(next_id, next_path, out_rate) {
+                    let _ = next_state.fill_at_least(block_samples * 4);
                     preopened_next = Some(next_state);
                 }
             }
@@ -540,12 +566,18 @@ fn decode_worker_loop(
             crossfade_active = true;
             crossfade_frames_elapsed = 0;
             crossfade_total_frames = ((crossfade_ms * u64::from(out_rate)) / 1000).max(512);
+            set_transition_kind(&status, "Crossfade");
         }
 
         if cur.pcm_queue.is_empty() && cur.eof_reached {
             if let Some(next_state) = preopened_next.take() {
                 if gapless || crossfade_ms > 0 {
-                    dsp_params.set_track_replay_gain(next_state.meta.replay_gain_db);
+                    let rg_or_r128 = next_state.meta.replay_gain_db.or_else(|| {
+                        let slice: Vec<f32> = next_state.pcm_queue.iter().copied().collect();
+                        estimate_loudness_offset_db(&slice)
+                    });
+                    dsp_params.set_track_replay_gain(rg_or_r128);
+                    set_transition_kind(&status, "Gapless");
                     let is_bp = status.is_bit_perfect_usb.load(Ordering::Acquire);
                     update_status_for_active(&status, &next_state, out_rate, is_bp);
                     active = Some(next_state);
@@ -662,6 +694,12 @@ fn update_status_for_active(
 fn set_last_error(status: &SharedStatus, err: Option<String>) {
     if let Ok(mut guard) = status.last_error.lock() {
         *guard = err;
+    }
+}
+
+fn set_transition_kind(status: &SharedStatus, kind: &str) {
+    if let Ok(mut guard) = status.transition_kind.lock() {
+        *guard = kind.to_string();
     }
 }
 

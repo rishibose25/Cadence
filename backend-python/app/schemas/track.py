@@ -110,17 +110,81 @@ class ArtistDetailResponse(BaseModel):
     schema_version: str = CONTRACT_VERSION
 
 
+class PlaybackStatus(str, Enum):
+    READY = "ready"
+    NOT_AUTHORIZED = "not_authorized"
+    UNAVAILABLE = "unavailable"
+    UNSUPPORTED_SOURCE = "unsupported_source"
+    EXPIRED = "expired"
+    NETWORK_FAILURE = "network_failure"
+
+
+class PlaybackMode(str, Enum):
+    NONE = "none"
+    DIRECT_TLS_STREAM = "direct_tls_stream"
+    LOCAL_FILE = "local_file"
+
+
+class PlaybackResolutionRequest(BaseModel):
+    source: SourceType = SourceType.LICENSED_CATALOG
+    source_id: str = Field(min_length=1, max_length=160)
+    track_id: str = Field(min_length=1, max_length=160)
+    quality: StreamQuality = StreamQuality.HIGH
+    request_id: str = Field(min_length=8, max_length=64)
+    refresh: bool = False
+    accept_codecs: list[str] = Field(default_factory=list)
+    allow_transcode: bool = False
+    preferred_codec: str | None = None
+
+
+class PlaybackResolution(BaseModel):
+    request_id: str
+    track_id: str
+    source: SourceType
+    source_id: str
+    status: PlaybackStatus
+    playback_mode: PlaybackMode = PlaybackMode.NONE
+    audio_only: bool = True
+    playback_uri: str | None = None
+    mime_type: str | None = None
+    codec: str | None = None
+    sample_rate_hz: int | None = None
+    bitrate_kbps: int | None = None
+    loudness_db: float | None = None
+    quality: StreamQuality = StreamQuality.HIGH
+    expires_at_epoch_ms: int | None = None
+    offline_permitted: bool = False
+    refresh_supported: bool = False
+    is_transcoded: bool = False
+    transcode_source_codec: str | None = None
+    accepted_codecs: list[str] = Field(default_factory=list)
+    error_code: str | None = None
+    error_message: str | None = None
+    schema_version: str = CONTRACT_VERSION
+
+
 class StreamResolution(BaseModel):
     track_id: str
     source: SourceType
     source_id: str
+    status: PlaybackStatus = PlaybackStatus.UNSUPPORTED_SOURCE
+    playback_mode: PlaybackMode = PlaybackMode.NONE
     audio_only: bool = True
     stream_url: str | None = None
     expires_at_epoch_ms: int | None = None
     codec: str | None = None
+    mime_type: str | None = None
     bitrate_kbps: int | None = None
+    sample_rate_hz: int | None = None
+    loudness_db: float | None = None
     quality: StreamQuality = StreamQuality.HIGH
-    requires_client_resolver: bool = True
+    is_transcoded: bool = False
+    transcode_source_codec: str | None = None
+    accepted_codecs: list[str] = Field(default_factory=list)
+    offline_permitted: bool = False
+    requires_client_resolver: bool = False
+    error_code: str | None = None
+    error_message: str | None = None
     schema_version: str = CONTRACT_VERSION
 
 

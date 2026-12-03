@@ -49,6 +49,7 @@ import com.example.playback.AudioOutputDeviceItem
 import com.example.playback.BatteryOptimizationHelper
 import com.example.playback.BatteryOptimizationStatus
 import com.example.playback.ClipProvider
+import com.example.playback.CodecCapabilityMatrix
 import com.example.playback.DspSettings
 import com.example.playback.EqPreset
 import com.example.playback.PlaybackControllerConnection
@@ -56,6 +57,7 @@ import com.example.playback.PlaybackError
 import com.example.playback.PlaybackPreferencesStore
 import com.example.playback.PlaybackStateBridge
 import com.example.playback.RemoteClipProvider
+import com.example.playback.ResolutionStrategy
 import com.example.scrobble.ScrobbleManager
 import com.example.security.KeystoreTokenVault
 import com.example.updater.ExtractorRulesManager
@@ -265,6 +267,11 @@ data class CadenceShellUiState(
     val activeQualityLabel: String = "Preview",
     val activeTransportLabel: String = "Local",
     val activeEngineRoute: AudioEngineRoute = AudioEngineRoute.EXOPLAYER_LOCAL_FALLBACK,
+    val activeTransitionLabel: String = "Gapless",
+    val isBluetoothOutputActive: Boolean = false,
+    val allowServerTranscoding: Boolean = false,
+    val rustEngineForAllFormats: Boolean = false,
+    val resolutionStrategy: ResolutionStrategy = ResolutionStrategy.SERVER_FIRST,
     val dspSettings: DspSettings = DspSettings(),
     val songCacheMaxMb: Int = 512,
     val imageCacheMaxMb: Int = 128,
@@ -523,6 +530,11 @@ class CadenceShellViewModel(
             activeQualityLabel = serviceMeta.activeQualityLabel,
             activeTransportLabel = serviceMeta.activeTransportLabel,
             activeEngineRoute = serviceMeta.activeEngineRoute,
+            activeTransitionLabel = serviceMeta.activeTransitionLabel,
+            isBluetoothOutputActive = serviceMeta.isBluetoothOutputActive,
+            allowServerTranscoding = prefs.allowServerTranscoding,
+            rustEngineForAllFormats = prefs.rustEngineForAllFormats,
+            resolutionStrategy = prefs.resolutionStrategy,
             dspSettings = prefs.dsp,
             songCacheMaxMb = prefs.songCacheMaxMb,
             imageCacheMaxMb = prefs.imageCacheMaxMb,
@@ -805,7 +817,8 @@ class CadenceShellViewModel(
         val baseUrl = PlaybackPreferencesStore.state.value.backendBaseUrl
         viewModelScope.launch {
             localState.update { it.copy(quickPicksStatus = CatalogSyncStatus.Loading) }
-            val (tracks, status) = catalogRepository.fetchQuickPicks(baseUrl)
+            val acceptCodecs = CodecCapabilityMatrix.inspect(getApplication()).acceptCodecsParam()
+            val (tracks, status) = catalogRepository.fetchQuickPicks(baseUrl, acceptCodecs = acceptCodecs)
             if (status is CatalogSyncStatus.LiveBackend && tracks.isNotEmpty()) {
                 withContext(Dispatchers.IO) {
                     libraryRepo.cacheCatalogTracks(tracks)
@@ -830,10 +843,11 @@ class CadenceShellViewModel(
         val baseUrl = PlaybackPreferencesStore.state.value.backendBaseUrl
         viewModelScope.launch {
             localState.update { it.copy(featuredStatus = CatalogSyncStatus.Loading) }
+            val acceptCodecs = CodecCapabilityMatrix.inspect(getApplication()).acceptCodecsParam()
             val (sections, status) = if (PlaybackPreferencesStore.state.value.offlineModeEnabled) {
                 catalogRepository.fetchFeaturedSections("http://127.0.0.1:1")
             } else {
-                catalogRepository.fetchFeaturedSections(baseUrl)
+                catalogRepository.fetchFeaturedSections(baseUrl, acceptCodecs = acceptCodecs)
             }
             localState.update { state ->
                 val newTracks = sections.flatMap { it.tracks }
@@ -1241,6 +1255,21 @@ class CadenceShellViewModel(
     fun setAutoplayEnabled(enabled: Boolean) {
         PlaybackPreferencesStore.setAutoplayEnabled(enabled)
         viewModelScope.launch { preferencesRepo.setAutoplayEnabled(enabled) }
+    }
+
+    fun setAllowServerTranscoding(enabled: Boolean) {
+        PlaybackPreferencesStore.setAllowServerTranscoding(enabled)
+        viewModelScope.launch { preferencesRepo.setAllowServerTranscoding(enabled) }
+    }
+
+    fun setRustEngineForAllFormats(enabled: Boolean) {
+        PlaybackPreferencesStore.setRustEngineForAllFormats(enabled)
+        viewModelScope.launch { preferencesRepo.setRustEngineForAllFormats(enabled) }
+    }
+
+    fun setResolutionStrategy(strategy: ResolutionStrategy) {
+        PlaybackPreferencesStore.setResolutionStrategy(strategy)
+        viewModelScope.launch { preferencesRepo.setResolutionStrategy(strategy) }
     }
 
     private fun persistCurrentDsp() {
@@ -2316,11 +2345,13 @@ class CadenceShellViewModel(
             }
 
             localState.update { it.copy(searchStatus = CatalogSyncStatus.Loading) }
+            val acceptCodecs = CodecCapabilityMatrix.inspect(getApplication()).acceptCodecsParam()
             val result = catalogRepository.search(
                 baseUrl = prefs.backendBaseUrl,
                 query = query,
                 category = category,
                 includeMusicVideos = prefs.includeMusicVideos,
+                acceptCodecs = acceptCodecs,
             )
             localState.update {
                 it.copy(

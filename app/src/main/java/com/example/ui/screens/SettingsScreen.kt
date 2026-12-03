@@ -69,6 +69,7 @@ import com.example.data.local.OfflineStorageStats
 import com.example.playback.BatteryOptimizationHelper
 import com.example.playback.BatteryOptimizationStatus
 import com.example.playback.EqPreset
+import com.example.playback.ResolutionStrategy
 import com.example.ui.components.AudioOutputRouteCard
 import com.example.ui.components.EqualizerDspCard
 import com.example.ui.components.GaplessAndCrossfadeCard
@@ -145,6 +146,9 @@ fun SettingsScreen(
     onResetExtractorRules: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
     onOpenLicenses: () -> Unit = {},
+    onToggleAllowServerTranscoding: (Boolean) -> Unit = {},
+    onToggleRustEngineForAllFormats: (Boolean) -> Unit = {},
+    onSelectResolutionStrategy: (ResolutionStrategy) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tabItems = listOf(
@@ -283,6 +287,32 @@ fun SettingsScreen(
                                 onToggleLoudnessNorm = onToggleLoudnessNorm,
                                 autoplayEnabled = uiState.autoplayEnabled,
                                 onToggleAutoplay = onToggleAutoplay,
+                            )
+                        }
+                        item {
+                            SettingToggleCard(
+                                title = stringResource(R.string.setting_allow_transcoding_title),
+                                description = stringResource(R.string.setting_allow_transcoding_desc),
+                                checked = uiState.allowServerTranscoding,
+                                enabled = true,
+                                onCheckedChange = onToggleAllowServerTranscoding,
+                                testTag = "allow_server_transcoding_switch",
+                            )
+                        }
+                        item {
+                            SettingToggleCard(
+                                title = stringResource(R.string.setting_rust_all_formats_title),
+                                description = stringResource(R.string.setting_rust_all_formats_desc),
+                                checked = uiState.rustEngineForAllFormats,
+                                enabled = true,
+                                onCheckedChange = onToggleRustEngineForAllFormats,
+                                testTag = "rust_engine_all_formats_switch",
+                            )
+                        }
+                        item {
+                            ResolutionStrategySelectorCard(
+                                selected = uiState.resolutionStrategy,
+                                onSelect = onSelectResolutionStrategy,
                             )
                         }
                         item {
@@ -1041,6 +1071,53 @@ private fun SettingToggleCard(
                 enabled = enabled,
                 onCheckedChange = onCheckedChange,
                 modifier = Modifier.testTag(testTag),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ResolutionStrategySelectorCard(
+    selected: ResolutionStrategy,
+    onSelect: (ResolutionStrategy) -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 600.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.setting_resolution_strategy_title),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                text = stringResource(R.string.setting_resolution_strategy_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ResolutionStrategy.entries.forEach { strategy ->
+                    FilterChip(
+                        selected = selected == strategy,
+                        onClick = { onSelect(strategy) },
+                        label = { Text(strategy.label) },
+                        modifier = Modifier.testTag("resolution_strategy_${strategy.serializedName}"),
+                    )
+                }
+            }
+            Text(
+                text = selected.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
             )
         }
     }

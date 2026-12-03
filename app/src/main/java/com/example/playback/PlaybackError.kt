@@ -15,6 +15,24 @@ sealed interface PlaybackError {
         override val canRetry: Boolean = true,
     ) : PlaybackError
 
+    data class NotAuthorized(
+        val statusCode: Int? = null,
+        override val userMessage: String = "Authorization denied by source provider.",
+        override val canRetry: Boolean = false,
+    ) : PlaybackError
+
+    data class SourceUnavailable(
+        val detail: String = "",
+        override val userMessage: String = "Track is currently unavailable from this source.",
+        override val canRetry: Boolean = false,
+    ) : PlaybackError
+
+    data class UnsupportedSource(
+        val detail: String = "",
+        override val userMessage: String = "Source provides metadata only without an authorized playback stream.",
+        override val canRetry: Boolean = false,
+    ) : PlaybackError
+
     data class SourceNeedsUpdate(
         val detail: String,
         override val userMessage: String = "Audio source requires an extractor or resolver update.",
@@ -32,8 +50,22 @@ sealed interface PlaybackError {
         override val canRetry: Boolean = true,
     ) : PlaybackError
 
-    data class UnsupportedAudioFormat(
+    sealed interface UnsupportedAudioFormat : PlaybackError
+
+    data class DecoderUnsupported(
+        val detail: String = "",
         override val userMessage: String = "Audio format is unsupported on this device.",
+        override val canRetry: Boolean = false,
+    ) : UnsupportedAudioFormat
+
+    data class DecoderFailed(
+        val detail: String = "",
+        override val userMessage: String = "Audio decoder failed during playback.",
+        override val canRetry: Boolean = true,
+    ) : PlaybackError
+
+    data class ProtectedContent(
+        override val userMessage: String = "Protected content — can't play.",
         override val canRetry: Boolean = false,
     ) : PlaybackError
 
@@ -45,18 +77,72 @@ sealed interface PlaybackError {
 }
 
 object PlaybackErrorMapper {
-    fun isRecoverableStatusCode(code: Int): Boolean = code == 403 || code == 410
+    fun isRecoverableStatusCode(code: Int): Boolean = code == 410
 
     fun isRecoverableCause(errorCode: Int, cause: Throwable?): Boolean {
+        if (cause is MediaResolutionException) {
+            return cause.state is MediaResolutionState.Expired && cause.state.refreshSupported
+        }
         if (cause is HttpDataSource.InvalidResponseCodeException) {
             return isRecoverableStatusCode(cause.responseCode)
         }
         return errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
-            (cause?.message?.contains("403") == true || cause?.message?.contains("410") == true)
+            cause?.message?.contains("410") == true
+    }
+
+    fun isAuthorizationDeniedCause(errorCode: Int, cause: Throwable?): Boolean {
+        if (cause is MediaResolutionException && cause.state is MediaResolutionState.NotAuthorized) {
+            return true
+        }
+        if (cause is HttpDataSource.InvalidResponseCodeException) {
+            return cause.responseCode == 401 || cause.responseCode == 403
+        }
+        if (errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+            val msg = cause?.message.orEmpty()
+            return msg.contains("401") || msg.contains("403")
+        }
+        return false
     }
 
     fun isRecoverableHttpExpiry(exception: PlaybackException): Boolean =
         isRecoverableCause(exception.errorCode, exception.cause)
+
+    fun fromResolutionState(state: MediaResolutionState): PlaybackError? = when (state) {
+        is MediaResolutionState.Ready -> null
+        is MediaResolutionState.NotAuthorized -> PlaybackError.NotAuthorized(
+            userMessage = state.message,
+            canRetry = false,
+        )
+        is MediaResolutionState.Unavailable -> PlaybackError.SourceUnavailable(
+            detail = state.errorCode ?: state.message,
+            userMessage = state.message,
+            canRetry = false,
+        )
+        is MediaResolutionState.UnsupportedSource -> PlaybackError.UnsupportedSource(
+            detail = state.errorCode ?: state.message,
+            userMessage = state.message,
+            canRetry = false,
+        )
+        is MediaResolutionState.Expired -> PlaybackError.StreamExpired(
+            userMessage = state.message,
+            canRetry = state.refreshSupported,
+        )
+        is MediaResolutionState.NetworkFailure -> PlaybackError.NetworkUnavailable(
+            userMessage = state.message,
+            canRetry = true,
+        )
+    }
+
+    fun isDrmErrorCode(errorCode: Int): Boolean = errorCode in setOf(
+        PlaybackException.ERROR_CODE_DRM_UNSPECIFIED,
+        PlaybackException.ERROR_CODE_DRM_SCHEME_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_DRM_PROVISIONING_FAILED,
+        PlaybackException.ERROR_CODE_DRM_CONTENT_ERROR,
+        PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED,
+        PlaybackException.ERROR_CODE_DRM_DISALLOWED_OPERATION,
+        PlaybackException.ERROR_CODE_DRM_SYSTEM_ERROR,
+        PlaybackException.ERROR_CODE_DRM_DEVICE_REVOKED,
+    )
 
     fun mapErrorCode(
         errorCode: Int,
@@ -64,9 +150,27 @@ object PlaybackErrorMapper {
         cause: Throwable?,
         backendUrl: String,
     ): PlaybackError {
+        if (cause is MediaResolutionException) {
+            fromResolutionState(cause.state)?.let { return it }
+        }
+        if (isDrmErrorCode(errorCode) ||
+            cause?.message?.contains("DRM", ignoreCase = true) == true ||
+            cause?.message?.contains("widevine", ignoreCase = true) == true
+        ) {
+            return PlaybackError.ProtectedContent()
+        }
+        if (isAuthorizationDeniedCause(errorCode, cause)) {
+            val statusCode = (cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+            return PlaybackError.NotAuthorized(
+                statusCode = statusCode,
+                userMessage = statusCode?.let { "Authorization denied by source provider (HTTP $it)." }
+                    ?: "Authorization denied by source provider.",
+                canRetry = false,
+            )
+        }
         if (isRecoverableCause(errorCode, cause)) {
             return PlaybackError.StreamExpired(
-                userMessage = "Stream authorization expired (HTTP 403) after re-resolution retries.",
+                userMessage = "Stream descriptor expired (HTTP 410) after refresh attempt.",
             )
         }
         if (cause is UnknownHostException || cause is SocketTimeoutException) {
@@ -81,6 +185,12 @@ object PlaybackErrorMapper {
         if (cause is IOException && cause.message?.contains("Stream resolution failed", ignoreCase = true) == true) {
             return PlaybackError.SourceNeedsUpdate(detail = cause.message ?: "Resolver failed")
         }
+        if (cause is IOException && cause.message?.contains("No compatible audio stream", ignoreCase = true) == true) {
+            return PlaybackError.DecoderUnsupported(
+                detail = cause.message ?: errorCodeName,
+                userMessage = "Codec unsupported on device; enable Server Transcoding in Settings > Player.",
+            )
+        }
         return when (errorCode) {
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
@@ -88,14 +198,21 @@ object PlaybackErrorMapper {
 
             PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
             PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
-            -> PlaybackError.SourceNeedsUpdate(
+            -> PlaybackError.SourceUnavailable(
                 detail = cause?.message ?: errorCodeName,
+                userMessage = cause?.message ?: "Source unavailable ($errorCodeName).",
             )
 
-            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
             PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            -> PlaybackError.DecoderUnsupported(detail = cause?.message ?: errorCodeName)
+
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
             PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
-            -> PlaybackError.UnsupportedAudioFormat()
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+            -> PlaybackError.DecoderFailed(detail = cause?.message ?: errorCodeName)
 
             PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> PlaybackError.BackendUnreachable(backendUrl)
 

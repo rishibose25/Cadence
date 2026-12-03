@@ -18,6 +18,9 @@ data class ServicePlaybackMeta(
     val activeTransportLabel: String = "Local",
     val activeEngineRoute: AudioEngineRoute = AudioEngineRoute.EXOPLAYER_LOCAL_FALLBACK,
     val outputCapabilitiesSummary: String = "",
+    val codecCapabilitySummary: String = "",
+    val activeTransitionLabel: String = "Gapless",
+    val isBluetoothOutputActive: Boolean = false,
     val availableOutputDevices: List<AudioOutputDeviceItem> = emptyList(),
     val selectedOutputDeviceId: Int? = null,
     val playbackError: PlaybackError? = null,
@@ -41,6 +44,18 @@ object PlaybackStateBridge {
         _meta.update { it.copy(outputCapabilitiesSummary = summary) }
     }
 
+    fun reportCodecCapabilitySummary(summary: String) {
+        _meta.update { it.copy(codecCapabilitySummary = summary) }
+    }
+
+    fun reportBluetoothOutputActive(active: Boolean) {
+        _meta.update { it.copy(isBluetoothOutputActive = active) }
+    }
+
+    fun reportTransitionMode(label: String) {
+        _meta.update { it.copy(activeTransitionLabel = label) }
+    }
+
     fun reportAudioOutputDevices(
         devices: List<AudioOutputDeviceItem>,
         selectedDeviceId: Int?,
@@ -60,6 +75,8 @@ object PlaybackStateBridge {
                 activeQualityLabel = entry.qualityLabel,
                 activeTransportLabel = entry.transportLabel,
                 activeEngineRoute = entry.engineRoute,
+                activeTransitionLabel = entry.transitionKind.label,
+                isBluetoothOutputActive = entry.isBluetoothOutput,
                 playbackError = null,
                 retryAttempt = 0,
                 resolvedQualityByTrackId = current.resolvedQualityByTrackId + (trackId to entry.qualityLabel),
@@ -72,6 +89,8 @@ object PlaybackStateBridge {
         qualityLabel: String,
         engineRoute: AudioEngineRoute,
         transportLabel: String,
+        transitionLabel: String = "Gapless",
+        isBluetoothOutput: Boolean = false,
     ) {
         _meta.update { current ->
             current.copy(
@@ -79,6 +98,8 @@ object PlaybackStateBridge {
                 activeQualityLabel = qualityLabel,
                 activeTransportLabel = transportLabel,
                 activeEngineRoute = engineRoute,
+                activeTransitionLabel = transitionLabel,
+                isBluetoothOutputActive = isBluetoothOutput,
                 resolvedQualityByTrackId = current.resolvedQualityByTrackId + (trackId to qualityLabel),
             )
         }

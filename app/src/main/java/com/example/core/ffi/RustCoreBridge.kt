@@ -60,6 +60,8 @@ data class RustEngineStatusDto(
     val isResampled: Boolean = false,
     @SerialName("quality_badge")
     val qualityBadge: String = "",
+    @SerialName("transition_kind")
+    val transitionKind: String = "Gapless",
     @SerialName("last_error")
     val lastError: String? = null,
 )
@@ -134,10 +136,18 @@ sealed interface NativeBridgeResult {
     ) : NativeBridgeResult
 }
 
+interface CadenceEngineBackend {
+    fun helloJson(caller: String): String
+    fun probeAudioJson(path: String): String
+    fun engineCommandJson(cmdJson: String): String
+}
+
 internal interface CadenceNativeLibrary : Library {
     fun cadence_hello_json(caller: String): Pointer?
     fun cadence_probe_audio_json(path: String): Pointer?
     fun cadence_engine_command_json(cmdJson: String): Pointer?
+    fun cadence_redact_url_json(rawUrl: String): Pointer?
+    fun cadence_verify_profile_pack_json(packJson: String, nowEpochSec: Long): Pointer?
     fun cadence_free_c_string(ptr: Pointer?)
 }
 
@@ -160,7 +170,14 @@ object RustCoreBridge {
     @Volatile
     private var loadAttempted = false
 
-    fun isNativeLibraryLoaded(): Boolean = loadNativeLibrary() != null
+    @Volatile
+    private var testEngineBackendOverride: CadenceEngineBackend? = null
+
+    fun setTestEngineBackendOverride(backend: CadenceEngineBackend?) {
+        testEngineBackendOverride = backend
+    }
+
+    fun isNativeLibraryLoaded(): Boolean = testEngineBackendOverride != null || loadNativeLibrary() != null
 
     private fun loadNativeLibrary(): CadenceNativeLibrary? {
         if (loadAttempted) return cachedLibrary
@@ -176,6 +193,23 @@ object RustCoreBridge {
     }
 
     fun helloRustCore(caller: String): NativeBridgeResult {
+        testEngineBackendOverride?.let { overrideBackend ->
+            return try {
+                val payload = overrideBackend.helloJson(caller)
+                if (payload.contains("\"error\"")) {
+                    NativeBridgeResult.Error(payload)
+                } else {
+                    val handshake = json.decodeFromString<EngineHandshakeDto>(payload)
+                    NativeBridgeResult.Connected(
+                        handshake = handshake,
+                        transport = "Test Backend Override",
+                    )
+                }
+            } catch (err: Throwable) {
+                NativeBridgeResult.Error(err.message ?: err::class.java.simpleName)
+            }
+        }
+
         tryUniFfiBinding(caller)?.let { return it }
 
         return try {
@@ -209,6 +243,14 @@ object RustCoreBridge {
     }
 
     fun probeAudioFile(filePath: String): Result<AudioFormatMetadataDto> = runCatching {
+        testEngineBackendOverride?.let { overrideBackend ->
+            val payload = overrideBackend.probeAudioJson(filePath)
+            if (payload.contains("\"error\"")) {
+                error(payload)
+            }
+            return@runCatching json.decodeFromString<AudioFormatMetadataDto>(payload)
+        }
+
         val lib = loadNativeLibrary()
             ?: error("libcadence_core.so not bundled")
         val ptr = lib.cadence_probe_audio_json(filePath)
@@ -221,6 +263,39 @@ object RustCoreBridge {
             json.decodeFromString<AudioFormatMetadataDto>(payload)
         } finally {
             lib.cadence_free_c_string(ptr)
+        }
+    }
+
+    fun redactUrlNativeOrNull(rawUrl: String): String? {
+        val lib = loadNativeLibrary() ?: return null
+        val ptr = runCatching { lib.cadence_redact_url_json(rawUrl) }.getOrNull() ?: return null
+        return try {
+            val payload = ptr.getString(0, "UTF-8")
+            val match = Regex(""""redacted"\s*:\s*"([^"]*)"""").find(payload)
+            match?.groupValues?.getOrNull(1)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { lib.cadence_free_c_string(ptr) }
+        }
+    }
+
+    fun verifyProfilePackJsonNative(packJson: String, nowEpochSec: Long): Result<Int>? {
+        val lib = loadNativeLibrary() ?: return null
+        val ptr = runCatching {
+            lib.cadence_verify_profile_pack_json(packJson, nowEpochSec)
+        }.getOrNull() ?: return null
+        return try {
+            val payload = ptr.getString(0, "UTF-8")
+            if (payload.contains(""""valid":true""")) {
+                val ver = Regex(""""pack_version"\s*:\s*(\d+)""").find(payload)
+                    ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                Result.success(ver)
+            } else {
+                Result.failure(IllegalArgumentException(payload))
+            }
+        } finally {
+            runCatching { lib.cadence_free_c_string(ptr) }
         }
     }
 
@@ -272,9 +347,17 @@ object RustCoreBridge {
     fun pollStatus(): Result<RustEngineStatusDto> = sendCommand(RustCommandEnvelope(op = "status"))
 
     private fun sendCommand(cmd: RustCommandEnvelope): Result<RustEngineStatusDto> = runCatching {
+        val encoded = json.encodeToString(cmd)
+        testEngineBackendOverride?.let { overrideBackend ->
+            val payload = overrideBackend.engineCommandJson(encoded)
+            if (payload.contains("\"error\"")) {
+                error(payload)
+            }
+            return@runCatching json.decodeFromString<RustEngineStatusDto>(payload)
+        }
+
         val lib = loadNativeLibrary()
             ?: error("libcadence_core.so not bundled")
-        val encoded = json.encodeToString(cmd)
         val ptr = lib.cadence_engine_command_json(encoded)
             ?: error("Native library returned null pointer")
         try {

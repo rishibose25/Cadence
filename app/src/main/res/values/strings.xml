@@ -463,4 +463,13 @@
 
     <string name="about_open_diagnostics">Diagnostics &amp; Trace Logs</string>
     <string name="about_open_licenses">Open-Source Licenses</string>
+
+    <!-- Audio Format Support & Seamless Playback -->
+    <string name="setting_allow_transcoding_title">Allow server transcoding</string>
+    <string name="setting_allow_transcoding_desc">When no compatible native codec is available, ask the FastAPI backend to transcode via ffmpeg (shows Transcoded badge). Never transcodes lossy-to-lossy when native works.</string>
+    <string name="setting_rust_all_formats_title">Rust engine for all formats (Experimental)</string>
+    <string name="setting_rust_all_formats_desc">Route local MP3, Opus, Vorbis, and AAC files through Rust Symphonia/Oboe. Uses GPL-3 compatible symphonia-adapter-libopus and excludes non-free fdk-aac.</string>
+    <string name="setting_resolution_strategy_title">Media Resolution Strategy</string>
+    <string name="setting_resolution_strategy_desc">Choose how authorized remote descriptors, on-device policy checks, and local-only sources are prioritized.</string>
+    <string name="diagnostics_capability_matrix_title">Codec Capability Matrix &amp; Routing</string>
 </resources>

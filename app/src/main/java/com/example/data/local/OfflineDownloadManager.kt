@@ -93,9 +93,13 @@ class OfflineDownloadManager(
     }
 
     private suspend fun runDownload(track: UiTrack) {
+        executeDownloadForTrack(track)
+    }
+
+    internal suspend fun executeDownloadForTrack(track: UiTrack): Result<DownloadedTrackEntity> {
         val existing = dao.getByTrackId(track.id)
         if (existing?.status == DownloadedTrackEntity.STATUS_COMPLETED && File(existing.localFilePath).exists()) {
-            return
+            return Result.success(existing)
         }
 
         val initialEntity = DownloadedTrackEntity(
@@ -111,7 +115,7 @@ class OfflineDownloadManager(
         )
         dao.upsert(initialEntity)
 
-        runCatching {
+        return runCatching {
             if (track.id.startsWith("sample:") || track.id.startsWith("sample_pod:")) {
                 val sampleAssetId = if (track.id.startsWith("sample_pod:")) "sample:t4" else track.id
                 val sampleUri = SampleAudioAssetGenerator.ensureSampleAudioUri(appContext, sampleAssetId)
@@ -121,50 +125,52 @@ class OfflineDownloadManager(
                 sourceFile.copyTo(tmpFile, overwrite = true)
                 if (destFile.exists()) destFile.delete()
                 check(tmpFile.renameTo(destFile)) { "Failed to finalize offline sample file" }
-                dao.upsert(
-                    initialEntity.copy(
-                        localFilePath = destFile.absolutePath,
-                        mimeType = "audio/wav",
-                        qualityLabel = "Offline WAV",
-                        fileSizeBytes = destFile.length(),
-                        status = DownloadedTrackEntity.STATUS_COMPLETED,
-                        progressPercent = 100,
-                        errorMessage = null,
-                        downloadedAtMs = System.currentTimeMillis(),
-                    ),
+                val completed = initialEntity.copy(
+                    localFilePath = destFile.absolutePath,
+                    mimeType = "audio/wav",
+                    qualityLabel = "Offline WAV",
+                    fileSizeBytes = destFile.length(),
+                    status = DownloadedTrackEntity.STATUS_COMPLETED,
+                    progressPercent = 100,
+                    errorMessage = null,
+                    downloadedAtMs = System.currentTimeMillis(),
                 )
-                return
+                dao.upsert(completed)
+                return@runCatching completed
             }
 
-            val resolved = streamResolver.resolve(track.id, forceRefresh = true)
-            val resolvedUriString = resolved.uri.toString()
+            val resolved = streamResolver.resolve(track.id, forceRefresh = false)
+            if (!resolved.offlinePermitted) {
+                error("Offline downloads are not permitted by the source provider for ${track.id}")
+            }
+
             if (resolved.localFilePath != null && File(resolved.localFilePath).exists()) {
                 val src = File(resolved.localFilePath)
                 val ext = src.extension.ifBlank { "audio" }
                 val dest = File(downloadRoot, "${sanitizeFileName(track.id)}.$ext")
                 src.copyTo(dest, overwrite = true)
-                dao.upsert(
-                    initialEntity.copy(
-                        localFilePath = dest.absolutePath,
-                        mimeType = "audio/$ext",
-                        qualityLabel = "Offline · ${resolved.qualityLabel}",
-                        fileSizeBytes = dest.length(),
-                        status = DownloadedTrackEntity.STATUS_COMPLETED,
-                        progressPercent = 100,
-                        errorMessage = null,
-                        downloadedAtMs = System.currentTimeMillis(),
-                    ),
+                val completed = initialEntity.copy(
+                    localFilePath = dest.absolutePath,
+                    mimeType = resolved.mimeType ?: "audio/$ext",
+                    qualityLabel = "Offline · ${resolved.qualityLabel}",
+                    fileSizeBytes = dest.length(),
+                    status = DownloadedTrackEntity.STATUS_COMPLETED,
+                    progressPercent = 100,
+                    errorMessage = null,
+                    downloadedAtMs = System.currentTimeMillis(),
                 )
-                return
+                dao.upsert(completed)
+                return@runCatching completed
             }
 
+            val resolvedUriString = resolved.uri.toString()
             val request = Request.Builder().url(resolvedUriString).get().build()
             BackendClientFactory.sharedOkHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    error("HTTP ${response.code} while downloading stream")
+                    error("HTTP ${response.code} while downloading authorized offline media")
                 }
                 val body = response.body ?: error("Empty download response body")
-                val contentType = response.header("Content-Type") ?: "audio/webm"
+                val contentType = response.header("Content-Type") ?: resolved.mimeType ?: "audio/webm"
                 val ext = extensionForMime(contentType)
                 val totalBytes = body.contentLength()
                 val tmpFile = File(downloadRoot, "${sanitizeFileName(track.id)}.$ext.part")
@@ -193,25 +199,28 @@ class OfflineDownloadManager(
                 if (finalFile.exists()) finalFile.delete()
                 check(tmpFile.renameTo(finalFile)) { "Failed to commit downloaded audio file" }
 
-                dao.upsert(
-                    initialEntity.copy(
-                        localFilePath = finalFile.absolutePath,
-                        mimeType = contentType,
-                        qualityLabel = "Offline · ${resolved.qualityLabel}",
-                        fileSizeBytes = finalFile.length(),
-                        status = DownloadedTrackEntity.STATUS_COMPLETED,
-                        progressPercent = 100,
-                        errorMessage = null,
-                        downloadedAtMs = System.currentTimeMillis(),
-                    ),
+                val completed = initialEntity.copy(
+                    localFilePath = finalFile.absolutePath,
+                    mimeType = contentType,
+                    qualityLabel = "Offline · ${resolved.qualityLabel}",
+                    fileSizeBytes = finalFile.length(),
+                    status = DownloadedTrackEntity.STATUS_COMPLETED,
+                    progressPercent = 100,
+                    errorMessage = null,
+                    downloadedAtMs = System.currentTimeMillis(),
                 )
+                dao.upsert(completed)
+                completed
             }
         }.onFailure { err ->
+            val safeError = com.example.diagnostics.CadenceDiagnosticsLog.redactSensitive(
+                err.message ?: "Download failed",
+            )
             dao.upsert(
                 initialEntity.copy(
                     status = DownloadedTrackEntity.STATUS_FAILED,
                     progressPercent = 0,
-                    errorMessage = err.message ?: "Download failed",
+                    errorMessage = safeError,
                 ),
             )
         }

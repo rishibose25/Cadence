@@ -200,6 +200,9 @@ fun DiagnosticsScreen(
                             Text(
                                 text = buildString {
                                     appendLine("Engine route: ${snapshot.activeEngineRoute} (${snapshot.activeQualityLabel})")
+                                    appendLine("Transition: ${snapshot.activeTransitionLabel} · Bluetooth: ${if (snapshot.isBluetoothOutputActive) "Active (re-encoded)" else "Inactive"}")
+                                    appendLine("Server Transcode: ${snapshot.allowServerTranscoding} · Rust All Formats: ${snapshot.experimentalRustAllFormats}")
+                                    appendLine("Resolution Strategy: ${snapshot.resolutionStrategy} · S0 Coalescing: ${snapshot.rustInFlightDedupSupported}")
                                     appendLine("Rust FFI: ${snapshot.rustFfiStatus}")
                                     appendLine("Hardware SR: ${snapshot.hardwareSampleRateHz} Hz · ${snapshot.framesPerBuffer} frames/buf")
                                     appendLine("AAudio Low-Latency: ${snapshot.aaudioExclusiveSupported} · ProAudio: ${snapshot.proAudioFeature}")
@@ -227,8 +230,21 @@ fun DiagnosticsScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = stringResource(R.string.diagnostics_codecs_card_title, snapshot.audioDecoders.size),
+                                text = stringResource(R.string.diagnostics_capability_matrix_title),
                                 style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = buildString {
+                                    appendLine("accept_codecs: ${snapshot.acceptCodecs.ifBlank { "default" }}")
+                                    append("Symphonia compiled: ${snapshot.symphoniaCompiledCodecs.joinToString(", ").ifBlank { "default" }}")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.testTag("diagnostics_capability_matrix_text"),
+                            )
+                            Text(
+                                text = stringResource(R.string.diagnostics_codecs_card_title, snapshot.audioDecoders.size),
+                                style = MaterialTheme.typography.titleSmall,
                             )
                             snapshot.audioDecoders.take(18).forEach { codec ->
                                 Text(

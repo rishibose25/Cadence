@@ -930,6 +930,9 @@ fun CadenceAppShell(
                             onOpenLicenses = {
                                 navController.navigate(LicensesRoute)
                             },
+                            onToggleAllowServerTranscoding = viewModel::setAllowServerTranscoding,
+                            onToggleRustEngineForAllFormats = viewModel::setRustEngineForAllFormats,
+                            onSelectResolutionStrategy = viewModel::setResolutionStrategy,
                         )
                     }
 

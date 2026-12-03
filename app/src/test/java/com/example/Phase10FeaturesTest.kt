@@ -278,15 +278,15 @@ class Phase10FeaturesTest {
         manager.resetToBundledDefaults()
 
         val validBase = ExtractorRulesManifest(
-            extractorId = "ytmusic_audio_rules",
+            extractorId = "authorized_provider_policy",
             bundleVersion = 20261202,
             schemaVersion = "1.0.0",
             updatedAtIso = "2026-12-02T00:00:00Z",
-            clientName = "ANDROID_MUSIC",
-            clientVersion = "7.30.10",
+            clientName = "CADENCE_OFFICIAL",
+            clientVersion = "0.1.0",
             audioItagPreference = listOf(251, 250, 140),
-            signatureParamKeys = listOf("sig", "s", "n"),
-            streamUrlHosts = listOf("googlevideo.com", "music.youtube.com"),
+            signatureParamKeys = emptyList(),
+            streamUrlHosts = listOf("audio.licensed-catalog.example", "cdn.licensed-catalog.example"),
         )
         val validSigned = validBase.copy(sha256 = ExtractorRulesManager.computeCanonicalSha256(validBase))
         assertTrue(manager.verifyDescriptorChecksum(validSigned))

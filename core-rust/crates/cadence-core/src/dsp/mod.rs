@@ -1,7 +1,9 @@
 pub mod biquad;
+pub mod dither;
 pub mod resampler;
 
 pub use biquad::{AtomicDspParams, EqPreset, RustDspConfig, StereoBiquadEq, EQ_BAND_FREQS_HZ};
+pub use dither::{estimate_loudness_offset_db, AntiClickRamp, TpdfDither};
 pub use resampler::CadenceResampler;
 
 /// Formats an honest, verifiable quality badge based on decoded container metadata,

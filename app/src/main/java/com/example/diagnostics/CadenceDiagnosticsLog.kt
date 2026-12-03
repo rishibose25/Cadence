@@ -37,8 +37,9 @@ object CadenceDiagnosticsLog {
     private var logFile: File? = null
 
     private val sensitivePatterns = listOf(
-        Regex("(?i)(api_sig|sk|api_secret|password|token|authorization|cookie|sapisid|psid)\\s*[=:]\\s*[^\\s,&;\"]+") to "$1=[REDACTED]",
         Regex("(?i)Bearer\\s+[A-Za-z0-9\\-._~+/]+=*") to "Bearer [REDACTED]",
+        Regex("(?i)(api_sig|sk|api_secret|password|token|authorization|cookie|set-cookie|sapisid|psid|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|key-pair-id|policy)\\s*[=:]\\s*(?:(?:Bearer|Basic)\\s+)?[^\\s,&;\"]+") to "$1=[REDACTED]",
+        Regex("(?i)(sig|signature|lsig|s|n|ip|ipbits|ei|pot|po_token|expire|expires|auth|key)\\s*[=]\\s*[^\\s,&;\"]+") to "$1=[REDACTED]",
     )
 
     private val isoFormatter: DateTimeFormatter =
