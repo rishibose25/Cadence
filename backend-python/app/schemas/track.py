@@ -137,6 +137,24 @@ class PlaybackResolutionRequest(BaseModel):
     preferred_codec: str | None = None
 
 
+class PlaybackRefreshRequest(BaseModel):
+    source: SourceType = SourceType.LICENSED_CATALOG
+    source_id: str = Field(min_length=1, max_length=160)
+    track_id: str = Field(min_length=1, max_length=160)
+    request_id: str = Field(min_length=8, max_length=64)
+    quality: StreamQuality = StreamQuality.HIGH
+    accept_codecs: list[str] = Field(default_factory=list)
+    allow_transcode: bool = False
+    preferred_codec: str | None = None
+
+
+class CatalogSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=200)
+    category: str = Field(default="songs", pattern="^(songs|albums|artists|playlists)$")
+    include_music_videos: bool = False
+    accept_codecs: str | None = None
+
+
 class PlaybackResolution(BaseModel):
     request_id: str
     track_id: str

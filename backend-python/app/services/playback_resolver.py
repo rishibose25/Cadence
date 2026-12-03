@@ -117,6 +117,127 @@ class YouTubeMusicMetadataOnlyAdapter:
         )
 
 
+class MockPlaybackAdapter:
+    """Offline mock playback adapter wrapping the synthetic MockPipelineResolver.
+
+    Allows offline development and contract testing of the full resolution flow
+    without live network connections.
+    """
+
+    source_type = SourceType.LICENSED_CATALOG
+    allowed_playback_hosts: frozenset[str] = frozenset(
+        {"mock.cadence.local", "cadence-mock.test", "cdn.licensed-catalog.example"}
+    )
+
+    def __init__(self, resolver: Any = None) -> None:
+        if resolver is None:
+            from app.services.mock_pipeline import (
+                LocalSampleMediaUriProvider,
+                MockAudioFormat,
+                MockFixtureRegistry,
+                MockPipelineResolver,
+                MockPlayabilityStatus,
+                MockPlayerResponse,
+            )
+
+            registry = MockFixtureRegistry()
+            registry.register(
+                MockPlayerResponse(
+                    video_id="mock_track_001",
+                    client_name="SYNTH_CLIENT_MOBILE_V1",
+                    playability_status=MockPlayabilityStatus.OK,
+                    duration_seconds=210,
+                    formats=[
+                        MockAudioFormat(
+                            format_id=251,
+                            mime_type="audio/webm; codecs=\"opus\"",
+                            bitrate_kbps=160,
+                            loudness_db=-7.0,
+                        ),
+                        MockAudioFormat(
+                            format_id=140,
+                            mime_type="audio/mp4; codecs=\"mp4a.40.2\"",
+                            bitrate_kbps=128,
+                            loudness_db=-7.0,
+                        ),
+                    ],
+                )
+            )
+            self._resolver = MockPipelineResolver(
+                fixture_registry=registry,
+                uri_provider=LocalSampleMediaUriProvider("https://mock.cadence.local/audio"),
+            )
+        else:
+            self._resolver = resolver
+
+    async def resolve_playback(
+        self,
+        req: PlaybackResolutionRequest,
+        auth_context: ProviderAuthContext,
+    ) -> PlaybackResolution:
+        from app.schemas.mock_pipeline import MockPlayabilityStatus
+
+        res = self._resolver.resolve(req.source_id or req.track_id, req.request_id)
+        if res.playability_status == MockPlayabilityStatus.OK and res.selected_format is not None:
+            fmt = res.selected_format
+            safe_uri = res.playback_uri or f"https://mock.cadence.local/audio/{req.track_id}?fmt={fmt.format_id}"
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.READY,
+                playback_mode=PlaybackMode.DIRECT_TLS_STREAM,
+                audio_only=True,
+                playback_uri=safe_uri,
+                mime_type=fmt.mime_type,
+                codec="opus" if fmt.format_id == 251 else ("aac" if fmt.format_id == 140 else "webm"),
+                sample_rate_hz=fmt.sample_rate_hz,
+                bitrate_kbps=fmt.bitrate_kbps,
+                loudness_db=res.loudness_db,
+                quality=req.quality,
+                expires_at_epoch_ms=int(time.time() * 1000) + 3600_000,
+                offline_permitted=True,
+                refresh_supported=True,
+            )
+        elif res.playability_status == MockPlayabilityStatus.BOT_CHALLENGE:
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                error_code="bot_challenge_detected",
+                error_message=res.error_message or "Provider challenge detected; retries stopped.",
+            )
+        elif res.playability_status == MockPlayabilityStatus.RATE_LIMITED:
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                error_code="rate_limit_exceeded",
+                error_message=res.error_message or "Provider rate limit reached; backoff required.",
+            )
+        else:
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                error_code=res.error_code or "unplayable",
+                error_message=res.error_message or "Synthetic mock profile returned unplayable.",
+            )
+
+
 class LicensedCatalogPlaybackAdapter:
     """Adapter for authorized remote catalog providers implementing a documented TLS API.
 
@@ -563,6 +684,7 @@ class PlaybackResolutionPipeline:
         self._settings = settings
         self._semaphore = asyncio.Semaphore(max(1, settings.playback_max_concurrency))
         self._rate_limiter = SlidingWindowRateLimiter(settings.playback_rate_limit_per_sec)
+        self._mock_adapter = MockPlaybackAdapter()
         self._adapters: dict[SourceType, AuthorizedPlaybackAdapter] = adapters or {
             SourceType.YOUTUBE_MUSIC: YouTubeMusicMetadataOnlyAdapter(),
             SourceType.LICENSED_CATALOG: LicensedCatalogPlaybackAdapter(settings=settings),
@@ -614,7 +736,15 @@ class PlaybackResolutionPipeline:
                 refresh_supported=False,
             )
 
-        adapter = self._adapters.get(normalized_req.source)
+        if (
+            normalized_req.source_id.startswith("mock_")
+            or normalized_req.track_id.startswith("mock:")
+            or normalized_req.source_id.startswith("synth_")
+        ):
+            adapter = self._mock_adapter
+        else:
+            adapter = self._adapters.get(normalized_req.source)
+
         if adapter is None:
             return PlaybackResolution(
                 request_id=normalized_req.request_id,

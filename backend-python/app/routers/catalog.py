@@ -1,3 +1,4 @@
+import hashlib
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.db.session import BackendStorage
@@ -5,6 +6,7 @@ from app.dependencies import get_catalog_source, get_storage
 from app.schemas.track import (
     AlbumDetailResponse,
     ArtistDetailResponse,
+    CatalogSearchRequest,
     ClipResolution,
     FeaturedResponse,
     PodcastShowDetailResponse,
@@ -195,3 +197,41 @@ async def get_podcast_show(
             detail={"code": "not_found", "message": f"Podcast show '{show_id}' not found."},
         )
     return show
+
+
+@router.post(
+    "/search",
+    response_model=SearchResponse,
+    summary="Search music catalog via typed request body",
+)
+async def search_catalog_post(
+    request: CatalogSearchRequest,
+    source: CatalogSource = Depends(get_catalog_source),
+    storage: BackendStorage | None = Depends(get_storage),
+) -> SearchResponse:
+    cache_digest = hashlib.sha256(
+        f"{request.query}|{request.category}|{request.include_music_videos}|{request.accept_codecs or 'any'}".encode()
+    ).hexdigest()[:24]
+    cache_key = f"cadence:search_post:{cache_digest}"
+
+    if storage is not None:
+        cached = await storage.cache_get_json(cache_key)
+        if cached is not None:
+            return SearchResponse.model_validate(cached)
+
+    try:
+        result = await source.search(
+            query=request.query,
+            category=request.category,
+            include_music_videos=request.include_music_videos,
+        )
+    except CatalogError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+
+    if storage is not None:
+        await storage.cache_set_json(cache_key, result.model_dump(mode="json"), ttl_seconds=180)
+    return result
+

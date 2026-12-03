@@ -34,6 +34,10 @@ def create_app() -> FastAPI:
     app.include_router(playback.router)
     app.include_router(stream.router)
     app.include_router(system.router)
+
+    # Versioned v1 aliases
+    app.include_router(catalog.router, prefix="/v1")
+    app.include_router(playback.router, prefix="/v1")
     return app
 
 
