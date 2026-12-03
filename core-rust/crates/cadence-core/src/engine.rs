@@ -408,6 +408,7 @@ fn decode_worker_loop(
     let mut queued_next: Option<(String, String)> = None;
     let mut preopened_next: Option<ActiveDecoderState> = None;
     let mut crossfade_active = false;
+    let mut bit_perfect_usb_requested = false;
     let mut crossfade_frames_elapsed: u64 = 0;
     let mut crossfade_total_frames: u64 = 0;
     let mut eq = StereoBiquadEq::new(48_000);
@@ -430,6 +431,7 @@ fn decode_worker_loop(
                     queued_next = None;
                     preopened_next = None;
                     crossfade_active = false;
+                    bit_perfect_usb_requested = false;
                     ring_buffer.clear();
                     status.is_playing.store(false, Ordering::Release);
                     status.is_active.store(false, Ordering::Release);
@@ -477,6 +479,7 @@ fn decode_worker_loop(
                     eq.reset_state();
                     eq.trigger_anti_click_fade(if request_exclusive { 24 } else { 8 });
                     crossfade_active = false;
+                    bit_perfect_usb_requested = is_bit_perfect_usb;
                     preopened_next = None;
 
                     match ActiveDecoderState::open(track_id.clone(), file_path, output_sample_rate_hz) {
@@ -578,8 +581,12 @@ fn decode_worker_loop(
                     });
                     dsp_params.set_track_replay_gain(rg_or_r128);
                     set_transition_kind(&status, "Gapless");
-                    let is_bp = status.is_bit_perfect_usb.load(Ordering::Acquire);
-                    update_status_for_active(&status, &next_state, out_rate, is_bp);
+                    update_status_for_active(
+                        &status,
+                        &next_state,
+                        out_rate,
+                        bit_perfect_usb_requested,
+                    );
                     active = Some(next_state);
                     crossfade_active = false;
                     continue;
@@ -627,8 +634,12 @@ fn decode_worker_loop(
                             estimate_loudness_offset_db(&slice)
                         });
                         dsp_params.set_track_replay_gain(rg_or_r128);
-                        let is_bp = status.is_bit_perfect_usb.load(Ordering::Acquire);
-                        update_status_for_active(&status, &promoted, out_rate, is_bp);
+                        update_status_for_active(
+                            &status,
+                            &promoted,
+                            out_rate,
+                            bit_perfect_usb_requested,
+                        );
                         active = Some(promoted);
                         crossfade_active = false;
                     }
@@ -902,9 +913,19 @@ mod tests {
 
         let status = SharedStatus::default();
         update_status_for_active(&status, &state, 96_000, true);
-        let _ = std::fs::remove_file(&wav_path);
-
         assert!(!status.is_bit_perfect_usb.load(Ordering::Acquire));
         assert!(status.is_resampled.load(Ordering::Acquire));
+
+        let native_state = ActiveDecoderState::open(
+            "local:44k_native".to_string(),
+            wav_path.to_string_lossy().to_string(),
+            44_100,
+        )
+        .expect("open 44.1k wav targeting 44.1k output");
+        update_status_for_active(&status, &native_state, 44_100, true);
+        let _ = std::fs::remove_file(&wav_path);
+
+        assert!(status.is_bit_perfect_usb.load(Ordering::Acquire));
+        assert!(!status.is_resampled.load(Ordering::Acquire));
     }
 }
