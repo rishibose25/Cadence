@@ -472,4 +472,15 @@
     <string name="setting_resolution_strategy_title">Media Resolution Strategy</string>
     <string name="setting_resolution_strategy_desc">Choose how authorized remote descriptors, on-device policy checks, and local-only sources are prioritized.</string>
     <string name="diagnostics_capability_matrix_title">Codec Capability Matrix &amp; Routing</string>
+
+    <string name="provider_auth_card_title">Authorized Catalog Provider Token</string>
+    <string name="provider_auth_card_desc">Optional Bearer token for an authorized remote music provider. Encrypted in Android Keystore, sent only to the catalog playback resolver, and never logged.</string>
+    <string name="provider_auth_status_configured_fmt">Encrypted token saved (%1$s)</string>
+    <string name="provider_auth_status_empty">No authorized provider token configured</string>
+    <string name="provider_auth_label_hint">Provider label (optional)</string>
+    <string name="provider_auth_token_hint">Bearer access token (encrypted in Keystore)</string>
+    <string name="provider_auth_action_save">Encrypt &amp; Save</string>
+    <string name="provider_auth_action_clear">Clear token</string>
+    <string name="download_metadata_only_notice">Offline downloads are disabled for metadata-only catalog items.</string>
+    <string name="action_skip_track">Skip</string>
 </resources>

@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.palette.graphics.Palette
 import com.example.BuildConfig
+import com.example.R
 import com.example.core.ffi.NativeBridgeResult
 import com.example.core.ffi.RustCoreBridge
 import com.example.data.contract.StreamQuality
@@ -204,6 +205,10 @@ private data class LocalShellState(
     val ytMusicCookieConfigured: Boolean = false,
     val ytMusicAccountLabel: String? = null,
     val ytMusicSyncMessage: String? = null,
+    val providerTokenConfigured: Boolean = false,
+    val providerAccountLabel: String? = null,
+    val providerTokenMessage: String? = null,
+    val userNoticeMessage: String? = null,
     val diagnosticsSnapshot: DiagnosticsSnapshot? = null,
 )
 
@@ -329,6 +334,10 @@ data class CadenceShellUiState(
     val ytMusicCookieConfigured: Boolean = false,
     val ytMusicAccountLabel: String? = null,
     val ytMusicSyncMessage: String? = null,
+    val providerTokenConfigured: Boolean = false,
+    val providerAccountLabel: String? = null,
+    val providerTokenMessage: String? = null,
+    val userNoticeMessage: String? = null,
     val diagnosticsSnapshot: DiagnosticsSnapshot? = null,
 ) {
     val currentTrack: UiTrack?
@@ -376,6 +385,8 @@ class CadenceShellViewModel(
             lastFmPendingCount = scrobbleManager.loadPendingScrobbles().size,
             ytMusicCookieConfigured = tokenVault.hasSecret(KeystoreTokenVault.KEY_YTM_COOKIE),
             ytMusicAccountLabel = tokenVault.getSecret(KeystoreTokenVault.KEY_YTM_ACCOUNT_LABEL),
+            providerTokenConfigured = tokenVault.hasSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN),
+            providerAccountLabel = tokenVault.getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_LABEL),
         ),
     )
 
@@ -582,6 +593,10 @@ class CadenceShellViewModel(
             ytMusicCookieConfigured = shell.ytMusicCookieConfigured,
             ytMusicAccountLabel = shell.ytMusicAccountLabel,
             ytMusicSyncMessage = shell.ytMusicSyncMessage,
+            providerTokenConfigured = shell.providerTokenConfigured,
+            providerAccountLabel = shell.providerAccountLabel,
+            providerTokenMessage = shell.providerTokenMessage,
+            userNoticeMessage = shell.userNoticeMessage,
             diagnosticsSnapshot = shell.diagnosticsSnapshot,
         )
     }.stateIn(
@@ -932,6 +947,14 @@ class CadenceShellViewModel(
 
     fun toggleTrackDownload(track: UiTrack) {
         if (track.id.startsWith("local:")) return
+        if (track.id.startsWith("ytm:")) {
+            localState.update {
+                it.copy(
+                    userNoticeMessage = getApplication<Application>().getString(R.string.download_metadata_only_notice),
+                )
+            }
+            return
+        }
         val currentlyDownloaded = track.id in localState.value.downloadedTrackIds
         if (currentlyDownloaded) {
             viewModelScope.launch(Dispatchers.IO) {
@@ -945,7 +968,22 @@ class CadenceShellViewModel(
 
     fun downloadAlbum(album: UiAlbum) {
         if (album.tracks.isEmpty()) return
-        downloadManager.enqueueBatch(album.tracks)
+        val downloadable = album.tracks.filter { !it.id.startsWith("local:") && !it.id.startsWith("ytm:") }
+        if (downloadable.isEmpty()) {
+            if (album.tracks.any { it.id.startsWith("ytm:") }) {
+                localState.update {
+                    it.copy(
+                        userNoticeMessage = getApplication<Application>().getString(R.string.download_metadata_only_notice),
+                    )
+                }
+            }
+            return
+        }
+        downloadManager.enqueueBatch(downloadable)
+    }
+
+    fun clearUserNotice() {
+        localState.update { it.copy(userNoticeMessage = null) }
     }
 
     fun clearAllDownloads() {
@@ -2483,6 +2521,42 @@ class CadenceShellViewModel(
                     ytMusicCookieConfigured = false,
                     ytMusicAccountLabel = null,
                     ytMusicSyncMessage = "Stored cookie cleared.",
+                )
+            }
+        }
+    }
+
+    fun saveProviderToken(rawToken: String, providerLabel: String) {
+        val trimmed = rawToken.trim().removePrefix("Bearer ").removePrefix("bearer ").trim()
+        if (trimmed.isEmpty()) {
+            localState.update { it.copy(providerTokenMessage = "Paste a provider Bearer token first.") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            tokenVault.putSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN, trimmed)
+            val label = providerLabel.trim().ifBlank { "Authorized Catalog" }
+            tokenVault.putSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_LABEL, label)
+            CadenceDiagnosticsLog.info("Provider Auth", "Saved encrypted provider token in Keystore ($label)")
+            localState.update {
+                it.copy(
+                    providerTokenConfigured = true,
+                    providerAccountLabel = label,
+                    providerTokenMessage = "Encrypted provider token stored in Android Keystore.",
+                )
+            }
+        }
+    }
+
+    fun clearProviderToken() {
+        viewModelScope.launch(Dispatchers.IO) {
+            tokenVault.removeSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN)
+            tokenVault.removeSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_LABEL)
+            CadenceDiagnosticsLog.info("Provider Auth", "Cleared stored provider token")
+            localState.update {
+                it.copy(
+                    providerTokenConfigured = false,
+                    providerAccountLabel = null,
+                    providerTokenMessage = "Stored provider token cleared.",
                 )
             }
         }

@@ -622,7 +622,11 @@ fn decode_worker_loop(
                 mix_crossfade_block(&work_block, &next_block, start_p, end_p, &mut mixed_block);
                 if crossfade_frames_elapsed >= crossfade_total_frames {
                     if let Some(promoted) = preopened_next.take() {
-                        dsp_params.set_track_replay_gain(promoted.meta.replay_gain_db);
+                        let rg_or_r128 = promoted.meta.replay_gain_db.or_else(|| {
+                            let slice: Vec<f32> = promoted.pcm_queue.iter().copied().collect();
+                            estimate_loudness_offset_db(&slice)
+                        });
+                        dsp_params.set_track_replay_gain(rg_or_r128);
                         let is_bp = status.is_bit_perfect_usb.load(Ordering::Acquire);
                         update_status_for_active(&status, &promoted, out_rate, is_bp);
                         active = Some(promoted);
@@ -668,12 +672,14 @@ fn update_status_for_active(
     output_sample_rate_hz: u32,
     is_bit_perfect_usb: bool,
 ) {
+    let effective_bit_perfect = is_bit_perfect_usb && state.meta.sample_rate_hz == output_sample_rate_hz;
     if let Ok(mut guard) = status.track_id.lock() {
         *guard = state.track_id.clone();
     }
     status
         .duration_ms
         .store(state.meta.duration_ms, Ordering::Release);
+    status.is_bit_perfect_usb.store(effective_bit_perfect, Ordering::Release);
     status.is_resampled.store(
         state.meta.sample_rate_hz != output_sample_rate_hz,
         Ordering::Release,
@@ -683,7 +689,7 @@ fn update_status_for_active(
         state.meta.bits_per_sample,
         state.meta.sample_rate_hz,
         output_sample_rate_hz,
-        is_bit_perfect_usb,
+        effective_bit_perfect,
         state.meta.is_lossless,
     );
     if let Ok(mut guard) = status.quality_badge.lock() {
@@ -879,5 +885,26 @@ mod tests {
             .expect("valid 10-band config");
         let snap = engine.status_snapshot();
         assert!(!snap.is_playing);
+    }
+
+    #[test]
+    fn update_status_clears_bit_perfect_when_next_track_requires_resampling() {
+        let dir = std::env::temp_dir();
+        let wav_path = dir.join("cadence_rate_mismatch_status.wav");
+        crate::decoder::test_helpers::write_test_wav(&wav_path, 44_100, 100, 440.0);
+
+        let state = ActiveDecoderState::open(
+            "local:44k".to_string(),
+            wav_path.to_string_lossy().to_string(),
+            96_000,
+        )
+        .expect("open 44.1k wav targeting 96k output");
+
+        let status = SharedStatus::default();
+        update_status_for_active(&status, &state, 96_000, true);
+        let _ = std::fs::remove_file(&wav_path);
+
+        assert!(!status.is_bit_perfect_usb.load(Ordering::Acquire));
+        assert!(status.is_resampled.load(Ordering::Acquire));
     }
 }

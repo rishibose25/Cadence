@@ -313,6 +313,16 @@ fun FullPlayerOverlay(
                             ) {
                                 Text(stringResource(R.string.action_retry))
                             }
+                        } else if (queue.size > 1) {
+                            TextButton(
+                                onClick = {
+                                    onDismissError()
+                                    onNext()
+                                },
+                                modifier = Modifier.testTag("full_player_error_skip_button"),
+                            ) {
+                                Text(stringResource(R.string.action_skip_track))
+                            }
                         }
                         IconButton(
                             onClick = onDismissError,

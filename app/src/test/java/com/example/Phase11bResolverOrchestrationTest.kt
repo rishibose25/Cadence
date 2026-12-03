@@ -232,4 +232,26 @@ class Phase11bResolverOrchestrationTest {
         val tamperedHost = signed.copy(streamUrlHosts = listOf("evil.untrusted.example"))
         assertFalse(digest == ExtractorRulesManager.computeCanonicalSha256(tamperedHost))
     }
+
+    @Test
+    fun providerBearerToken_vaultKeysStayIsolatedFromYtMusicCookies() {
+        assertFalse(
+            com.example.security.KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN ==
+                com.example.security.KeystoreTokenVault.KEY_YTM_COOKIE,
+        )
+        assertFalse(
+            com.example.security.KeystoreTokenVault.KEY_LICENSED_PROVIDER_LABEL ==
+                com.example.security.KeystoreTokenVault.KEY_YTM_ACCOUNT_LABEL,
+        )
+
+        val logLine = "Authorization: Bearer prov_tok_12345 url=https://cdn.licensed-catalog.example/audio.flac?sig=xyz"
+        val redacted = CadenceDiagnosticsLog.redactSensitive(logLine)
+        assertFalse(redacted.contains("prov_tok_12345"))
+        assertFalse(redacted.contains("xyz"))
+        assertTrue(redacted.contains("[REDACTED]"))
+
+        val standaloneBearer = CadenceDiagnosticsLog.redactSensitive("token header Bearer prov_tok_12345")
+        assertFalse(standaloneBearer.contains("prov_tok_12345"))
+        assertTrue(standaloneBearer.contains("Bearer [REDACTED]"))
+    }
 }

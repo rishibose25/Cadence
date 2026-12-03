@@ -347,6 +347,12 @@ fun CadenceAppShell(
         }
     }
 
+    LaunchedEffect(uiState.userNoticeMessage) {
+        val notice = uiState.userNoticeMessage ?: return@LaunchedEffect
+        showMessage(notice)
+        viewModel.clearUserNotice()
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
@@ -933,6 +939,8 @@ fun CadenceAppShell(
                             onToggleAllowServerTranscoding = viewModel::setAllowServerTranscoding,
                             onToggleRustEngineForAllFormats = viewModel::setRustEngineForAllFormats,
                             onSelectResolutionStrategy = viewModel::setResolutionStrategy,
+                            onSaveProviderToken = viewModel::saveProviderToken,
+                            onClearProviderToken = viewModel::clearProviderToken,
                         )
                     }
 

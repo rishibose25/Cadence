@@ -11,7 +11,7 @@ CONTRACTS_DIR = REPO_ROOT / "contracts"
 sys.path.insert(0, str(BACKEND_DIR))
 
 from app.main import create_app  # noqa: E402
-from app.schemas.track import HealthResponse, Track  # noqa: E402
+from app.schemas.track import HealthResponse, PlaybackResolution, Track  # noqa: E402
 
 
 def main() -> None:
@@ -22,11 +22,17 @@ def main() -> None:
     (CONTRACTS_DIR / "health.schema.json").write_text(
         json.dumps(HealthResponse.model_json_schema(), indent=2) + "\n"
     )
+    (CONTRACTS_DIR / "playback_resolution.schema.json").write_text(
+        json.dumps(PlaybackResolution.model_json_schema(), indent=2) + "\n"
+    )
     app = create_app()
     (CONTRACTS_DIR / "openapi.json").write_text(
         json.dumps(app.openapi(), indent=2) + "\n"
     )
-    print("Exported contracts/track.schema.json, health.schema.json, and openapi.json")
+    print(
+        "Exported contracts/track.schema.json, health.schema.json, "
+        "playback_resolution.schema.json, and openapi.json"
+    )
 
 
 if __name__ == "__main__":

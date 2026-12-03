@@ -323,3 +323,57 @@ def test_transient_network_error_uses_bounded_retry_and_recovers() -> None:
         assert body["loudness_db"] == -3.2
         assert body["accepted_codecs"] == ["flac", "opus"]
         assert attempts == 2
+
+
+def test_multi_format_provider_negotiates_native_codec_over_transcode() -> None:
+    future_expiry = int((time.time() + 1800) * 1000)
+
+    def multi_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "entitled": True,
+                "formats": [
+                    {
+                        "playback_uri": "https://cdn.licensed-catalog.example/tracks/multi.opus",
+                        "mime_type": "audio/webm; codecs=\"opus\"",
+                        "codec": "opus",
+                        "bitrate_kbps": 160,
+                        "sample_rate_hz": 48000,
+                        "is_transcoded": False,
+                        "expires_at_epoch_ms": future_expiry,
+                    },
+                    {
+                        "playback_uri": "https://cdn.licensed-catalog.example/tracks/multi.m4a",
+                        "mime_type": "audio/mp4; codecs=\"mp4a.40.2\"",
+                        "codec": "aac",
+                        "bitrate_kbps": 256,
+                        "sample_rate_hz": 44100,
+                        "is_transcoded": False,
+                        "expires_at_epoch_ms": future_expiry,
+                    },
+                ],
+            },
+        )
+
+    with _client_with_mock_provider(multi_handler) as client:
+        resp = client.post(
+            "/playback/resolve",
+            json={
+                "source": "licensed_catalog",
+                "source_id": "lic_multi",
+                "track_id": "licensed:lic_multi",
+                "quality": "high",
+                "request_id": "req_multi_01",
+                "accept_codecs": ["opus", "aac"],
+                "preferred_codec": "opus",
+                "allow_transcode": False,
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "ready"
+        assert body["codec"] == "opus"
+        assert body["playback_uri"] == "https://cdn.licensed-catalog.example/tracks/multi.opus"
+        assert body["is_transcoded"] is False
+

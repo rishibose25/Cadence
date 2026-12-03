@@ -16,6 +16,7 @@ import com.example.data.local.db.DownloadedTrackEntity
 import com.example.data.remote.BackendClientFactory
 import com.example.data.repository.CatalogRepository
 import com.example.diagnostics.CadenceDiagnosticsLog
+import com.example.security.KeystoreTokenVault
 import com.example.updater.ExtractorRulesManager
 import kotlinx.coroutines.CompletableDeferred
 import retrofit2.HttpException
@@ -111,6 +112,10 @@ class StreamResolver(
     },
     private val strategyProvider: () -> ResolutionStrategy = {
         PlaybackPreferencesStore.state.value.resolutionStrategy
+    },
+    private val authorizationTokenProvider: () -> String? = {
+        KeystoreTokenVault(context.applicationContext)
+            .getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN)
     },
 ) {
     private val cacheLock = Any()
@@ -545,8 +550,18 @@ class StreamResolver(
         transitionKind: TransitionKind,
         baseUrl: String,
     ): MediaResolutionState {
+        val bearerHeader = authorizationTokenProvider()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { raw ->
+                if (raw.startsWith("Bearer ", ignoreCase = true)) raw else "Bearer $raw"
+            }
         val dto: PlaybackResolutionDto = try {
-            catalogRepository.resolvePlayback(baseUrl = baseUrl, request = request)
+            catalogRepository.resolvePlayback(
+                baseUrl = baseUrl,
+                request = request,
+                authorizationHeader = bearerHeader,
+            )
         } catch (httpErr: HttpException) {
             return when (val code = httpErr.code()) {
                 401, 403 -> MediaResolutionState.NotAuthorized(
@@ -732,11 +747,17 @@ class StreamResolver(
 
     private fun stageContentUriToCache(trackId: String, contentUri: Uri, extension: String): File? {
         return runCatching {
-            val input = context.contentResolver.openInputStream(contentUri) ?: return null
             val stagedDir = File(context.applicationContext.cacheDir, STAGED_LOCAL_DIR)
             if (!stagedDir.exists()) stagedDir.mkdirs()
             val safeName = trackId.replace(Regex("[^A-Za-z0-9._-]"), "_")
             val dest = File(stagedDir, "$safeName.$extension")
+            val tracked = stagedFilesByTrackId[trackId]
+            if (tracked != null && tracked == dest && dest.exists() && dest.length() > 0L) {
+                dest.setLastModified(System.currentTimeMillis())
+                return dest
+            }
+            evictExcessStagedFiles(stagedDir, excludeName = dest.name)
+            val input = context.contentResolver.openInputStream(contentUri) ?: return null
             input.use { src ->
                 dest.outputStream().use { out -> src.copyTo(out) }
             }
@@ -747,6 +768,17 @@ class StreamResolver(
                 null
             }
         }.getOrNull()
+    }
+
+    private fun evictExcessStagedFiles(stagedDir: File, excludeName: String) {
+        val files = stagedDir.listFiles()?.filter { it.isFile && it.name != excludeName }.orEmpty()
+        if (files.size < MAX_STAGED_LOCAL_FILES) return
+        val toDeleteCount = files.size - MAX_STAGED_LOCAL_FILES + 1
+        val victims = files.sortedBy { it.lastModified() }.take(toDeleteCount)
+        victims.forEach { victim ->
+            stagedFilesByTrackId.entries.removeIf { it.value.absolutePath == victim.absolutePath }
+            runCatching { victim.delete() }
+        }
     }
 
     private fun parseSourceAndId(trackId: String): Pair<SourceType, String> = when {
@@ -762,5 +794,6 @@ class StreamResolver(
         const val CADENCE_AUTHORITY = "stream"
         private const val STAGED_LOCAL_DIR = "staged_local_audio"
         private const val MAX_CACHE_ENTRIES = 256
+        private const val MAX_STAGED_LOCAL_FILES = 16
     }
 }

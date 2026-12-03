@@ -164,6 +164,8 @@ class KeystoreTokenVault(
         const val KEY_LASTFM_USERNAME = "lastfm_username"
         const val KEY_YTM_COOKIE = "ytm_account_cookie"
         const val KEY_YTM_ACCOUNT_LABEL = "ytm_account_label"
+        const val KEY_LICENSED_PROVIDER_TOKEN = "licensed_provider_token"
+        const val KEY_LICENSED_PROVIDER_LABEL = "licensed_provider_label"
 
         fun generateRandomNonceHex(bytes: Int = 16): String {
             val arr = ByteArray(bytes)

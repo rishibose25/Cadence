@@ -16,6 +16,10 @@ from app.schemas.track import (
     SourceType,
     StreamQuality,
 )
+from app.services.ffmpeg_transcoder import (
+    is_codec_accepted,
+    normalize_codec_name,
+)
 from app.services.url_security import (
     InvalidIdentifierError,
     InvalidPlaybackHostError,
@@ -366,7 +370,22 @@ class LicensedCatalogPlaybackAdapter:
                 error_message="Account entitlement does not permit playback of this item.",
             )
 
-        raw_uri = body.get("playback_uri") or body.get("stream_url")
+        selected_descriptor = self._select_format_descriptor(req=req, body=body)
+        if selected_descriptor is None:
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNSUPPORTED_SOURCE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                accepted_codecs=list(req.accept_codecs),
+                error_code="incompatible_audio_codec",
+                error_message="Provider offers no compatible native audio format and server transcoding is disabled.",
+            )
+
+        raw_uri = selected_descriptor.get("playback_uri") or selected_descriptor.get("stream_url")
         if not isinstance(raw_uri, str) or not raw_uri.strip():
             return PlaybackResolution(
                 request_id=req.request_id,
@@ -405,7 +424,7 @@ class LicensedCatalogPlaybackAdapter:
                 error_message=str(exc),
             )
 
-        expires_at_ms = body.get("expires_at_epoch_ms")
+        expires_at_ms = selected_descriptor.get("expires_at_epoch_ms", body.get("expires_at_epoch_ms"))
         if expires_at_ms is not None:
             expires_at_ms = int(expires_at_ms)
             if expires_at_ms <= int(time.time() * 1000):
@@ -422,17 +441,29 @@ class LicensedCatalogPlaybackAdapter:
                     error_message="Provider returned an already-expired playback descriptor.",
                 )
 
-        mime_type = str(body.get("mime_type") or "").strip() or None
-        codec = str(body.get("codec") or "").strip() or None
-        sample_rate_hz = int(body["sample_rate_hz"]) if body.get("sample_rate_hz") else None
-        bitrate_kbps = int(body["bitrate_kbps"]) if body.get("bitrate_kbps") else None
-        loudness_val = body.get("loudness_db")
+        mime_type = str(selected_descriptor.get("mime_type") or "").strip() or None
+        codec = normalize_codec_name(
+            mime_type,
+            str(selected_descriptor.get("codec") or "").strip() or None,
+        )
+        sample_rate_val = selected_descriptor.get("sample_rate_hz")
+        sample_rate_hz = int(sample_rate_val) if sample_rate_val else None
+        bitrate_val = selected_descriptor.get("bitrate_kbps")
+        bitrate_kbps = int(bitrate_val) if bitrate_val else None
+        loudness_val = selected_descriptor.get("loudness_db", body.get("loudness_db"))
         loudness_db = float(loudness_val) if isinstance(loudness_val, (int, float)) else None
-        offline_permitted = bool(body.get("offline_permitted", False))
+        offline_permitted = bool(
+            selected_descriptor.get("offline_permitted", body.get("offline_permitted", False))
+        )
         refresh_supported = bool(body.get("refresh_supported", True))
-        is_transcoded = bool(body.get("is_transcoded", False))
+        is_transcoded = bool(selected_descriptor.get("is_transcoded", body.get("is_transcoded", False)))
         transcode_source_codec = (
-            str(body.get("transcode_source_codec") or "").strip() or None
+            str(
+                selected_descriptor.get("transcode_source_codec")
+                or body.get("transcode_source_codec")
+                or ""
+            ).strip()
+            or None
         )
 
         return PlaybackResolution(
@@ -457,6 +488,68 @@ class LicensedCatalogPlaybackAdapter:
             transcode_source_codec=transcode_source_codec,
             accepted_codecs=list(req.accept_codecs),
         )
+
+    @staticmethod
+    def _select_format_descriptor(
+        req: PlaybackResolutionRequest,
+        body: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        raw_formats = body.get("formats")
+        if not isinstance(raw_formats, list) or not raw_formats:
+            return body
+
+        accepted = [c.strip().lower() for c in req.accept_codecs if c.strip()]
+        preferred = req.preferred_codec.strip().lower() if req.preferred_codec else None
+
+        candidates = [fmt for fmt in raw_formats if isinstance(fmt, dict)]
+        if not candidates:
+            return body
+
+        native_candidates = [fmt for fmt in candidates if not bool(fmt.get("is_transcoded", False))]
+        pool = native_candidates if native_candidates else candidates
+
+        if accepted:
+            compatible = [
+                fmt
+                for fmt in pool
+                if is_codec_accepted(
+                    normalize_codec_name(
+                        str(fmt.get("mime_type") or "").strip() or None,
+                        str(fmt.get("codec") or "").strip() or None,
+                    ),
+                    accepted,
+                )
+            ]
+            if not compatible and req.allow_transcode:
+                compatible = [
+                    fmt
+                    for fmt in candidates
+                    if is_codec_accepted(
+                        normalize_codec_name(
+                            str(fmt.get("mime_type") or "").strip() or None,
+                            str(fmt.get("codec") or "").strip() or None,
+                        ),
+                        accepted,
+                    )
+                ]
+            if not compatible:
+                return None
+            pool = compatible
+
+        if preferred:
+            pref_matches = [
+                fmt
+                for fmt in pool
+                if normalize_codec_name(
+                    str(fmt.get("mime_type") or "").strip() or None,
+                    str(fmt.get("codec") or "").strip() or None,
+                )
+                == preferred
+            ]
+            if pref_matches:
+                pool = pref_matches
+
+        return max(pool, key=lambda fmt: int(fmt.get("bitrate_kbps") or 0))
 
 
 class PlaybackResolutionPipeline:

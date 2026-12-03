@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -149,6 +150,8 @@ fun SettingsScreen(
     onToggleAllowServerTranscoding: (Boolean) -> Unit = {},
     onToggleRustEngineForAllFormats: (Boolean) -> Unit = {},
     onSelectResolutionStrategy: (ResolutionStrategy) -> Unit = {},
+    onSaveProviderToken: (String, String) -> Unit = { _, _ -> },
+    onClearProviderToken: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tabItems = listOf(
@@ -517,6 +520,15 @@ fun SettingsScreen(
                                 onToggleEnabled = onToggleYtMusicSync,
                                 onSaveCookie = onSaveYtMusicCookie,
                                 onClearCookie = onClearYtMusicCookie,
+                            )
+                        }
+                        item {
+                            AuthorizedProviderTokenCard(
+                                tokenConfigured = uiState.providerTokenConfigured,
+                                providerLabel = uiState.providerAccountLabel,
+                                statusMessage = uiState.providerTokenMessage,
+                                onSaveToken = onSaveProviderToken,
+                                onClearToken = onClearProviderToken,
                             )
                         }
                         item {
@@ -1663,6 +1675,106 @@ private fun YtMusicOptInSyncCard(
                 }
             }
 
+            if (!statusMessage.isNullOrBlank()) {
+                Text(
+                    text = statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AuthorizedProviderTokenCard(
+    tokenConfigured: Boolean,
+    providerLabel: String?,
+    statusMessage: String?,
+    onSaveToken: (String, String) -> Unit,
+    onClearToken: () -> Unit,
+) {
+    var draftToken by rememberSaveable { mutableStateOf("") }
+    var draftLabel by rememberSaveable { mutableStateOf("") }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 600.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.provider_auth_card_title),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                text = stringResource(R.string.provider_auth_card_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = if (tokenConfigured) {
+                    stringResource(
+                        R.string.provider_auth_status_configured_fmt,
+                        providerLabel ?: "Authorized Catalog",
+                    )
+                } else {
+                    stringResource(R.string.provider_auth_status_empty)
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("provider_auth_status_text"),
+            )
+            OutlinedTextField(
+                value = draftLabel,
+                onValueChange = { draftLabel = it },
+                singleLine = true,
+                placeholder = { Text(stringResource(R.string.provider_auth_label_hint)) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("provider_auth_label_input"),
+            )
+            OutlinedTextField(
+                value = draftToken,
+                onValueChange = { draftToken = it },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                placeholder = { Text(stringResource(R.string.provider_auth_token_hint)) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("provider_auth_token_input"),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        onSaveToken(draftToken, draftLabel)
+                        draftToken = ""
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("provider_auth_save_button"),
+                ) {
+                    Text(stringResource(R.string.provider_auth_action_save))
+                }
+                if (tokenConfigured) {
+                    OutlinedButton(
+                        onClick = onClearToken,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("provider_auth_clear_button"),
+                    ) {
+                        Text(stringResource(R.string.provider_auth_action_clear))
+                    }
+                }
+            }
             if (!statusMessage.isNullOrBlank()) {
                 Text(
                     text = statusMessage,
