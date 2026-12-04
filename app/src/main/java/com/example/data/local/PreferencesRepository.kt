@@ -71,7 +71,7 @@ data class PersistedPreferencesSnapshot(
     val resolutionStrategy: String = ResolutionStrategy.SERVER_FIRST.name,
 ) {
     fun toDspSettings(): DspSettings {
-        val preset = EqPreset.entries.firstOrNull { it.serializedName == eqPreset } ?: EqPreset.FLAT
+        val preset = EqPreset.fromSerialized(eqPreset)
         return DspSettings(
             eqEnabled = eqEnabled,
             eqPreset = preset,

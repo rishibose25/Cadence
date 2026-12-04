@@ -17,36 +17,87 @@ enum class EqPreset(val label: String, val serializedName: String) {
     @SerialName("flat")
     FLAT("Flat", "flat"),
 
-    @SerialName("bass_boost")
-    BASS_BOOST("Bass Boost", "bass_boost"),
-
-    @SerialName("vocal")
-    VOCAL("Vocal", "vocal"),
-
     @SerialName("acoustic")
     ACOUSTIC("Acoustic", "acoustic"),
 
-    @SerialName("electronic")
-    ELECTRONIC("Electronic", "electronic"),
-
-    @SerialName("late_night")
-    LATE_NIGHT("Late Night", "late_night"),
+    @SerialName("bass_boost")
+    BASS_BOOST("Bass Boost", "bass_boost"),
 
     @SerialName("classical")
     CLASSICAL("Classical", "classical"),
 
+    @SerialName("dance_electronic")
+    DANCE_ELECTRONIC("Dance / Electronic", "dance_electronic"),
+
+    @SerialName("hip_hop")
+    HIP_HOP("Hip-Hop", "hip_hop"),
+
+    @SerialName("jazz")
+    JAZZ("Jazz", "jazz"),
+
+    @SerialName("podcast_voice")
+    PODCAST_VOICE("Podcast / Voice", "podcast_voice"),
+
+    @SerialName("pop")
+    POP("Pop", "pop"),
+
+    @SerialName("rock")
+    ROCK("Rock", "rock"),
+
     @SerialName("custom")
     CUSTOM("Custom", "custom");
 
+    val presetId: String
+        get() = serializedName
+
+    /**
+     * Real, documented 10-band gain vector in dB at standard ISO center frequencies:
+     * 31 Hz, 62 Hz, 125 Hz, 250 Hz, 500 Hz, 1 kHz, 2 kHz, 4 kHz, 8 kHz, 16 kHz.
+     */
     fun defaultGainsDb(): List<Float> = when (this) {
         FLAT -> listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+        ACOUSTIC -> listOf(3.5f, 3.0f, 2.0f, 0.5f, 1.5f, 2.0f, 2.5f, 3.0f, 2.5f, 1.5f)
         BASS_BOOST -> listOf(5.5f, 4.5f, 3.0f, 1.5f, 0f, 0f, 0.5f, 1.0f, 1.5f, 1.5f)
-        VOCAL -> listOf(-2.0f, -1.5f, 0f, 2.0f, 3.5f, 4.0f, 3.0f, 1.5f, 0f, -1.0f)
-        ACOUSTIC -> listOf(2.5f, 2.0f, 1.0f, 0.5f, 1.5f, 2.0f, 2.5f, 3.0f, 2.5f, 1.5f)
-        ELECTRONIC -> listOf(4.5f, 3.5f, 1.5f, -1.0f, -1.5f, 1.0f, 2.5f, 3.5f, 4.5f, 4.0f)
-        LATE_NIGHT -> listOf(2.0f, 1.5f, 0.5f, 0f, 1.0f, 1.5f, 1.0f, -1.5f, -2.5f, -3.5f)
-        CLASSICAL -> listOf(2.0f, 1.5f, 0.5f, 0f, -0.5f, 0f, 1.0f, 2.5f, 3.0f, 3.5f)
+        CLASSICAL -> listOf(3.0f, 2.5f, 1.5f, 0.5f, -0.5f, 0f, 1.0f, 2.5f, 3.0f, 3.5f)
+        DANCE_ELECTRONIC -> listOf(5.0f, 4.0f, 2.0f, -1.0f, -1.5f, 1.5f, 3.0f, 4.0f, 4.5f, 4.0f)
+        HIP_HOP -> listOf(6.0f, 5.0f, 2.5f, 1.0f, -0.5f, 1.5f, 2.5f, 2.0f, 3.0f, 3.5f)
+        JAZZ -> listOf(2.5f, 2.0f, 1.0f, 1.5f, -0.5f, -0.5f, 1.0f, 2.0f, 2.5f, 3.0f)
+        PODCAST_VOICE -> listOf(-4.0f, -2.5f, 0.5f, 2.5f, 3.5f, 4.0f, 3.0f, 1.5f, -1.0f, -2.5f)
+        POP -> listOf(-1.5f, 0.5f, 2.0f, 3.0f, 3.5f, 2.5f, 1.5f, 1.0f, 2.0f, 2.5f)
+        ROCK -> listOf(4.5f, 3.5f, 1.5f, -1.0f, -1.5f, 1.0f, 2.5f, 3.5f, 4.0f, 4.5f)
         CUSTOM -> listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+    }
+
+    /**
+     * Preamp / headroom adjustment in dB to reduce digital clipping risk when boosting bands.
+     */
+    fun defaultPreampDb(): Float = when (this) {
+        FLAT -> 0f
+        ACOUSTIC -> -3.0f
+        BASS_BOOST -> -5.0f
+        CLASSICAL -> -3.0f
+        DANCE_ELECTRONIC -> -4.5f
+        HIP_HOP -> -5.0f
+        JAZZ -> -2.5f
+        PODCAST_VOICE -> -3.0f
+        POP -> -3.0f
+        ROCK -> -4.0f
+        CUSTOM -> 0f
+    }
+
+    companion object {
+        @JvmField
+        val ELECTRONIC = DANCE_ELECTRONIC
+
+        @JvmField
+        val VOCAL = PODCAST_VOICE
+
+        fun fromSerialized(name: String): EqPreset = when (name.lowercase()) {
+            "electronic" -> DANCE_ELECTRONIC
+            "vocal" -> PODCAST_VOICE
+            "late_night" -> JAZZ
+            else -> entries.firstOrNull { it.serializedName.equals(name, ignoreCase = true) } ?: FLAT
+        }
     }
 }
 

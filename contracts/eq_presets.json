@@ -1,0 +1,84 @@
+{
+  "version": "1.0.0",
+  "band_frequencies_hz": [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
+  "gain_range_db": {
+    "min": -12.0,
+    "max": 12.0
+  },
+  "preamp_range_db": {
+    "min": -12.0,
+    "max": 12.0
+  },
+  "presets": [
+    {
+      "id": "flat",
+      "label": "Flat",
+      "description": "Neutral reference response with zero gain across all 10 bands and 0 dB preamp.",
+      "band_gains_db": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      "preamp_db": 0.0
+    },
+    {
+      "id": "acoustic",
+      "label": "Acoustic",
+      "description": "Warm low-end body with articulate midrange and natural string/vocal air.",
+      "band_gains_db": [3.5, 3.0, 2.0, 0.5, 1.5, 2.0, 2.5, 3.0, 2.5, 1.5],
+      "preamp_db": -3.0
+    },
+    {
+      "id": "bass_boost",
+      "label": "Bass Boost",
+      "description": "Enhanced sub-bass and punchy low-bass with -5.0 dB headroom preamp to prevent clipping.",
+      "band_gains_db": [5.5, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 1.0, 1.5, 1.5],
+      "preamp_db": -5.0
+    },
+    {
+      "id": "classical",
+      "label": "Classical",
+      "description": "Balanced orchestral warmth and open upper-harmonic brilliance with light low-mid restraint.",
+      "band_gains_db": [3.0, 2.5, 1.5, 0.5, -0.5, 0.0, 1.0, 2.5, 3.0, 3.5],
+      "preamp_db": -3.0
+    },
+    {
+      "id": "dance_electronic",
+      "label": "Dance / Electronic",
+      "description": "Deep club sub-bass, carved lower mids, and crisp synth/hi-hat presence.",
+      "band_gains_db": [5.0, 4.0, 2.0, -1.0, -1.5, 1.5, 3.0, 4.0, 4.5, 4.0],
+      "preamp_db": -4.5
+    },
+    {
+      "id": "hip_hop",
+      "label": "Hip-Hop",
+      "description": "Heavy sub-bass and 808 punch paired with clear vocal intelligibility and snare snap.",
+      "band_gains_db": [6.0, 5.0, 2.5, 1.0, -0.5, 1.5, 2.5, 2.0, 3.0, 3.5],
+      "preamp_db": -5.0
+    },
+    {
+      "id": "jazz",
+      "label": "Jazz",
+      "description": "Warm upright bass, smooth midrange, and detailed brass/cymbal shimmer.",
+      "band_gains_db": [2.5, 2.0, 1.0, 1.5, -0.5, -0.5, 1.0, 2.0, 2.5, 3.0],
+      "preamp_db": -2.5
+    },
+    {
+      "id": "podcast_voice",
+      "label": "Podcast / Voice",
+      "description": "High-passed low rumble, boosted speech intelligibility (250 Hz - 4 kHz), and softened sibilance.",
+      "band_gains_db": [-4.0, -2.5, 0.5, 2.5, 3.5, 4.0, 3.0, 1.5, -1.0, -2.5],
+      "preamp_db": -3.0
+    },
+    {
+      "id": "pop",
+      "label": "Pop",
+      "description": "Forward vocal presence, punchy upper bass, and sparkling top-end clarity.",
+      "band_gains_db": [-1.5, 0.5, 2.0, 3.0, 3.5, 2.5, 1.5, 1.0, 2.0, 2.5],
+      "preamp_db": -3.0
+    },
+    {
+      "id": "rock",
+      "label": "Rock",
+      "description": "Driving kick/bass guitar weight, scooped lower mids, and energetic guitar/cymbal bite.",
+      "band_gains_db": [4.5, 3.5, 1.5, -1.0, -1.5, 1.0, 2.5, 3.5, 4.0, 4.5],
+      "preamp_db": -4.0
+    }
+  ]
+}

@@ -38,6 +38,8 @@ android {
       "BUILD_ID",
       "\"${System.getenv("GITHUB_RUN_ID") ?: "dev-local"}\"",
     )
+    buildConfigField("String", "LASTFM_API_KEY", "\"\"")
+    buildConfigField("String", "LASTFM_API_SECRET", "\"\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -105,6 +107,9 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("YOUTUBE_API_KEY")
+  ignoreList.add("CADENCE_.*")
+  ignoreList.add("LASTFM_API_.*")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

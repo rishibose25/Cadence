@@ -1064,6 +1064,7 @@ fun CadenceAppShell(
                         ?.name,
                     hasSelectedOutputDevice = uiState.selectedOutputDeviceId != null,
                     onOpenOutputPicker = { viewModel.setOutputPickerSheetOpen(true) },
+                    eqStatusSummary = uiState.eqStatusSummary,
                 )
             }
         }

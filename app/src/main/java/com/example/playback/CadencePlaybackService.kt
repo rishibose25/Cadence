@@ -330,9 +330,7 @@ class CadencePlaybackService : MediaLibraryService() {
         serviceScope.launch {
             PlaybackPreferencesStore.state.collectLatest { prefs ->
                 val dsp = prefs.dsp.clamped()
-                dspProcessor.updateDspSettings(dsp)
-                systemEqController.applySettings(dsp)
-                rustCoordinator.updateDsp(dsp)
+                applyDspToActivePath(dsp)
 
                 if (lastAppliedLockCoverSetting != prefs.lockScreenCoverEnabled) {
                     lastAppliedLockCoverSetting = prefs.lockScreenCoverEnabled
@@ -356,6 +354,7 @@ class CadencePlaybackService : MediaLibraryService() {
                     exoPlayer.seekTo(resumePos)
                     exoPlayer.prepare()
                     exoPlayer.playWhenReady = shouldResume
+                    applyDspToActivePath(dsp)
                 }
             }
         }
@@ -758,14 +757,49 @@ class CadencePlaybackService : MediaLibraryService() {
         exoPlayer.volume = 0f
         exoPlayer.pause()
 
+        val currentDsp = PlaybackPreferencesStore.state.value.dsp.clamped()
         val result = rustCoordinator.startLocalTrack(
             trackId = item.mediaId,
             filePath = localPath,
             startPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
-            dspSettings = PlaybackPreferencesStore.state.value.dsp,
+            dspSettings = currentDsp,
             nextTrackCandidate = nextCandidate,
         )
+        if (result.isSuccess) {
+            // Suspend system EQ while Rust/Oboe owns the path so EQ is never applied twice.
+            systemEqController.suspendForExternalDsp(currentDsp.eqPreset)
+            reportCurrentEqStatus(currentDsp)
+        }
         return result.isSuccess
+    }
+
+    private fun applyDspToActivePath(dsp: DspSettings) {
+        val clamped = dsp.clamped()
+        if (rustCoordinator.isNativeActive) {
+            // Rust biquad EQ owns the active path; disable system EQ to avoid double-EQ.
+            systemEqController.suspendForExternalDsp(clamped.eqPreset)
+            rustCoordinator.updateDsp(clamped)
+            dspProcessor.updateDspSettings(clamped.copy(eqEnabled = false))
+        } else {
+            // ExoPlayer path: CadenceDspAudioProcessor applies preamp/loudness/limiter (no band EQ),
+            // while SystemEqualizerController maps the 10-band curve to Android AudioEffect EQ.
+            dspProcessor.updateDspSettings(clamped)
+            systemEqController.applySettings(clamped)
+            rustCoordinator.updateDsp(clamped)
+        }
+        reportCurrentEqStatus(clamped)
+    }
+
+    private fun reportCurrentEqStatus(dsp: DspSettings) {
+        val clamped = dsp.clamped()
+        val summary = if (!clamped.eqEnabled) {
+            "Equalizer Disabled"
+        } else if (rustCoordinator.isNativeActive) {
+            "Rust Biquad EQ Active (${clamped.eqPreset.label} · 10 bands)"
+        } else {
+            systemEqController.currentStatus.summaryLabel()
+        }
+        PlaybackStateBridge.reportEqStatusSummary(summary)
     }
 
     private inner class CadenceUnifiedPlayer(
@@ -869,10 +903,19 @@ class CadencePlaybackService : MediaLibraryService() {
 
     private val playerListener = object : Player.Listener {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
-            systemEqController.attachToSession(
-                audioSessionId = audioSessionId,
-                settings = PlaybackPreferencesStore.state.value.dsp,
-            )
+            val dsp = PlaybackPreferencesStore.state.value.dsp.clamped()
+            if (rustCoordinator.isNativeActive) {
+                systemEqController.attachToSession(
+                    audioSessionId = audioSessionId,
+                    settings = dsp.copy(eqEnabled = false),
+                )
+            } else {
+                systemEqController.attachToSession(
+                    audioSessionId = audioSessionId,
+                    settings = dsp,
+                )
+            }
+            reportCurrentEqStatus(dsp)
         }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -909,6 +952,7 @@ class CadencePlaybackService : MediaLibraryService() {
             if (rustCoordinator.isNativeActive) {
                 rustCoordinator.stop()
                 exoPlayer.volume = 1f
+                applyDspToActivePath(PlaybackPreferencesStore.state.value.dsp)
             }
             if (exoPlayer.playWhenReady) {
                 tryActivateRustOboeForCurrentTrack(mediaItem)
@@ -938,11 +982,13 @@ class CadencePlaybackService : MediaLibraryService() {
                 networkMonitor.clearNetworkPauseFlag()
                 resumeScrobbleClockIfReady()
                 lockManager.acquireForActivePlayback(needsNetworkWifiLock = currentTrackNeedsWifiLock)
-                if (exoPlayer.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+                if (exoPlayer.audioSessionId != C.AUDIO_SESSION_ID_UNSET && !rustCoordinator.isNativeActive) {
+                    val dsp = PlaybackPreferencesStore.state.value.dsp.clamped()
                     systemEqController.attachToSession(
                         audioSessionId = exoPlayer.audioSessionId,
-                        settings = PlaybackPreferencesStore.state.value.dsp,
+                        settings = dsp,
                     )
+                    reportCurrentEqStatus(dsp)
                 }
             } else {
                 pauseScrobbleClock()

@@ -386,18 +386,34 @@ class CatalogRepository(
         showId: String,
     ): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>> = runCatching {
         val dto: PodcastShowDetailDto = serviceProvider(baseUrl).getPodcastShow(showId = showId, limit = 30)
-        val episodes = dto.episodes.filter { it.isAudioOnly }.map { it.toUiPodcastEpisode() }
+        dto.toUiPodcastShowWithEpisodes()
+    }
+
+    suspend fun fetchPodcastFeed(
+        baseUrl: String,
+        feedUrl: String,
+        limit: Int = 30,
+    ): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>> = runCatching {
+        val dto: PodcastShowDetailDto = serviceProvider(baseUrl).fetchPodcastFeed(
+            feedUrl = feedUrl.trim(),
+            limit = limit,
+        )
+        dto.toUiPodcastShowWithEpisodes()
+    }
+
+    private fun PodcastShowDetailDto.toUiPodcastShowWithEpisodes(): Pair<UiPodcastShow, List<UiPodcastEpisode>> {
+        val episodes = this.episodes.filter { it.isAudioOnly }.map { it.toUiPodcastEpisode() }
         val show = UiPodcastShow(
-            id = dto.id,
-            title = dto.title,
-            host = dto.host ?: "Podcast",
+            id = id,
+            title = title,
+            host = host ?: "Podcast",
             artworkRes = R.drawable.img_album_velvet_static_1795789382118,
-            artworkUrl = dto.artworkUrl,
-            description = dto.description,
+            artworkUrl = artworkUrl,
+            description = description,
             episodeCount = episodes.size,
             latestEpisodeTitle = episodes.firstOrNull()?.title.orEmpty(),
         )
-        show to episodes
+        return show to episodes
     }
 
     suspend fun resolvePlayback(
@@ -533,5 +549,6 @@ class CatalogRepository(
         durationSeconds = durationSeconds ?: 0,
         artworkRes = R.drawable.img_album_velvet_static_1795789382118,
         artworkUrl = artworkUrl,
+        audioFeedUrl = audioFeedUrl,
     )
 }

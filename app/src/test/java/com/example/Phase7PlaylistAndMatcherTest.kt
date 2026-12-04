@@ -384,6 +384,11 @@ class Phase7PlaylistAndMatcherTest {
             limit: Int,
         ): com.example.data.contract.PodcastShowDetailDto = error("Unused")
 
+        override suspend fun fetchPodcastFeed(
+            feedUrl: String,
+            limit: Int,
+        ): com.example.data.contract.PodcastShowDetailDto = error("Unused")
+
         override suspend fun resolvePlayback(
             request: PlaybackResolutionRequestDto,
             authorization: String?,

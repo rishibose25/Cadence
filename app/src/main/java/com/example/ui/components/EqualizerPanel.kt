@@ -403,6 +403,7 @@ fun EqualizerDspCard(
     onBandGainChange: (Int, Float) -> Unit,
     onBassBoostChange: (Float) -> Unit,
     onPreampChange: (Float) -> Unit,
+    eqStatusSummary: String? = null,
     modifier: Modifier = Modifier,
 ) {
     Card(
@@ -436,6 +437,22 @@ fun EqualizerDspCard(
                     onCheckedChange = onToggleEq,
                     modifier = Modifier.testTag("setting_eq_switch"),
                 )
+            }
+
+            if (dsp.eqEnabled && !eqStatusSummary.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Text(
+                        text = eqStatusSummary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("equalizer_status_badge"),
+                    )
+                }
             }
 
             FlowRow(
@@ -534,6 +551,7 @@ fun DspQuickSheetContent(
     onResetSpeedPitch: () -> Unit = {},
     activeOutputDeviceLabel: String? = null,
     onOpenOutputPicker: (() -> Unit)? = null,
+    eqStatusSummary: String? = null,
 ) {
     Column(
         modifier = Modifier
@@ -570,6 +588,7 @@ fun DspQuickSheetContent(
             onBandGainChange = onBandGainChange,
             onBassBoostChange = onBassBoostChange,
             onPreampChange = onPreampChange,
+            eqStatusSummary = eqStatusSummary,
         )
         GaplessAndCrossfadeCard(
             dsp = dsp,

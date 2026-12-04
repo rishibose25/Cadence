@@ -98,6 +98,11 @@ data class TrackDto(
     val schemaVersion: String = CONTRACT_VERSION,
 )
 
+/**
+ * Explicit distinct model representing music tracks per contract specification.
+ */
+typealias MusicTrackDto = TrackDto
+
 @Serializable
 data class SearchResponseDto(
     val query: String,
@@ -352,6 +357,8 @@ data class PodcastEpisodeDto(
     val artworkUrl: String? = null,
     @SerialName("is_audio_only")
     val isAudioOnly: Boolean = true,
+    @SerialName("audio_feed_url")
+    val audioFeedUrl: String? = null,
     @SerialName("schema_version")
     val schemaVersion: String = CONTRACT_VERSION,
 )

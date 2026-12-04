@@ -157,6 +157,7 @@ data class UiPodcastEpisode(
     val artworkUrl: String? = null,
     val resumePositionMs: Long = 0L,
     val isPlayed: Boolean = false,
+    val audioFeedUrl: String? = null,
 ) {
     val formattedDuration: String
         get() = formatSeconds(durationSeconds)

@@ -85,6 +85,12 @@ interface CadenceApiService {
         @Query("limit") limit: Int = 20,
     ): PodcastSearchResponseDto
 
+    @GET("podcasts/feed")
+    suspend fun fetchPodcastFeed(
+        @Query("feed_url") feedUrl: String,
+        @Query("limit") limit: Int = 30,
+    ): PodcastShowDetailDto
+
     @GET("podcasts/{show_id}")
     suspend fun getPodcastShow(
         @Path("show_id") showId: String,

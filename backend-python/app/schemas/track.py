@@ -41,7 +41,7 @@ class AlbumRef(BaseModel):
     artwork_url: str | None = None
 
 
-class Track(BaseModel):
+class MusicTrack(BaseModel):
     id: str = Field(min_length=1, description="Canonical source-qualified identifier")
     source: SourceType
     source_id: str = Field(min_length=1, description="Upstream catalog identifier")
@@ -56,6 +56,10 @@ class Track(BaseModel):
     badge_label: str | None = None
     playback_uri: str | None = None
     schema_version: str = CONTRACT_VERSION
+
+
+class Track(MusicTrack):
+    pass
 
 
 class SearchResponse(BaseModel):
@@ -216,7 +220,7 @@ class HealthResponse(BaseModel):
     redis_configured: bool
 
 
-class PodcastEpisodeItem(BaseModel):
+class PodcastEpisode(BaseModel):
     id: str
     source: SourceType = SourceType.YOUTUBE_MUSIC
     source_id: str
@@ -228,7 +232,12 @@ class PodcastEpisodeItem(BaseModel):
     duration_seconds: int | None = Field(default=None, ge=0)
     artwork_url: str | None = None
     is_audio_only: bool = True
+    audio_feed_url: str | None = None
     schema_version: str = CONTRACT_VERSION
+
+
+class PodcastEpisodeItem(PodcastEpisode):
+    pass
 
 
 class PodcastShowSummary(BaseModel):

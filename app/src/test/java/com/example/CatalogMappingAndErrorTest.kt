@@ -121,6 +121,9 @@ private class FakeCadenceApiService(
     override suspend fun getPodcastShow(showId: String, limit: Int): PodcastShowDetailDto =
         throw UnsupportedOperationException()
 
+    override suspend fun fetchPodcastFeed(feedUrl: String, limit: Int): PodcastShowDetailDto =
+        throw UnsupportedOperationException()
+
     override suspend fun resolvePlayback(
         request: PlaybackResolutionRequestDto,
         authorization: String?,

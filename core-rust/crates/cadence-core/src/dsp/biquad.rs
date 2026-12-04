@@ -13,26 +13,66 @@ pub const EQ_BAND_FREQS_HZ: [f32; 10] = [
 #[serde(rename_all = "snake_case")]
 pub enum EqPreset {
     Flat,
-    BassBoost,
-    Vocal,
     Acoustic,
-    Electronic,
-    LateNight,
+    BassBoost,
     Classical,
+    #[serde(alias = "electronic")]
+    DanceElectronic,
+    HipHop,
+    Jazz,
+    #[serde(alias = "vocal")]
+    PodcastVoice,
+    Pop,
+    Rock,
     Custom,
 }
 
 impl EqPreset {
+    pub fn preset_id(self) -> &'static str {
+        match self {
+            EqPreset::Flat => "flat",
+            EqPreset::Acoustic => "acoustic",
+            EqPreset::BassBoost => "bass_boost",
+            EqPreset::Classical => "classical",
+            EqPreset::DanceElectronic => "dance_electronic",
+            EqPreset::HipHop => "hip_hop",
+            EqPreset::Jazz => "jazz",
+            EqPreset::PodcastVoice => "podcast_voice",
+            EqPreset::Pop => "pop",
+            EqPreset::Rock => "rock",
+            EqPreset::Custom => "custom",
+        }
+    }
+
     pub fn default_gains_db(self) -> [f32; 10] {
         match self {
             EqPreset::Flat => [0.0; 10],
+            EqPreset::Acoustic => [3.5, 3.0, 2.0, 0.5, 1.5, 2.0, 2.5, 3.0, 2.5, 1.5],
             EqPreset::BassBoost => [5.5, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 1.0, 1.5, 1.5],
-            EqPreset::Vocal => [-2.0, -1.5, 0.0, 2.0, 3.5, 4.0, 3.0, 1.5, 0.0, -1.0],
-            EqPreset::Acoustic => [2.5, 2.0, 1.0, 0.5, 1.5, 2.0, 2.5, 3.0, 2.5, 1.5],
-            EqPreset::Electronic => [4.5, 3.5, 1.5, -1.0, -1.5, 1.0, 2.5, 3.5, 4.5, 4.0],
-            EqPreset::LateNight => [2.0, 1.5, 0.5, 0.0, 1.0, 1.5, 1.0, -1.5, -2.5, -3.5],
-            EqPreset::Classical => [2.0, 1.5, 0.5, 0.0, -0.5, 0.0, 1.0, 2.5, 3.0, 3.5],
+            EqPreset::Classical => [3.0, 2.5, 1.5, 0.5, -0.5, 0.0, 1.0, 2.5, 3.0, 3.5],
+            EqPreset::DanceElectronic => [5.0, 4.0, 2.0, -1.0, -1.5, 1.5, 3.0, 4.0, 4.5, 4.0],
+            EqPreset::HipHop => [6.0, 5.0, 2.5, 1.0, -0.5, 1.5, 2.5, 2.0, 3.0, 3.5],
+            EqPreset::Jazz => [2.5, 2.0, 1.0, 1.5, -0.5, -0.5, 1.0, 2.0, 2.5, 3.0],
+            EqPreset::PodcastVoice => [-4.0, -2.5, 0.5, 2.5, 3.5, 4.0, 3.0, 1.5, -1.0, -2.5],
+            EqPreset::Pop => [-1.5, 0.5, 2.0, 3.0, 3.5, 2.5, 1.5, 1.0, 2.0, 2.5],
+            EqPreset::Rock => [4.5, 3.5, 1.5, -1.0, -1.5, 1.0, 2.5, 3.5, 4.0, 4.5],
             EqPreset::Custom => [0.0; 10],
+        }
+    }
+
+    pub fn default_preamp_db(self) -> f32 {
+        match self {
+            EqPreset::Flat => 0.0,
+            EqPreset::Acoustic => -3.0,
+            EqPreset::BassBoost => -5.0,
+            EqPreset::Classical => -3.0,
+            EqPreset::DanceElectronic => -4.5,
+            EqPreset::HipHop => -5.0,
+            EqPreset::Jazz => -2.5,
+            EqPreset::PodcastVoice => -3.0,
+            EqPreset::Pop => -3.0,
+            EqPreset::Rock => -4.0,
+            EqPreset::Custom => 0.0,
         }
     }
 }
@@ -388,5 +428,61 @@ mod tests {
             (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
         assert!(samples.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
         assert!(rms_after > rms_before * 1.5, "60Hz energy should be boosted");
+    }
+
+    #[test]
+    fn presets_have_unique_ids_ten_valid_bands_and_safe_preamps() {
+        let all_presets = [
+            EqPreset::Flat,
+            EqPreset::Acoustic,
+            EqPreset::BassBoost,
+            EqPreset::Classical,
+            EqPreset::DanceElectronic,
+            EqPreset::HipHop,
+            EqPreset::Jazz,
+            EqPreset::PodcastVoice,
+            EqPreset::Pop,
+            EqPreset::Rock,
+            EqPreset::Custom,
+        ];
+
+        let mut seen_ids = std::collections::HashSet::new();
+        for preset in all_presets {
+            let id = preset.preset_id();
+            assert!(seen_ids.insert(id), "Duplicate preset ID: {}", id);
+
+            let gains = preset.default_gains_db();
+            assert_eq!(gains.len(), 10, "Preset {} must have 10 bands", id);
+            for g in gains {
+                assert!(g >= -12.0 && g <= 12.0, "Gain {} out of range for {}", g, id);
+            }
+
+            let preamp = preset.default_preamp_db();
+            assert!(
+                preamp <= 0.0 && preamp >= -12.0,
+                "Preamp {} out of range for {}",
+                preamp,
+                id
+            );
+        }
+
+        // Flat must be strictly neutral
+        assert_eq!(EqPreset::Flat.default_gains_db(), [0.0; 10]);
+        assert_eq!(EqPreset::Flat.default_preamp_db(), 0.0);
+    }
+
+    #[test]
+    fn preset_serde_supports_standard_and_alias_names() {
+        let de_dance: EqPreset = serde_json::from_str("\"dance_electronic\"").unwrap();
+        assert_eq!(de_dance, EqPreset::DanceElectronic);
+
+        let de_alias: EqPreset = serde_json::from_str("\"electronic\"").unwrap();
+        assert_eq!(de_alias, EqPreset::DanceElectronic);
+
+        let de_podcast: EqPreset = serde_json::from_str("\"podcast_voice\"").unwrap();
+        assert_eq!(de_podcast, EqPreset::PodcastVoice);
+
+        let de_vocal: EqPreset = serde_json::from_str("\"vocal\"").unwrap();
+        assert_eq!(de_vocal, EqPreset::PodcastVoice);
     }
 }

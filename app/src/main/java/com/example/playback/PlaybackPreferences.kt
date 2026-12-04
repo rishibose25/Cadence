@@ -138,11 +138,17 @@ object PlaybackPreferencesStore {
             } else {
                 preset.defaultGainsDb()
             }
+            val preamp = if (preset == EqPreset.CUSTOM) {
+                current.dsp.preampDb
+            } else {
+                preset.defaultPreampDb()
+            }
             current.copy(
                 dsp = current.dsp.copy(
                     eqEnabled = if (preset != EqPreset.FLAT) true else current.dsp.eqEnabled,
                     eqPreset = preset,
                     bandGainsDb = gains,
+                    preampDb = preamp,
                 ).clamped(),
             )
         }

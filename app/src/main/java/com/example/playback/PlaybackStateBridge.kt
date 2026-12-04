@@ -28,6 +28,7 @@ data class ServicePlaybackMeta(
     val isNetworkPaused: Boolean = false,
     val resolvedQualityByTrackId: Map<String, String> = emptyMap(),
     val sleepTimer: SleepTimerState = SleepTimerState(),
+    val eqStatusSummary: String = "",
 )
 
 /**
@@ -39,6 +40,10 @@ data class ServicePlaybackMeta(
 object PlaybackStateBridge {
     private val _meta = MutableStateFlow(ServicePlaybackMeta())
     val meta: StateFlow<ServicePlaybackMeta> = _meta.asStateFlow()
+
+    fun reportEqStatusSummary(summary: String) {
+        _meta.update { it.copy(eqStatusSummary = summary) }
+    }
 
     fun reportCapabilitiesSummary(summary: String) {
         _meta.update { it.copy(outputCapabilitiesSummary = summary) }

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cadence-backend"
 version = "0.1.0"
-description = "FastAPI metadata, catalog aggregation, and MusicFilter backend for Cadence"
+description = "FastAPI metadata (YouTube Data API v3), podcast RSS/Atom feeds, and MusicFilter backend for Cadence"
 requires-python = ">=3.11"
 license = { text = "GPL-3.0-or-later" }
 dependencies = [
@@ -16,11 +16,13 @@ dependencies = [
     "sqlalchemy==2.0.38",
     "asyncpg==0.30.0",
     "redis==5.2.1",
-    "ytmusicapi==1.10.2",
     "httpx==0.28.1",
 ]
 
 [project.optional-dependencies]
+legacy = [
+    "ytmusicapi==1.10.2",
+]
 dev = [
     "pytest==8.3.4",
     "pytest-asyncio==0.25.3",

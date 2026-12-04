@@ -37,12 +37,15 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -151,6 +154,32 @@ fun TrackDetailScreen(
                     )
                 }
 
+                val isYouTubeItem = track.id.startsWith("ytm:") || track.id.startsWith("yt:")
+                if (isYouTubeItem) {
+                    val context = LocalContext.current
+                    OutlinedButton(
+                        onClick = {
+                            val vid = track.id.removePrefix("ytm:").removePrefix("yt:")
+                            runCatching {
+                                val intent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://www.youtube.com/watch?v=$vid"),
+                                )
+                                context.startActivity(intent)
+                            }
+                        },
+                        modifier = Modifier.testTag("track_detail_open_youtube_button"),
+                    ) {
+                        Text("Open in YouTube")
+                    }
+                    Text(
+                        text = "Metadata-only item · Open official YouTube app or site for playback",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -235,7 +264,7 @@ fun TrackDetailScreen(
                         Text(text = stringResource(R.string.action_add_to_playlist))
                     }
 
-                    if (!track.id.startsWith("local:")) {
+                    if (!track.id.startsWith("local:") && !isYouTubeItem) {
                         FilledTonalButton(
                             onClick = onToggleDownload,
                             modifier = Modifier.testTag("track_detail_download_button"),

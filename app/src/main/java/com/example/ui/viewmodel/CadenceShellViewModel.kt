@@ -278,6 +278,7 @@ data class CadenceShellUiState(
     val rustEngineForAllFormats: Boolean = false,
     val resolutionStrategy: ResolutionStrategy = ResolutionStrategy.SERVER_FIRST,
     val dspSettings: DspSettings = DspSettings(),
+    val eqStatusSummary: String = "",
     val songCacheMaxMb: Int = 512,
     val imageCacheMaxMb: Int = 128,
     val cacheStats: CacheStatsSnapshot = CacheStatsSnapshot(),
@@ -547,6 +548,7 @@ class CadenceShellViewModel(
             rustEngineForAllFormats = prefs.rustEngineForAllFormats,
             resolutionStrategy = prefs.resolutionStrategy,
             dspSettings = prefs.dsp,
+            eqStatusSummary = serviceMeta.eqStatusSummary,
             songCacheMaxMb = prefs.songCacheMaxMb,
             imageCacheMaxMb = prefs.imageCacheMaxMb,
             cacheStats = shell.cacheStats,
@@ -947,7 +949,7 @@ class CadenceShellViewModel(
 
     fun toggleTrackDownload(track: UiTrack) {
         if (track.id.startsWith("local:")) return
-        if (track.id.startsWith("ytm:")) {
+        if (OfflineDownloadManager.isDisallowedYouTubeDownload(track.id)) {
             localState.update {
                 it.copy(
                     userNoticeMessage = getApplication<Application>().getString(R.string.download_metadata_only_notice),
@@ -968,9 +970,11 @@ class CadenceShellViewModel(
 
     fun downloadAlbum(album: UiAlbum) {
         if (album.tracks.isEmpty()) return
-        val downloadable = album.tracks.filter { !it.id.startsWith("local:") && !it.id.startsWith("ytm:") }
+        val downloadable = album.tracks.filter {
+            !it.id.startsWith("local:") && !OfflineDownloadManager.isDisallowedYouTubeDownload(it.id)
+        }
         if (downloadable.isEmpty()) {
-            if (album.tracks.any { it.id.startsWith("ytm:") }) {
+            if (album.tracks.any { OfflineDownloadManager.isDisallowedYouTubeDownload(it.id) }) {
                 localState.update {
                     it.copy(
                         userNoticeMessage = getApplication<Application>().getString(R.string.download_metadata_only_notice),
@@ -2093,7 +2097,20 @@ class CadenceShellViewModel(
 
     fun downloadPlaylist(playlist: UiPlaylist) {
         if (playlist.tracks.isEmpty()) return
-        downloadManager.enqueueBatch(playlist.tracks)
+        val downloadable = playlist.tracks.filter {
+            !it.id.startsWith("local:") && !OfflineDownloadManager.isDisallowedYouTubeDownload(it.id)
+        }
+        if (downloadable.isEmpty()) {
+            if (playlist.tracks.any { OfflineDownloadManager.isDisallowedYouTubeDownload(it.id) }) {
+                localState.update {
+                    it.copy(
+                        userNoticeMessage = getApplication<Application>().getString(R.string.download_metadata_only_notice),
+                    )
+                }
+            }
+            return
+        }
+        downloadManager.enqueueBatch(downloadable)
     }
 
     fun openImportSheet(initialLink: String = "") {

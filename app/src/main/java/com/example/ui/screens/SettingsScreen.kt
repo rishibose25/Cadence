@@ -335,6 +335,7 @@ fun SettingsScreen(
                                 onBandGainChange = onEqBandGainChange,
                                 onBassBoostChange = onBassBoostDbChangeCompat(onBassBoostChange),
                                 onPreampChange = onPreampChange,
+                                eqStatusSummary = uiState.eqStatusSummary,
                             )
                         }
                         item {

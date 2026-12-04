@@ -42,6 +42,7 @@ class OfflineDownloadManager(
         get() = File(appContext.filesDir, OFFLINE_TRACKS_DIR).apply { mkdirs() }
 
     fun enqueueDownload(track: UiTrack) {
+        if (isDisallowedYouTubeDownload(track.id)) return
         if (activeJobs[track.id]?.isActive == true) return
         val job = scope.launch {
             runDownload(track)
@@ -52,7 +53,7 @@ class OfflineDownloadManager(
 
     fun enqueueBatch(tracks: List<UiTrack>) {
         tracks.forEach { track ->
-            if (!track.id.startsWith("local:")) {
+            if (!track.id.startsWith("local:") && !isDisallowedYouTubeDownload(track.id)) {
                 enqueueDownload(track)
             }
         }
@@ -97,6 +98,13 @@ class OfflineDownloadManager(
     }
 
     internal suspend fun executeDownloadForTrack(track: UiTrack): Result<DownloadedTrackEntity> {
+        if (isDisallowedYouTubeDownload(track.id)) {
+            return Result.failure(
+                IllegalStateException(
+                    "YouTube audiovisual content cannot be downloaded or cached for offline playback without written permission.",
+                ),
+            )
+        }
         val existing = dao.getByTrackId(track.id)
         if (existing?.status == DownloadedTrackEntity.STATUS_COMPLETED && File(existing.localFilePath).exists()) {
             return Result.success(existing)
@@ -237,6 +245,11 @@ class OfflineDownloadManager(
 
     companion object {
         const val OFFLINE_TRACKS_DIR = "offline_tracks"
+
+        fun isDisallowedYouTubeDownload(trackId: String): Boolean {
+            val lowered = trackId.trim().lowercase()
+            return lowered.startsWith("ytm:") || lowered.startsWith("yt:")
+        }
 
         fun sanitizeFileName(trackId: String): String =
             trackId.replace(Regex("[^A-Za-z0-9._-]"), "_")

@@ -9,9 +9,10 @@ _SENSITIVE_KV_PATTERN = re.compile(
     r"(?i)(authorization|cookie|set-cookie|api_key|apikey|api_sig|api_secret|access_token|"
     r"refresh_token|session_key|sk|token|password|secret|sig|signature|auth|"
     r"x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|"
-    r"key-pair-id|policy|expires)\s*([=:])\s*([^\s,&;\"]+)"
+    r"x-goog-api-key|key|key-pair-id|policy|expires)\s*([=:])\s*([^\s,&;\"]+)"
 )
 _BEARER_PATTERN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*")
+_GOOGLE_API_KEY_PATTERN = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
 
 
 class InvalidIdentifierError(ValueError):
@@ -75,6 +76,31 @@ def _host_matches_allowlist(hostname: str, allowed_hosts: frozenset[str] | set[s
     return False
 
 
+def validate_public_https_url(uri: str, label: str = "URL") -> str:
+    """Validates a public HTTPS URL (e.g., publisher RSS/Atom podcast feed or audio enclosure)
+    against scheme downgrade, embedded credentials, non-standard ports, and SSRF targets."""
+    trimmed = uri.strip()
+    if not trimmed:
+        raise InvalidPlaybackHostError(f"{label} cannot be empty.")
+
+    parsed = urlparse(trimmed)
+    scheme = (parsed.scheme or "").lower()
+    if scheme != "https":
+        raise InvalidPlaybackHostError(f"{label} scheme '{scheme or 'missing'}' is not permitted; HTTPS is required.")
+
+    if parsed.username or parsed.password:
+        raise InvalidPlaybackHostError(f"{label} must not contain embedded credentials.")
+
+    if parsed.port not in (None, 443):
+        raise InvalidPlaybackHostError(f"{label} port {parsed.port} is not permitted.")
+
+    hostname = (parsed.hostname or "").strip().lower()
+    if _is_forbidden_hostname(hostname):
+        raise InvalidPlaybackHostError(f"{label} host is loopback, private, IP-literal, or disallowed.")
+
+    return trimmed
+
+
 def validate_authorized_tls_uri(
     uri: str,
     allowed_hosts: frozenset[str] | set[str],
@@ -107,5 +133,6 @@ def validate_authorized_tls_uri(
 
 def redact_sensitive_text(raw: str) -> str:
     sanitized = _BEARER_PATTERN.sub("Bearer [REDACTED]", raw)
+    sanitized = _GOOGLE_API_KEY_PATTERN.sub("[REDACTED_API_KEY]", sanitized)
     sanitized = _SENSITIVE_KV_PATTERN.sub(r"\1\2[REDACTED]", sanitized)
     return sanitized

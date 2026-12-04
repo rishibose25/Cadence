@@ -57,6 +57,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -73,6 +75,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -169,9 +172,11 @@ fun FullPlayerOverlay(
     activeOutputDeviceLabel: String? = null,
     hasSelectedOutputDevice: Boolean = false,
     onOpenOutputPicker: () -> Unit = {},
+    eqStatusSummary: String = "",
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onCollapse)
+    val context = LocalContext.current
 
     val animatedTint by animateColorAsState(
         targetValue = lerp(Color(0xFF0E1117), accentColor, 0.55f),
@@ -312,6 +317,22 @@ fun FullPlayerOverlay(
                                 modifier = Modifier.testTag("full_player_retry_button"),
                             ) {
                                 Text(stringResource(R.string.action_retry))
+                            }
+                        } else if (track.id.startsWith("ytm:") || track.id.startsWith("yt:") || playbackError is PlaybackError.UnsupportedSource) {
+                            TextButton(
+                                onClick = {
+                                    val vid = track.id.removePrefix("ytm:").removePrefix("yt:")
+                                    runCatching {
+                                        val intent = Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse("https://www.youtube.com/watch?v=$vid"),
+                                        )
+                                        context.startActivity(intent)
+                                    }
+                                },
+                                modifier = Modifier.testTag("full_player_open_youtube_button"),
+                            ) {
+                                Text("YouTube")
                             }
                         } else if (queue.size > 1) {
                             TextButton(
@@ -719,6 +740,7 @@ fun FullPlayerOverlay(
                         onToggleDspSheet(false)
                         onOpenOutputPicker()
                     },
+                    eqStatusSummary = eqStatusSummary,
                 )
             }
         }

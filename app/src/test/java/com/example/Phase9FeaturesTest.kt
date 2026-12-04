@@ -419,6 +419,7 @@ class Phase9FeaturesTest {
             PodcastSearchResponseDto(query = query)
 
         override suspend fun getPodcastShow(showId: String, limit: Int): PodcastShowDetailDto = error("Unused")
+        override suspend fun fetchPodcastFeed(feedUrl: String, limit: Int): PodcastShowDetailDto = error("Unused")
         override suspend fun resolvePlayback(
             request: PlaybackResolutionRequestDto,
             authorization: String?,

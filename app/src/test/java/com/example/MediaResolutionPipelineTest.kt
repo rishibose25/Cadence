@@ -602,6 +602,7 @@ class MediaResolutionPipelineTest {
         override suspend fun getPlaylist(playlistId: String): PlaylistSummaryDto = error("Unused")
         override suspend fun searchPodcasts(query: String, limit: Int): PodcastSearchResponseDto = error("Unused")
         override suspend fun getPodcastShow(showId: String, limit: Int): PodcastShowDetailDto = error("Unused")
+        override suspend fun fetchPodcastFeed(feedUrl: String, limit: Int): PodcastShowDetailDto = error("Unused")
         override suspend fun resolveStream(
             trackId: String,
             quality: String,

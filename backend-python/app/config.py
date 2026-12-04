@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,8 +21,15 @@ class Settings(BaseSettings):
 
     # Authorized remote playback provider configuration (set via environment / Secrets store)
     licensed_api_base_url: str | None = None
-    licensed_api_token: str | None = None
+    licensed_api_token: str | None = Field(default=None, repr=False)
     licensed_allowed_hosts: str = "audio.licensed-catalog.example,cdn.licensed-catalog.example"
+
+    # Official YouTube Data API v3 configuration (backend only - never exposed to clients or logs)
+    youtube_api_key: str | None = Field(
+        default=None,
+        repr=False,
+        validation_alias=AliasChoices("YOUTUBE_API_KEY", "CADENCE_YOUTUBE_API_KEY"),
+    )
     playback_request_timeout_seconds: float = 8.0
     playback_max_concurrency: int = 8
     playback_rate_limit_per_sec: float = 20.0
