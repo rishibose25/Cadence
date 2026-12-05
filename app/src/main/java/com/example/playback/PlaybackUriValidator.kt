@@ -46,6 +46,63 @@ object PlaybackUriValidator {
         }
     }
 
+    private val disallowedYouTubeStreamHosts = setOf(
+        "youtube.com",
+        "youtu.be",
+        "googlevideo.com",
+        "youtube-nocookie.com",
+        "youtube.googleapis.com",
+        "googleapis.com",
+    )
+
+    fun isDisallowedYouTubeStreamHost(rawHost: String?): Boolean {
+        val host = rawHost?.trim()?.lowercase(Locale.US)?.trimEnd('.') ?: return true
+        return disallowedYouTubeStreamHosts.any { blocked ->
+            host == blocked || host.endsWith(".$blocked")
+        }
+    }
+
+    /**
+     * Validates a direct HTTPS audio URL from an authorized public API (Audius, iTunes previews)
+     * or publisher-provided podcast RSS enclosure. Enforces HTTPS, port 443, non-private public host,
+     * zero embedded credentials, and explicitly blocks YouTube/googlevideo domains.
+     */
+    fun validatePublicHttpsAudioUri(rawUri: String): String {
+        val trimmed = rawUri.trim()
+        if (trimmed.isEmpty()) {
+            throw InvalidPlaybackUriException("Playback URI cannot be empty.")
+        }
+        val parsed = try {
+            URI(trimmed)
+        } catch (err: Exception) {
+            throw InvalidPlaybackUriException("Malformed playback URI: ${err.message}")
+        }
+
+        val scheme = parsed.scheme?.lowercase(Locale.US).orEmpty()
+        if (scheme != "https") {
+            throw InvalidPlaybackUriException("Playback URI scheme '$scheme' is rejected; HTTPS is required.")
+        }
+        if (!parsed.rawUserInfo.isNullOrEmpty()) {
+            throw InvalidPlaybackUriException("Playback URI must not contain embedded userinfo credentials.")
+        }
+        if (parsed.port != -1 && parsed.port != 443) {
+            throw InvalidPlaybackUriException("Playback URI port ${parsed.port} is not permitted.")
+        }
+
+        val host = parsed.host
+        if (isForbiddenHost(host)) {
+            throw InvalidPlaybackUriException("Playback host is loopback, IP-literal, internal, or invalid.")
+        }
+        if (isDisallowedYouTubeStreamHost(host)) {
+            throw InvalidPlaybackUriException("Direct YouTube audiovisual stream URLs are not permitted.")
+        }
+        if (host == null || '.' !in host) {
+            throw InvalidPlaybackUriException("Playback host must be a valid public domain.")
+        }
+
+        return trimmed
+    }
+
     fun validateAuthorizedHttpsUri(
         rawUri: String,
         allowedHosts: Set<String>,

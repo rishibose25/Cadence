@@ -207,8 +207,7 @@ fun DiagnosticsScreen(
                                     appendLine("Hardware SR: ${snapshot.hardwareSampleRateHz} Hz · ${snapshot.framesPerBuffer} frames/buf")
                                     appendLine("AAudio Low-Latency: ${snapshot.aaudioExclusiveSupported} · ProAudio: ${snapshot.proAudioFeature}")
                                     appendLine("USB DAC: ${snapshot.usbDacConnected} (bit-perfect=${snapshot.usbBitPerfectSupported}${snapshot.usbDeviceName?.let { ", $it" }.orEmpty()})")
-                                    appendLine("Battery Exempt: ${snapshot.batteryOptimizationExempt}")
-                                    append("Optional Sync: Scrobble=${snapshot.scrobblingEnabled}, YT Music=${snapshot.ytMusicSyncEnabled}")
+                                    append("Battery Exempt: ${snapshot.batteryOptimizationExempt}")
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,

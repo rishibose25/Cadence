@@ -374,8 +374,10 @@ class EqPresetsAndDspRoutingTest {
         assertFalse(OfflineDownloadManager.isDisallowedYouTubeDownload("licensed:track_01"))
         assertFalse(OfflineDownloadManager.isDisallowedYouTubeDownload("rss_ep:abcd1234"))
 
-        // Android BuildConfig must never embed YOUTUBE_API_KEY
+        // Android BuildConfig must never embed YOUTUBE_DATA_API_KEY or YOUTUBE_API_KEY
         val buildConfigFieldNames = BuildConfig::class.java.declaredFields.map { it.name }.toSet()
+        assertFalse("YOUTUBE_DATA_API_KEY must never be compiled into Android BuildConfig", "YOUTUBE_DATA_API_KEY" in buildConfigFieldNames)
+        assertFalse("CADENCE_YOUTUBE_DATA_API_KEY must never be compiled into Android BuildConfig", "CADENCE_YOUTUBE_DATA_API_KEY" in buildConfigFieldNames)
         assertFalse("YOUTUBE_API_KEY must never be compiled into Android BuildConfig", "YOUTUBE_API_KEY" in buildConfigFieldNames)
         assertFalse("CADENCE_YOUTUBE_API_KEY must never be compiled into Android BuildConfig", "CADENCE_YOUTUBE_API_KEY" in buildConfigFieldNames)
 
@@ -386,6 +388,33 @@ class EqPresetsAndDspRoutingTest {
         )
         assertFalse("Raw API key must never appear in diagnostic logs", redacted.contains(sampleFakeKey))
         assertTrue(redacted.contains("[REDACTED"))
+    }
+
+    @Test
+    fun backendUrlRejectsDirectGoogleYouTubeApiAndRepairsStoredUrl() {
+        val factory = com.example.data.remote.BackendClientFactory
+        assertTrue(factory.isDisallowedDirectYouTubeApiUrl("https://youtube.googleapis.com/youtube/v3"))
+        assertTrue(factory.isDisallowedDirectYouTubeApiUrl("https://www.googleapis.com/youtube/v3"))
+        assertTrue(factory.isDisallowedDirectYouTubeApiUrl("https://www.youtube.com"))
+        assertFalse(factory.isDisallowedDirectYouTubeApiUrl("http://10.0.2.2:8000"))
+        assertFalse(factory.isDisallowedDirectYouTubeApiUrl("https://cadence-backend.example.run.app"))
+
+        val rejected = runCatching {
+            factory.normalizeBaseUrl("https://youtube.googleapis.com/youtube/v3")
+        }
+        assertTrue("Direct Google YouTube API URL must be rejected as FastAPI endpoint", rejected.isFailure)
+
+        assertEquals(
+            "http://10.0.2.2:8000/",
+            factory.normalizeBaseUrl("http://10.0.2.2:8000"),
+        )
+        assertEquals(
+            "http://10.0.2.2:8000",
+            factory.sanitizeStoredBaseUrl(
+                "https://youtube.googleapis.com/youtube/v3",
+                fallback = "http://10.0.2.2:8000",
+            ),
+        )
     }
 
     private class FakeSystemEqHardwareEffect(

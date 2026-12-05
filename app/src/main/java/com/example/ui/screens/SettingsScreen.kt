@@ -80,7 +80,6 @@ import com.example.ui.components.VerticalSideTabRail
 import com.example.ui.model.AnimatedClipMode
 import com.example.ui.model.ListeningStatsSnapshot
 import com.example.ui.model.SettingsTab
-import com.example.ui.viewmodel.BackendConnectionCheck
 import com.example.ui.viewmodel.BackupOperationStatus
 import com.example.ui.viewmodel.CadenceShellUiState
 import com.example.updater.ExtractorRulesManifest
@@ -99,8 +98,6 @@ fun SettingsScreen(
     onToggleOfflineMode: (Boolean) -> Unit,
     onSelectWifiQuality: (StreamQuality) -> Unit,
     onSelectMobileQuality: (StreamQuality) -> Unit,
-    onSaveBackendUrl: (String) -> Unit,
-    onTestBackendHealth: () -> Unit,
     onToggleEq: (Boolean) -> Unit,
     onSelectEqPreset: (EqPreset) -> Unit,
     onEqBandGainChange: (Int, Float) -> Unit,
@@ -133,13 +130,6 @@ fun SettingsScreen(
     onClearClipCache: () -> Unit = {},
     onRequestBatteryOptimizationExemption: () -> Unit = {},
     onOpenAppBatterySettings: () -> Unit = {},
-    onToggleLastFmScrobbling: (Boolean) -> Unit = {},
-    onSignInLastFm: (String, String) -> Unit = { _, _ -> },
-    onSignOutLastFm: () -> Unit = {},
-    onFlushLastFmQueue: () -> Unit = {},
-    onToggleYtMusicSync: (Boolean) -> Unit = {},
-    onSaveYtMusicCookie: (String, String) -> Unit = { _, _ -> },
-    onClearYtMusicCookie: () -> Unit = {},
     onCheckAppUpdates: (String) -> Unit = {},
     onDownloadAndVerifyUpdate: (VerifiedUpdateCandidate) -> Unit = {},
     onInstallVerifiedUpdate: (File) -> Unit = {},
@@ -491,38 +481,6 @@ fun SettingsScreen(
                     }
 
                     SettingsTab.OTHER -> {
-                        item {
-                            BackendEndpointCard(
-                                currentUrl = uiState.backendBaseUrl,
-                                checkState = uiState.backendConnectionCheck,
-                                onSaveUrl = onSaveBackendUrl,
-                                onTestConnection = onTestBackendHealth,
-                            )
-                        }
-                        item {
-                            LastFmScrobblingCard(
-                                enabled = uiState.lastFmScrobblingEnabled,
-                                hasBuildKeys = uiState.lastFmHasBuildKeys,
-                                username = uiState.lastFmUsername,
-                                pendingCount = uiState.lastFmPendingCount,
-                                statusMessage = uiState.lastFmStatusMessage,
-                                onToggleEnabled = onToggleLastFmScrobbling,
-                                onSignIn = onSignInLastFm,
-                                onSignOut = onSignOutLastFm,
-                                onFlushQueue = onFlushLastFmQueue,
-                            )
-                        }
-                        item {
-                            YtMusicOptInSyncCard(
-                                enabled = uiState.ytMusicSyncEnabled,
-                                cookieConfigured = uiState.ytMusicCookieConfigured,
-                                accountLabel = uiState.ytMusicAccountLabel,
-                                statusMessage = uiState.ytMusicSyncMessage,
-                                onToggleEnabled = onToggleYtMusicSync,
-                                onSaveCookie = onSaveYtMusicCookie,
-                                onClearCookie = onClearYtMusicCookie,
-                            )
-                        }
                         item {
                             AuthorizedProviderTokenCard(
                                 tokenConfigured = uiState.providerTokenConfigured,
@@ -969,84 +927,6 @@ private fun StreamQualitySelectorCard(
 }
 
 @Composable
-private fun BackendEndpointCard(
-    currentUrl: String,
-    checkState: BackendConnectionCheck,
-    onSaveUrl: (String) -> Unit,
-    onTestConnection: () -> Unit,
-) {
-    var draftUrl by rememberSaveable(currentUrl) { mutableStateOf(currentUrl) }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .widthIn(max = 600.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.setting_api_endpoint_title),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            OutlinedTextField(
-                value = draftUrl,
-                onValueChange = { draftUrl = it },
-                singleLine = true,
-                placeholder = { Text(stringResource(R.string.setting_api_endpoint_hint)) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("setting_backend_url_input"),
-            )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { onSaveUrl(draftUrl) },
-                    modifier = Modifier.testTag("setting_save_backend_url_button"),
-                ) {
-                    Text(stringResource(R.string.action_save_endpoint))
-                }
-                Button(
-                    onClick = {
-                        onSaveUrl(draftUrl)
-                        onTestConnection()
-                    },
-                    modifier = Modifier.testTag("setting_test_backend_button"),
-                ) {
-                    Text(stringResource(R.string.action_test_connection))
-                }
-            }
-            val statusText = when (checkState) {
-                BackendConnectionCheck.Idle -> stringResource(R.string.setting_api_status_idle)
-                BackendConnectionCheck.Checking -> stringResource(R.string.setting_api_status_checking)
-                is BackendConnectionCheck.Connected -> stringResource(
-                    R.string.setting_api_status_connected,
-                    checkState.service,
-                    checkState.version,
-                )
-                is BackendConnectionCheck.Failed -> stringResource(
-                    R.string.setting_api_status_failed,
-                    checkState.errorMessage,
-                )
-            }
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.bodySmall,
-                color = when (checkState) {
-                    is BackendConnectionCheck.Connected -> MaterialTheme.colorScheme.primary
-                    is BackendConnectionCheck.Failed -> MaterialTheme.colorScheme.error
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier.testTag("setting_backend_status_text"),
-            )
-        }
-    }
-}
-
-@Composable
 private fun SettingToggleCard(
     title: String,
     description: String,
@@ -1439,249 +1319,6 @@ private fun BatteryOptimizationAndOemCard(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun LastFmScrobblingCard(
-    enabled: Boolean,
-    hasBuildKeys: Boolean,
-    username: String?,
-    pendingCount: Int,
-    statusMessage: String?,
-    onToggleEnabled: (Boolean) -> Unit,
-    onSignIn: (String, String) -> Unit,
-    onSignOut: () -> Unit,
-    onFlushQueue: () -> Unit,
-) {
-    var draftUsername by rememberSaveable { mutableStateOf("") }
-    var draftPassword by rememberSaveable { mutableStateOf("") }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .widthIn(max = 600.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.lastfm_card_title),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = stringResource(R.string.lastfm_card_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = enabled,
-                    onCheckedChange = onToggleEnabled,
-                    modifier = Modifier.testTag("setting_lastfm_switch"),
-                )
-            }
-
-            Text(
-                text = if (!username.isNullOrBlank()) {
-                    stringResource(R.string.lastfm_status_connected_fmt, username, pendingCount)
-                } else {
-                    stringResource(R.string.lastfm_status_signed_out, pendingCount)
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.testTag("lastfm_status_text"),
-            )
-
-            if (!hasBuildKeys) {
-                Text(
-                    text = stringResource(R.string.lastfm_keys_missing_notice),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            if (username.isNullOrBlank()) {
-                OutlinedTextField(
-                    value = draftUsername,
-                    onValueChange = { draftUsername = it },
-                    singleLine = true,
-                    placeholder = { Text(stringResource(R.string.lastfm_username_hint)) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("lastfm_username_input"),
-                )
-                OutlinedTextField(
-                    value = draftPassword,
-                    onValueChange = { draftPassword = it },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    placeholder = { Text(stringResource(R.string.lastfm_password_hint)) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("lastfm_password_input"),
-                )
-                Button(
-                    onClick = {
-                        onSignIn(draftUsername, draftPassword)
-                        draftPassword = ""
-                    },
-                    modifier = Modifier.testTag("lastfm_sign_in_button"),
-                ) {
-                    Text(stringResource(R.string.lastfm_action_sign_in))
-                }
-            } else {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onFlushQueue,
-                        modifier = Modifier.testTag("lastfm_flush_queue_button"),
-                    ) {
-                        Text(stringResource(R.string.lastfm_action_flush_queue))
-                    }
-                    OutlinedButton(
-                        onClick = onSignOut,
-                        modifier = Modifier.testTag("lastfm_sign_out_button"),
-                    ) {
-                        Text(stringResource(R.string.lastfm_action_sign_out))
-                    }
-                }
-            }
-
-            if (!statusMessage.isNullOrBlank()) {
-                Text(
-                    text = statusMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun YtMusicOptInSyncCard(
-    enabled: Boolean,
-    cookieConfigured: Boolean,
-    accountLabel: String?,
-    statusMessage: String?,
-    onToggleEnabled: (Boolean) -> Unit,
-    onSaveCookie: (String, String) -> Unit,
-    onClearCookie: () -> Unit,
-) {
-    var draftCookie by rememberSaveable { mutableStateOf("") }
-    var draftLabel by rememberSaveable { mutableStateOf("") }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .widthIn(max = 600.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.ytm_sync_card_title),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = stringResource(R.string.ytm_sync_card_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = enabled,
-                    onCheckedChange = onToggleEnabled,
-                    modifier = Modifier.testTag("setting_ytm_sync_switch"),
-                )
-            }
-
-            Text(
-                text = if (cookieConfigured) {
-                    stringResource(
-                        R.string.ytm_sync_status_configured_fmt,
-                        accountLabel ?: "YT Music",
-                    )
-                } else {
-                    stringResource(R.string.ytm_sync_status_empty)
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.testTag("ytm_sync_status_text"),
-            )
-
-            OutlinedTextField(
-                value = draftLabel,
-                onValueChange = { draftLabel = it },
-                singleLine = true,
-                placeholder = { Text(stringResource(R.string.ytm_sync_label_hint)) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("ytm_sync_label_input"),
-            )
-            OutlinedTextField(
-                value = draftCookie,
-                onValueChange = { draftCookie = it },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                placeholder = { Text(stringResource(R.string.ytm_sync_cookie_hint)) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("ytm_sync_cookie_input"),
-            )
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    onClick = {
-                        onSaveCookie(draftCookie, draftLabel)
-                        draftCookie = ""
-                    },
-                    modifier = Modifier.testTag("ytm_sync_save_button"),
-                ) {
-                    Text(stringResource(R.string.ytm_sync_action_save))
-                }
-                if (cookieConfigured) {
-                    OutlinedButton(
-                        onClick = onClearCookie,
-                        modifier = Modifier.testTag("ytm_sync_clear_button"),
-                    ) {
-                        Text(stringResource(R.string.ytm_sync_action_clear))
-                    }
-                }
-            }
-
-            if (!statusMessage.isNullOrBlank()) {
-                Text(
-                    text = statusMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }

@@ -685,6 +685,11 @@ class PlaybackResolutionPipeline:
         self._semaphore = asyncio.Semaphore(max(1, settings.playback_max_concurrency))
         self._rate_limiter = SlidingWindowRateLimiter(settings.playback_rate_limit_per_sec)
         self._mock_adapter = MockPlaybackAdapter()
+        from app.services.public_music_source import AuthorizedPublicStreamAdapter
+
+        self._public_stream_adapter = AuthorizedPublicStreamAdapter(
+            timeout_seconds=settings.playback_request_timeout_seconds,
+        )
         self._adapters: dict[SourceType, AuthorizedPlaybackAdapter] = adapters or {
             SourceType.YOUTUBE_MUSIC: YouTubeMusicMetadataOnlyAdapter(),
             SourceType.LICENSED_CATALOG: LicensedCatalogPlaybackAdapter(settings=settings),
@@ -742,6 +747,11 @@ class PlaybackResolutionPipeline:
             or normalized_req.source_id.startswith("synth_")
         ):
             adapter = self._mock_adapter
+        elif (
+            normalized_req.track_id.startswith("audius:")
+            or normalized_req.track_id.startswith("itunes:")
+        ):
+            adapter = self._public_stream_adapter
         else:
             adapter = self._adapters.get(normalized_req.source)
 

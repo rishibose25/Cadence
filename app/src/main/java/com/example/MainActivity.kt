@@ -63,6 +63,7 @@ import com.example.ui.components.CreateOrRenamePlaylistDialog
 import com.example.ui.components.FullPlayerOverlay
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.PlaylistImportDialog
+import com.example.ui.model.SettingsTab
 import com.example.ui.model.UiPlaylist
 import com.example.ui.model.UiTrack
 import com.example.ui.navigation.AlbumDetailRoute
@@ -823,6 +824,9 @@ fun CadenceAppShell(
                             onOpenTrackDetail = { trackId ->
                                 navController.navigate(TrackDetailRoute(trackId))
                             },
+                            onRetrySearch = {
+                                viewModel.submitSearch(uiState.searchQuery)
+                            },
                         )
                     }
 
@@ -837,12 +841,6 @@ fun CadenceAppShell(
                             onToggleOfflineMode = viewModel::setOfflineModeEnabled,
                             onSelectWifiQuality = viewModel::setWifiQuality,
                             onSelectMobileQuality = viewModel::setMobileQuality,
-                            onSaveBackendUrl = { url ->
-                                viewModel.updateBackendBaseUrl(url).onFailure { err ->
-                                    showMessage(err.message ?: "Invalid URL")
-                                }
-                            },
-                            onTestBackendHealth = viewModel::testBackendHealth,
                             onToggleEq = viewModel::setEqEnabled,
                             onSelectEqPreset = viewModel::selectEqPreset,
                             onEqBandGainChange = viewModel::setEqBandGain,
@@ -911,13 +909,6 @@ fun CadenceAppShell(
                                     context.startActivity(BatteryOptimizationHelper.buildSystemBatterySettingsIntent(context))
                                 }
                             },
-                            onToggleLastFmScrobbling = viewModel::setLastFmScrobblingEnabled,
-                            onSignInLastFm = viewModel::signInLastFm,
-                            onSignOutLastFm = viewModel::signOutLastFm,
-                            onFlushLastFmQueue = viewModel::flushPendingScrobbles,
-                            onToggleYtMusicSync = viewModel::setYtMusicSyncEnabled,
-                            onSaveYtMusicCookie = viewModel::saveYtMusicCookie,
-                            onClearYtMusicCookie = viewModel::clearYtMusicCookie,
                             onCheckAppUpdates = viewModel::checkForAppUpdates,
                             onDownloadAndVerifyUpdate = viewModel::downloadAndVerifyUpdate,
                             onInstallVerifiedUpdate = { apkFile ->

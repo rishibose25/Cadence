@@ -23,7 +23,7 @@
 -dontwarn java.awt.**
 -dontwarn com.sun.jna.**
 
-# Kotlinx Serialization (Contracts, Navigation routes, Backup, Security, Diagnostics, Updater, Scrobble)
+# Kotlinx Serialization (Contracts, Navigation routes, Backup, Security, Diagnostics, Updater)
 -keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
@@ -39,7 +39,6 @@
 -keep,includedescriptorclasses class com.example.security.**$$serializer { *; }
 -keep,includedescriptorclasses class com.example.diagnostics.**$$serializer { *; }
 -keep,includedescriptorclasses class com.example.updater.**$$serializer { *; }
--keep,includedescriptorclasses class com.example.scrobble.**$$serializer { *; }
 -keepclassmembers class com.example.** {
     *** Companion;
 }

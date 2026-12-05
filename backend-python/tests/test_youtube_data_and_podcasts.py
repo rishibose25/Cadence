@@ -108,7 +108,7 @@ async def test_youtube_data_api_sends_key_in_header_uses_field_projection_and_ke
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as client:
         source = YouTubeDataApiCatalogSource(
-            settings=Settings(youtube_api_key=fake_key),
+            settings=Settings(youtube_data_api_key=fake_key),
             http_client=client,
         )
         search_res = await source.search("Midnight Drive", category="songs", limit=10)
@@ -121,9 +121,10 @@ async def test_youtube_data_api_sends_key_in_header_uses_field_projection_and_ke
         assert track.artists[0].name == "Elena Brooks"
         assert track.result_type == ResultType.SONG
 
-        # Verify key was sent only in X-Goog-Api-Key header, never query params, and fields projection used
+        # Verify requests hit fixed https://youtube.googleapis.com/youtube/v3/ with key in header only
         assert len(captured_requests) == 2
         for req in captured_requests:
+            assert str(req.url).startswith("https://youtube.googleapis.com/youtube/v3/")
             assert req.headers.get("X-Goog-Api-Key") == fake_key
             assert "key" not in req.url.params
             assert fake_key not in str(req.url)
@@ -132,10 +133,35 @@ async def test_youtube_data_api_sends_key_in_header_uses_field_projection_and_ke
         # Verify metadata lookup is strictly separated from playback resolution
         resolution = await source.resolve_stream("ytm:vidMusic001", StreamQuality.HIGH)
         assert resolution.stream_url is None
-        assert resolution.playback_status == PlaybackStatus.UNSUPPORTED_SOURCE
-        assert resolution.playback_mode == PlaybackMode.EXTERNAL_OFFICIAL
+        assert resolution.status == PlaybackStatus.UNSUPPORTED_SOURCE
+        assert resolution.playback_mode == PlaybackMode.NONE
         assert resolution.offline_permitted is False
-        assert resolution.external_url == "https://www.youtube.com/watch?v=vidMusic001"
+        assert resolution.error_code == "metadata_only_source"
+
+
+@pytest.mark.asyncio
+async def test_youtube_data_api_makes_no_live_http_calls_without_key(monkeypatch):
+    monkeypatch.delenv("YOUTUBE_DATA_API_KEY", raising=False)
+    monkeypatch.delenv("CADENCE_YOUTUBE_DATA_API_KEY", raising=False)
+    monkeypatch.delenv("YOUTUBE_API_KEY", raising=False)
+    monkeypatch.delenv("CADENCE_YOUTUBE_API_KEY", raising=False)
+
+    called = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called = True
+        return httpx.Response(500)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        source = YouTubeDataApiCatalogSource(
+            settings=Settings(youtube_data_api_key=None),
+            http_client=client,
+        )
+        res = await source.search("Midnight", category="songs")
+        assert called is False
+        assert res.music_filter_applied is True
 
 
 @pytest.mark.asyncio
@@ -196,7 +222,7 @@ async def test_youtube_podcast_metadata_is_distinct_and_has_no_fabricated_audio_
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as client:
         source = YouTubeDataApiCatalogSource(
-            settings=Settings(youtube_api_key=fake_key),
+            settings=Settings(youtube_data_api_key=fake_key),
             http_client=client,
         )
         show = await source.get_podcast_show("PLpod123", limit=10)

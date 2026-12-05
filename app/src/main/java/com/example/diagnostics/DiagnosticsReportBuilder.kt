@@ -80,10 +80,6 @@ data class DiagnosticsSnapshot(
     val batteryOptimizationExempt: Boolean,
     @SerialName("extractor_rules_version")
     val extractorRulesVersion: Int,
-    @SerialName("scrobbling_enabled")
-    val scrobblingEnabled: Boolean,
-    @SerialName("yt_music_sync_enabled")
-    val ytMusicSyncEnabled: Boolean,
     @SerialName("accept_codecs")
     val acceptCodecs: String = "",
     @SerialName("symphonia_compiled_codecs")
@@ -155,8 +151,6 @@ object DiagnosticsReportBuilder {
     fun collect(
         context: Context,
         extractorRulesVersion: Int,
-        scrobblingEnabled: Boolean,
-        ytMusicSyncEnabled: Boolean,
     ): DiagnosticsSnapshot {
         val appContext = context.applicationContext
         val caps: AudioOutputCapabilitiesSnapshot = AudioOutputCapabilities.inspect(appContext)
@@ -205,8 +199,6 @@ object DiagnosticsReportBuilder {
             activeQualityLabel = bridgeMeta.activeQualityLabel,
             batteryOptimizationExempt = batteryStatus.isIgnoringBatteryOptimizations,
             extractorRulesVersion = extractorRulesVersion,
-            scrobblingEnabled = scrobblingEnabled,
-            ytMusicSyncEnabled = ytMusicSyncEnabled,
             acceptCodecs = codecMatrix.acceptCodecsParam(),
             symphoniaCompiledCodecs = codecMatrix.symphoniaCodecs,
             activeTransitionLabel = bridgeMeta.activeTransitionLabel,

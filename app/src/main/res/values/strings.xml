@@ -57,8 +57,6 @@
     <string name="action_resume_history">Resume history</string>
     <string name="action_clear_history">Clear history</string>
     <string name="action_retry">Retry</string>
-    <string name="action_save_endpoint">Save URL</string>
-    <string name="action_test_connection">Test connection</string>
     <string name="section_credits">Credits</string>
     <string name="section_other_versions">Other versions</string>
     <string name="section_queue">Up next</string>
@@ -68,8 +66,9 @@
     <string name="search_recent_heading">Recent searches</string>
     <string name="search_history_paused">Search history is paused</string>
     <string name="search_no_results">No matching items found</string>
-    <string name="search_status_live">Live FastAPI catalog · MusicFilter active</string>
-    <string name="search_status_offline">Server unreachable · Searching local sample catalog</string>
+    <string name="search_status_live">Live music catalog · Audio-only</string>
+    <string name="search_status_offline">Offline · Searching local library</string>
+    <string name="search_status_offline_detail">No live catalog connection right now. Showing matching local library items.</string>
     <string name="search_status_loading">Searching catalog…</string>
     <string name="voice_search_deferred">Voice search integration arrives in Phase 8.</string>
 
@@ -105,12 +104,6 @@
     <string name="setting_mobile_quality_desc">Applied automatically on metered cellular networks</string>
     <string name="setting_clips_title">Animated clips in full player</string>
     <string name="setting_clips_desc">Muted decorative video loop with zero audio focus; auto-pauses when collapsed, screen off, or on Battery/Data Saver</string>
-    <string name="setting_api_endpoint_title">FastAPI Backend Endpoint</string>
-    <string name="setting_api_endpoint_hint">https://10.0.2.2:8443</string>
-    <string name="setting_api_status_idle">Not checked yet</string>
-    <string name="setting_api_status_checking">Checking /health…</string>
-    <string name="setting_api_status_connected">Connected · %1$s v%2$s (MusicFilter active)</string>
-    <string name="setting_api_status_failed">Unreachable: %1$s</string>
     <string name="setting_rust_ffi_title">Rust Audio Core (UniFFI)</string>
     <string name="setting_deferred_section">Additional controls for %1$s unlock in Phases 4–10.</string>
     <string name="rust_status_connected">Native core loaded: %1$s</string>
@@ -323,7 +316,7 @@
     <string name="cd_voice_search">Voice search</string>
 
     <string name="podcasts_search_hint">Search podcasts &amp; episodes…</string>
-    <string name="podcasts_status_live">Live podcasts · YT Music</string>
+    <string name="podcasts_status_live">Live podcasts · Audio feeds</string>
     <string name="podcasts_status_offline">Offline &amp; subscribed podcasts</string>
     <string name="podcasts_shows_heading">Shows</string>
     <string name="podcasts_episodes_heading">Episodes</string>
@@ -342,7 +335,7 @@
     <string name="notif_action_unlike">Unlike</string>
     <string name="action_refresh">Refresh</string>
 
-    <string name="featured_status_live">Live Featured · YT Music</string>
+    <string name="featured_status_live">Live Featured · Audio-only</string>
     <string name="featured_status_offline">Offline · Sample Highlights</string>
     <string name="featured_filter_all">All</string>
     <string name="featured_filter_playlists">Playlists</string>
@@ -421,28 +414,6 @@
     <string name="licenses_filter_android">Android</string>
     <string name="licenses_filter_python">Python</string>
     <string name="licenses_filter_rust">Rust</string>
-
-    <string name="lastfm_card_title">Last.fm Scrobbling (Optional)</string>
-    <string name="lastfm_card_desc">Off by default. Session keys are encrypted inside Android Keystore and offline scrobbles queue safely on-device.</string>
-    <string name="lastfm_enable_toggle">Enable Last.fm scrobbling</string>
-    <string name="lastfm_status_connected_fmt">Connected as %1$s · %2$d queued offline</string>
-    <string name="lastfm_status_signed_out">Not signed in · %1$d queued</string>
-    <string name="lastfm_keys_missing_notice">Last.fm API keys not configured in Secrets; set LASTFM_API_KEY and LASTFM_API_SECRET to sign in.</string>
-    <string name="lastfm_username_hint">Last.fm username</string>
-    <string name="lastfm_password_hint">Password</string>
-    <string name="lastfm_action_sign_in">Sign in</string>
-    <string name="lastfm_action_sign_out">Sign out</string>
-    <string name="lastfm_action_flush_queue">Flush queue</string>
-
-    <string name="ytm_sync_card_title">YT Music Account Sync (Optional)</string>
-    <string name="ytm_sync_card_desc">Off by default. Browser session cookies are encrypted in Android Keystore on-device, never logged, and never auto-uploaded.</string>
-    <string name="ytm_sync_enable_toggle">Enable YT Music library sync</string>
-    <string name="ytm_sync_status_configured_fmt">Encrypted session saved (%1$s)</string>
-    <string name="ytm_sync_status_empty">No encrypted session cookie stored</string>
-    <string name="ytm_sync_cookie_hint">Session cookie header (stored locally in Keystore)</string>
-    <string name="ytm_sync_label_hint">Account label (optional)</string>
-    <string name="ytm_sync_action_save">Encrypt &amp; Save</string>
-    <string name="ytm_sync_action_clear">Remove cookie</string>
 
     <string name="updater_card_title">App Releases &amp; Verification</string>
     <string name="updater_card_desc">Checks GitHub Releases over HTTPS and verifies both SHA-256 digest and APK signing certificate fingerprint before installing.</string>

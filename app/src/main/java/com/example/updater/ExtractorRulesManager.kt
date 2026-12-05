@@ -38,7 +38,13 @@ data class ExtractorRulesManifest(
     @SerialName("signature_param_keys")
     val signatureParamKeys: List<String> = emptyList(),
     @SerialName("stream_url_hosts")
-    val streamUrlHosts: List<String> = listOf("audio.licensed-catalog.example", "cdn.licensed-catalog.example"),
+    val streamUrlHosts: List<String> = listOf(
+        "audio.licensed-catalog.example",
+        "cdn.licensed-catalog.example",
+        "api.audius.co",
+        "audio-ssl.itunes.apple.com",
+        "mzstatic.com",
+    ),
     val sha256: String = "",
 )
 

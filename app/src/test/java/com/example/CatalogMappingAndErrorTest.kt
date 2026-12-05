@@ -179,7 +179,7 @@ class CatalogMappingAndErrorTest {
 
     @Test
     fun repositoryFallsBackExplicitlyWhenBackendUnreachable() = runTest {
-        val repo = CatalogRepository { FakeCadenceApiService(shouldFail = true) }
+        val repo = CatalogRepository(publicCatalogClient = null) { FakeCadenceApiService(shouldFail = true) }
         val result = repo.search(
             baseUrl = "https://10.0.2.2:8443",
             query = "Midnight",

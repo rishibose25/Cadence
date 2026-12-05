@@ -41,7 +41,8 @@ from app.services.music_filter import (
 )
 from app.services.url_security import redact_sensitive_text
 
-YOUTUBE_API_BASE_URL = "https://www.googleapis.com/youtube/v3"
+YOUTUBE_API_BASE_URL = "https://youtube.googleapis.com/youtube/v3/"
+_DOCUMENTED_RESOURCE_PATHS = frozenset({"search", "videos", "playlists", "playlistItems", "channels"})
 
 # ISO 8601 duration regex (e.g., PT1H2M34S, PT4M12S, PT30S)
 ISO_DURATION_REGEX = re.compile(
@@ -107,7 +108,9 @@ class YouTubeDataApiCatalogSource:
 
     def _get_api_key(self) -> str | None:
         key = (
-            self._settings.youtube_api_key
+            self._settings.youtube_data_api_key
+            or os.environ.get("YOUTUBE_DATA_API_KEY")
+            or os.environ.get("CADENCE_YOUTUBE_DATA_API_KEY")
             or os.environ.get("YOUTUBE_API_KEY")
             or os.environ.get("CADENCE_YOUTUBE_API_KEY")
         )
@@ -127,15 +130,19 @@ class YouTubeDataApiCatalogSource:
         return raw_id.removeprefix("ytm:").removeprefix("yt:")
 
     async def _api_get(self, endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
+        clean_endpoint = endpoint.strip().lstrip("/")
+        if clean_endpoint not in _DOCUMENTED_RESOURCE_PATHS:
+            raise CatalogSourceUnavailable(f"Unsupported YouTube Data API resource path: {clean_endpoint}")
+
         api_key = self._get_api_key()
         if not api_key:
-            raise CatalogSourceUnavailable("YouTube Data API key is not configured on the backend.")
+            raise CatalogSourceUnavailable("YOUTUBE_DATA_API_KEY is not configured on the backend.")
 
         headers = {
             "X-Goog-Api-Key": api_key,
             "Accept": "application/json",
         }
-        url = f"{YOUTUBE_API_BASE_URL}/{endpoint}"
+        url = f"{YOUTUBE_API_BASE_URL}{clean_endpoint}"
         try:
             if self._http_client is not None:
                 resp = await self._http_client.get(
@@ -161,11 +168,19 @@ class YouTubeDataApiCatalogSource:
             raise CatalogSourceUnavailable(f"YouTube Data API returned HTTP {resp.status_code}.")
         return resp.json()
 
+    @staticmethod
+    def _clean_artist_name(raw_channel: str | None, fallback: str = "Artist") -> str:
+        name = str(raw_channel or fallback).strip()
+        if name.endswith(" - Topic"):
+            name = name[:-8].strip()
+        return name or fallback
+
     async def search(
         self,
         query: str,
         category: str = "songs",
         include_music_videos: bool = False,
+        limit: int = 25,
     ) -> SearchResponse:
         api_key = self._get_api_key()
         music_filter = self._filter(include_music_videos=include_music_videos)
@@ -238,12 +253,12 @@ class YouTubeDataApiCatalogSource:
                 is_live = live_flags.get(vid, snippet_live)
 
                 title = str(snippet.get("title") or vid).strip()
-                channel_title = str(snippet.get("channelTitle") or "Artist").strip()
+                channel_title = self._clean_artist_name(snippet.get("channelTitle"), fallback="Artist")
                 channel_id = snippet.get("channelId")
                 artwork = pick_youtube_thumbnail(snippet.get("thumbnails"))
                 duration = durations.get(vid)
 
-                track = Track(
+                track = MusicTrack(
                     id=f"ytm:{vid}",
                     source=SourceType.YOUTUBE_MUSIC,
                     source_id=vid,
@@ -261,7 +276,7 @@ class YouTubeDataApiCatalogSource:
             return SearchResponse(
                 query=query,
                 filter_category=category,
-                items=tracks,
+                items=tracks[:limit],
                 music_filter_applied=True,
             )
         except Exception:
@@ -290,13 +305,13 @@ class YouTubeDataApiCatalogSource:
             channel_id = snippet.get("channelId")
             artwork = pick_youtube_thumbnail(snippet.get("thumbnails"))
             items.append(
-                Track(
+                MusicTrack(
                     id=f"ytm:{pid}",
                     source=SourceType.YOUTUBE_MUSIC,
                     source_id=pid,
                     result_type=result_type,
                     title=title,
-                    artists=[ArtistRef(id=channel_id, name=channel_title)],
+                    artists=[ArtistRef(id=channel_id, name=self._clean_artist_name(channel_title, fallback="Channel"))],
                     artwork_url=artwork,
                     is_audio_only=True,
                     badge_label="YouTube · Metadata",
@@ -329,13 +344,13 @@ class YouTubeDataApiCatalogSource:
             title = str(snippet.get("title") or cid).strip()
             artwork = pick_youtube_thumbnail(snippet.get("thumbnails"))
             items.append(
-                Track(
+                MusicTrack(
                     id=f"ytm:{cid}",
                     source=SourceType.YOUTUBE_MUSIC,
                     source_id=cid,
                     result_type=ResultType.ARTIST,
-                    title=title,
-                    artists=[ArtistRef(id=cid, name=title)],
+                    title=self._clean_artist_name(title, fallback=cid),
+                    artists=[ArtistRef(id=cid, name=self._clean_artist_name(title, fallback=cid))],
                     artwork_url=artwork,
                     is_audio_only=True,
                     badge_label="YouTube Channel",
@@ -392,13 +407,13 @@ class YouTubeDataApiCatalogSource:
             channel = str(snippet.get("channelTitle") or "Artist").strip()
             channel_id = snippet.get("channelId")
 
-            return Track(
+            return MusicTrack(
                 id=f"ytm:{clean_id}",
                 source=SourceType.YOUTUBE_MUSIC,
                 source_id=clean_id,
                 result_type=ResultType.SONG,
                 title=title,
-                artists=[ArtistRef(id=channel_id, name=channel)],
+                artists=[ArtistRef(id=channel_id, name=self._clean_artist_name(channel))],
                 duration_seconds=dur,
                 artwork_url=pick_youtube_thumbnail(snippet.get("thumbnails")),
                 is_audio_only=True,
@@ -474,12 +489,12 @@ class YouTubeDataApiCatalogSource:
                     continue
                 owner = str(ps.get("videoOwnerChannelTitle") or channel).strip()
                 owner_id = ps.get("videoOwnerChannelId") or channel_id
-                candidate = Track(
+                candidate = MusicTrack(
                     id=f"ytm:{vid}",
                     source=SourceType.YOUTUBE_MUSIC,
                     source_id=vid,
                     title=str(ps.get("title") or vid).strip(),
-                    artists=[ArtistRef(id=owner_id, name=owner)],
+                    artists=[ArtistRef(id=owner_id, name=self._clean_artist_name(owner))],
                     album=AlbumRef(id=clean_id, title=playlist_title, artwork_url=artwork),
                     duration_seconds=durations.get(vid),
                     artwork_url=pick_youtube_thumbnail(ps.get("thumbnails")) or artwork,
@@ -626,7 +641,7 @@ class YouTubeDataApiCatalogSource:
                     ch_title = str(sn.get("channelTitle") or "Podcast Channel").strip()
                     published = str(sn.get("publishedAt") or "")[:10] or None
                     episodes.append(
-                        PodcastEpisodeItem(
+                        PodcastEpisode(
                             id=f"ytm:{vid}",
                             source=SourceType.YOUTUBE_MUSIC,
                             source_id=vid,
@@ -653,15 +668,20 @@ class YouTubeDataApiCatalogSource:
 
         return self._fallback_podcast_search(query)
 
-    async def get_podcast_show(self, show_id: str) -> PodcastShowDetailResponse | None:
+    async def get_podcast_show(
+        self,
+        show_id: str,
+        limit: int = 30,
+    ) -> PodcastShowDetailResponse | None:
         api_key = self._get_api_key()
         clean_id = self._strip_prefix(show_id)
-        if api_key and (show_id.startswith("ytm:") or show_id.startswith("yt:")):
+        is_sample_podcast = show_id.startswith("podcast:")
+        if api_key and not is_sample_podcast:
             try:
                 album = await self.get_album(clean_id)
                 if album is not None:
                     episodes = [
-                        PodcastEpisodeItem(
+                        PodcastEpisode(
                             id=track.id,
                             source=SourceType.YOUTUBE_MUSIC,
                             source_id=track.source_id,
@@ -673,7 +693,7 @@ class YouTubeDataApiCatalogSource:
                             is_audio_only=True,
                             audio_feed_url=None,
                         )
-                        for track in album.tracks
+                        for track in album.tracks[:limit]
                     ]
                     return PodcastShowDetailResponse(
                         id=album.id,

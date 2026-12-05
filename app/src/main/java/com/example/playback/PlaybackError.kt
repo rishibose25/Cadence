@@ -46,7 +46,7 @@ sealed interface PlaybackError {
 
     data class BackendUnreachable(
         val endpoint: String,
-        override val userMessage: String = "Catalog server is unreachable; check backend URL in Settings.",
+        override val userMessage: String = "Catalog service is temporarily unreachable. Please retry.",
         override val canRetry: Boolean = true,
     ) : PlaybackError
 

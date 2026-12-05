@@ -46,8 +46,6 @@ data class PlaybackPreferencesState(
     val songCacheMaxMb: Int = 512,
     val imageCacheMaxMb: Int = 128,
     val dsp: DspSettings = DspSettings(),
-    val lastFmScrobblingEnabled: Boolean = false,
-    val ytMusicSyncEnabled: Boolean = false,
     val updaterRepoSlug: String = "cadence-audio/cadence",
     val allowServerTranscoding: Boolean = false,
     val rustEngineForAllFormats: Boolean = false,
@@ -68,10 +66,6 @@ object PlaybackPreferencesStore {
 
     fun setMobileQuality(quality: StreamQuality) {
         _state.update { it.copy(mobileQuality = quality) }
-    }
-
-    fun setBackendBaseUrl(url: String) {
-        _state.update { it.copy(backendBaseUrl = url.trim()) }
     }
 
     fun setIncludeMusicVideos(enabled: Boolean) {
@@ -215,14 +209,6 @@ object PlaybackPreferencesStore {
         _state.update {
             it.copy(dsp = it.dsp.copy(playbackPitch = pitch).clamped())
         }
-    }
-
-    fun setLastFmScrobblingEnabled(enabled: Boolean) {
-        _state.update { it.copy(lastFmScrobblingEnabled = enabled) }
-    }
-
-    fun setYtMusicSyncEnabled(enabled: Boolean) {
-        _state.update { it.copy(ytMusicSyncEnabled = enabled) }
     }
 
     fun setUpdaterRepoSlug(slug: String) {

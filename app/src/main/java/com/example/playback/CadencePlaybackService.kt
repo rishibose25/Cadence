@@ -55,8 +55,6 @@ import com.example.data.local.PreferencesRepository
 import com.example.data.local.db.CadenceDatabase
 import com.example.data.remote.BackendClientFactory
 import com.example.diagnostics.CadenceDiagnosticsLog
-import com.example.scrobble.ScrobbleManager
-import com.example.scrobble.ScrobblePolicy
 import com.example.ui.model.RepeatMode
 import com.example.ui.model.SleepTimerMode
 import com.example.ui.model.SleepTimerState
@@ -100,7 +98,6 @@ class CadencePlaybackService : MediaLibraryService() {
     private lateinit var exoPlayer: ExoPlayer
     private lateinit var unifiedPlayer: CadenceUnifiedPlayer
     private lateinit var networkMonitor: PlaybackNetworkMonitor
-    private lateinit var scrobbleManager: ScrobbleManager
     private var mediaLibrarySession: MediaLibrarySession? = null
 
     private val backoffPolicy = BackoffPolicy()
@@ -123,12 +120,6 @@ class CadencePlaybackService : MediaLibraryService() {
     @Volatile
     private var lastResolvedCodec: String? = null
     private var lastPreloadedTrackId: String? = null
-
-    private var activeScrobbleTrack: UiTrack? = null
-    private var activeScrobbleStartedEpochSec: Long = 0L
-    private var activeScrobbleAccumulatedMs: Long = 0L
-    private var activeScrobblePlayStartedElapsedMs: Long = 0L
-    private var activeScrobbleSubmitted: Boolean = false
 
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
@@ -166,7 +157,6 @@ class CadencePlaybackService : MediaLibraryService() {
         systemEqController = SystemEqualizerController()
         libraryRepo = LibraryPersistenceRepository(CadenceDatabase.getInstance(applicationContext))
         preferencesRepo = PreferencesRepository(applicationContext)
-        scrobbleManager = ScrobbleManager(applicationContext)
 
         // Hydrate DataStore preferences synchronously once so cache size & DSP start with user settings.
         val initialPrefs = runBlocking(Dispatchers.IO) {
@@ -193,7 +183,6 @@ class CadencePlaybackService : MediaLibraryService() {
             lockManager = lockManager,
             onTrackCompleted = {
                 serviceScope.launch {
-                    flushActiveScrobbleProgress(forceCheck = true)
                     if (sleepEndOfTrackActive) {
                         sleepEndOfTrackActive = false
                         PlaybackStateBridge.reportSleepTimer(SleepTimerState())
@@ -211,7 +200,6 @@ class CadencePlaybackService : MediaLibraryService() {
             },
             onFocusPauseRequested = {
                 serviceScope.launch {
-                    pauseScrobbleClock()
                     exoPlayer.pause()
                     lockManager.releaseAll()
                     persistSnapshotNow(wasPlaying = false)
@@ -220,7 +208,6 @@ class CadencePlaybackService : MediaLibraryService() {
             },
             onFocusResumeRequested = {
                 serviceScope.launch {
-                    resumeScrobbleClockIfReady()
                     syncWidgetState()
                 }
             },
@@ -387,7 +374,6 @@ class CadencePlaybackService : MediaLibraryService() {
                 currentTrackNeedsWifiLock && (exoPlayer.isPlaying || exoPlayer.playWhenReady)
             },
             onGracePeriodExpiredPause = {
-                pauseScrobbleClock()
                 exoPlayer.pause()
                 lockManager.releaseAll()
                 PlaybackStateBridge.reportNetworkPaused(true)
@@ -518,7 +504,6 @@ class CadencePlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         CadenceDiagnosticsLog.info("Service", "CadencePlaybackService destroying")
-        pauseScrobbleClock()
         runCatching { networkMonitor.stop() }
         runCatching { audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback) }
         runBlocking(Dispatchers.IO) {
@@ -831,7 +816,6 @@ class CadencePlaybackService : MediaLibraryService() {
 
         override fun pause() {
             networkMonitor.clearNetworkPauseFlag()
-            pauseScrobbleClock()
             if (rustCoordinator.isNativeActive) {
                 rustCoordinator.pause()
             } else {
@@ -845,7 +829,6 @@ class CadencePlaybackService : MediaLibraryService() {
 
         override fun stop() {
             networkMonitor.clearNetworkPauseFlag()
-            pauseScrobbleClock()
             if (rustCoordinator.isNativeActive) {
                 rustCoordinator.stop()
             }
@@ -930,7 +913,6 @@ class CadencePlaybackService : MediaLibraryService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            flushActiveScrobbleProgress(forceCheck = true)
             val id = mediaItem?.mediaId
             if (id != activeRetryTrackId) {
                 activeRetryTrackId = id
@@ -959,18 +941,12 @@ class CadencePlaybackService : MediaLibraryService() {
             }
             mediaItem?.let { item ->
                 val uiTrack = MediaItemMapper.toUiTrack(item)
-                beginScrobbleSession(uiTrack)
                 if (!uiTrack.isPodcastEpisode) {
                     serviceScope.launch(Dispatchers.IO) {
                         libraryRepo.recordTrackPlayed(uiTrack)
                     }
-                    if (PlaybackPreferencesStore.state.value.lastFmScrobblingEnabled && exoPlayer.playWhenReady) {
-                        serviceScope.launch(Dispatchers.IO) {
-                            scrobbleManager.notifyNowPlaying(uiTrack, enabled = true)
-                        }
-                    }
                 }
-            } ?: clearScrobbleSession()
+            }
             persistSnapshotNow(wasPlaying = exoPlayer.playWhenReady)
             syncWidgetState()
         }
@@ -980,7 +956,6 @@ class CadencePlaybackService : MediaLibraryService() {
                 retryAttemptsForTrack = 0
                 PlaybackStateBridge.clearError()
                 networkMonitor.clearNetworkPauseFlag()
-                resumeScrobbleClockIfReady()
                 lockManager.acquireForActivePlayback(needsNetworkWifiLock = currentTrackNeedsWifiLock)
                 if (exoPlayer.audioSessionId != C.AUDIO_SESSION_ID_UNSET && !rustCoordinator.isNativeActive) {
                     val dsp = PlaybackPreferencesStore.state.value.dsp.clamped()
@@ -991,8 +966,6 @@ class CadencePlaybackService : MediaLibraryService() {
                     reportCurrentEqStatus(dsp)
                 }
             } else {
-                pauseScrobbleClock()
-                flushActiveScrobbleProgress(forceCheck = true)
                 if (!rustCoordinator.isNativeActive) {
                     lockManager.releaseAll()
                 }
@@ -1010,9 +983,6 @@ class CadencePlaybackService : MediaLibraryService() {
                 exoPlayer.playWhenReady = false
                 lockManager.releaseAll()
             } else if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
-                if (playbackState == Player.STATE_ENDED) {
-                    flushActiveScrobbleProgress(forceCheck = true)
-                }
                 if (!rustCoordinator.isNativeActive) {
                     lockManager.releaseAll()
                 }
@@ -1023,7 +993,6 @@ class CadencePlaybackService : MediaLibraryService() {
         override fun onPlayerError(error: PlaybackException) {
             val redactedMsg = BackendClientFactory.redactSensitiveUrl(error.message ?: "")
             CadenceDiagnosticsLog.error("Player", "Playback error ${error.errorCodeName}: $redactedMsg")
-            pauseScrobbleClock()
             lockManager.releaseAll()
             persistSnapshotNow(wasPlaying = false)
             syncWidgetState(forcePlaying = false)
@@ -1383,63 +1352,6 @@ class CadencePlaybackService : MediaLibraryService() {
         )
         CadenceWidgetStateStore.save(applicationContext, state)
         CadenceWidgetProvider.requestUpdate(applicationContext)
-    }
-
-    private fun beginScrobbleSession(track: UiTrack) {
-        activeScrobbleTrack = track
-        activeScrobbleStartedEpochSec = System.currentTimeMillis() / 1_000L
-        activeScrobbleAccumulatedMs = 0L
-        activeScrobblePlayStartedElapsedMs = if (unifiedPlayer.isPlaying) System.currentTimeMillis() else 0L
-        activeScrobbleSubmitted = false
-    }
-
-    private fun clearScrobbleSession() {
-        activeScrobbleTrack = null
-        activeScrobbleAccumulatedMs = 0L
-        activeScrobblePlayStartedElapsedMs = 0L
-        activeScrobbleSubmitted = false
-    }
-
-    private fun resumeScrobbleClockIfReady() {
-        if (activeScrobbleTrack == null) {
-            exoPlayer.currentMediaItem?.let { beginScrobbleSession(MediaItemMapper.toUiTrack(it)) }
-        }
-        if (activeScrobbleTrack != null && activeScrobblePlayStartedElapsedMs == 0L) {
-            activeScrobblePlayStartedElapsedMs = System.currentTimeMillis()
-        }
-    }
-
-    private fun pauseScrobbleClock() {
-        if (activeScrobblePlayStartedElapsedMs > 0L) {
-            val delta = (System.currentTimeMillis() - activeScrobblePlayStartedElapsedMs).coerceAtLeast(0L)
-            activeScrobbleAccumulatedMs += delta
-            activeScrobblePlayStartedElapsedMs = 0L
-        }
-    }
-
-    private fun flushActiveScrobbleProgress(forceCheck: Boolean) {
-        val track = activeScrobbleTrack ?: return
-        if (activeScrobbleSubmitted || track.isPodcastEpisode) return
-        if (!PlaybackPreferencesStore.state.value.lastFmScrobblingEnabled) return
-
-        val runningDelta = if (activeScrobblePlayStartedElapsedMs > 0L) {
-            (System.currentTimeMillis() - activeScrobblePlayStartedElapsedMs).coerceAtLeast(0L)
-        } else {
-            0L
-        }
-        val totalListenedMs = activeScrobbleAccumulatedMs + runningDelta
-        if (forceCheck && ScrobblePolicy.shouldScrobble(track.durationSeconds, totalListenedMs)) {
-            activeScrobbleSubmitted = true
-            val startedSec = activeScrobbleStartedEpochSec
-            serviceScope.launch(Dispatchers.IO) {
-                scrobbleManager.recordCompletedOrThresholdListen(
-                    track = track,
-                    listenedMs = totalListenedMs,
-                    startedAtEpochSec = startedSec,
-                    enabled = true,
-                )
-            }
-        }
     }
 
     private class RoutingCacheDataSource(

@@ -1,10 +1,35 @@
 from contextlib import asynccontextmanager
+import logging
 
 from fastapi import FastAPI
 
 from app.config import get_settings
 from app.db.session import BackendStorage
 from app.routers import catalog, health, playback, playlists, podcasts, search, stream, system
+from app.services.url_security import redact_sensitive_text
+
+
+class _SensitiveLogRedactionFilter(logging.Filter):
+    """Redacts API keys, Bearer tokens, and auth headers from backend request logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+            sanitized = redact_sensitive_text(rendered)
+            if sanitized != rendered:
+                record.msg = sanitized
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+def _install_log_redaction() -> None:
+    redaction_filter = _SensitiveLogRedactionFilter()
+    for logger_name in ("", "uvicorn", "uvicorn.access", "uvicorn.error", "httpx", "httpcore"):
+        logger = logging.getLogger(logger_name)
+        if not any(isinstance(f, _SensitiveLogRedactionFilter) for f in logger.filters):
+            logger.addFilter(redaction_filter)
 
 
 @asynccontextmanager
@@ -19,6 +44,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    _install_log_redaction()
     settings = get_settings()
     app = FastAPI(
         title="Cadence Catalog API",

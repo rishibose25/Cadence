@@ -12,9 +12,6 @@ import com.example.diagnostics.DiagnosticsReportBuilder
 import com.example.playback.AndroidAutoCatalogData
 import com.example.playback.AndroidAutoLibraryTree
 import com.example.playback.PlaybackPreferencesStore
-import com.example.scrobble.LastFmSigner
-import com.example.scrobble.ScrobbleManager
-import com.example.scrobble.ScrobblePolicy
 import com.example.security.KeystoreTokenVault
 import com.example.security.SecretCipher
 import com.example.ui.licenses.LicenseEcosystem
@@ -195,15 +192,14 @@ class Phase10FeaturesTest {
         val vault = KeystoreTokenVault(context, deterministicCipher)
         vault.clearAll()
 
-        vault.putSecret(KeystoreTokenVault.KEY_LASTFM_SESSION_KEY, "secret_session_key_987")
-        vault.putSecret(KeystoreTokenVault.KEY_YTM_COOKIE, "SAPISID=abc123; __Secure-3PAPISID=xyz999")
-        assertTrue(vault.hasSecret(KeystoreTokenVault.KEY_LASTFM_SESSION_KEY))
-        assertEquals("secret_session_key_987", vault.getSecret(KeystoreTokenVault.KEY_LASTFM_SESSION_KEY))
-        assertEquals("SAPISID=abc123; __Secure-3PAPISID=xyz999", vault.getSecret(KeystoreTokenVault.KEY_YTM_COOKIE))
+        vault.putSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN, "secret_provider_token_987")
+        vault.putSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_LABEL, "Authorized Studio")
+        assertTrue(vault.hasSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN))
+        assertEquals("secret_provider_token_987", vault.getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN))
+        assertEquals("Authorized Studio", vault.getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_LABEL))
 
         val rawOnDisk = File(context.filesDir, KeystoreTokenVault.VAULT_FILE_NAME).readText(Charsets.UTF_8)
-        assertFalse(rawOnDisk.contains("secret_session_key_987"))
-        assertFalse(rawOnDisk.contains("SAPISID=abc123"))
+        assertFalse(rawOnDisk.contains("secret_provider_token_987"))
 
         val redacted = CadenceDiagnosticsLog.redactSensitive(
             "POST api_sig=deadbeef1234 sk=mysession99 cookie=secretVal Bearer eyJhbGciOiJIUzI1NiJ9",
@@ -215,37 +211,6 @@ class Phase10FeaturesTest {
         assertTrue(redacted.contains("[REDACTED]"))
 
         vault.clearAll()
-    }
-
-    @Test
-    fun lastFmSignerAndScrobblePolicy_enforceSpecDeterministically() {
-        val params = mapOf(
-            "method" to "track.scrobble",
-            "artist" to "Kestrel",
-            "track" to "Glass Horizon",
-            "timestamp" to "1700000000",
-            "api_key" to "test_api_key",
-            "sk" to "test_session",
-            "format" to "json",
-            "callback" to "ignored",
-        )
-        val sig = LastFmSigner.computeSignature(params, "test_secret")
-
-        val expectedRaw = "api_keytest_api_keyartistKestrelmethodtrack.scrobblesktest_sessiontimestamp1700000000trackGlass Horizontest_secret"
-        val expectedMd5 = MessageDigest.getInstance("MD5")
-            .digest(expectedRaw.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-        assertEquals(expectedMd5, sig)
-        assertEquals(32, sig.length)
-
-        // Tracks shorter than 30s must never scrobble
-        assertFalse(ScrobblePolicy.shouldScrobble(durationSeconds = 29, listenedMs = 29_000L))
-        // 120s track requires >= 60s (50%)
-        assertFalse(ScrobblePolicy.shouldScrobble(durationSeconds = 120, listenedMs = 59_999L))
-        assertTrue(ScrobblePolicy.shouldScrobble(durationSeconds = 120, listenedMs = 60_000L))
-        // Long track (600s) caps threshold at 240s (4 minutes)
-        assertFalse(ScrobblePolicy.shouldScrobble(durationSeconds = 600, listenedMs = 239_999L))
-        assertTrue(ScrobblePolicy.shouldScrobble(durationSeconds = 600, listenedMs = 240_000L))
     }
 
     @Test
@@ -309,13 +274,9 @@ class Phase10FeaturesTest {
         val snapshot = DiagnosticsReportBuilder.collect(
             context = context,
             extractorRulesVersion = 20261201,
-            scrobblingEnabled = false,
-            ytMusicSyncEnabled = false,
         )
         assertEquals(BuildConfig.VERSION_NAME, snapshot.appVersion)
         assertEquals(20261201, snapshot.extractorRulesVersion)
-        assertFalse(snapshot.scrobblingEnabled)
-        assertFalse(snapshot.ytMusicSyncEnabled)
 
         val exportedJson = DiagnosticsReportBuilder.serializeBundleJson(snapshot)
         assertTrue(exportedJson.contains("app_version"))
@@ -338,24 +299,17 @@ class Phase10FeaturesTest {
     @Test
     fun phase10Preferences_defaultOffAndBackwardsCompatibleWithLegacyBackup() = runTest {
         val defaults = PersistedPreferencesSnapshot()
-        assertFalse(defaults.lastFmScrobblingEnabled)
-        assertFalse(defaults.ytMusicSyncEnabled)
+        assertEquals("cadence-audio/cadence", defaults.updaterRepoSlug)
 
         val prefsRepo = PreferencesRepository(context)
         val json = Json { ignoreUnknownKeys = true }
         val custom = PersistedPreferencesSnapshot(
-            lastFmScrobblingEnabled = true,
-            ytMusicSyncEnabled = true,
             updaterRepoSlug = "custom-org/cadence-fork",
         )
         val roundTripped = json.decodeFromString<PersistedPreferencesSnapshot>(json.encodeToString(custom))
-        assertTrue(roundTripped.lastFmScrobblingEnabled)
-        assertTrue(roundTripped.ytMusicSyncEnabled)
         assertEquals("custom-org/cadence-fork", roundTripped.updaterRepoSlug)
 
         prefsRepo.applySnapshotToRuntimeStore(roundTripped)
-        assertTrue(PlaybackPreferencesStore.state.value.lastFmScrobblingEnabled)
-        assertTrue(PlaybackPreferencesStore.state.value.ytMusicSyncEnabled)
         assertEquals("custom-org/cadence-fork", PlaybackPreferencesStore.state.value.updaterRepoSlug)
 
         val legacyJson = """
@@ -365,16 +319,15 @@ class Phase10FeaturesTest {
               "app_version": "0.1.0",
               "exported_at_ms": 1700000000000,
               "preferences": {
-                "podcastsTabEnabled": false
+                "podcastsTabEnabled": false,
+                "ytMusicSyncEnabled": true
               }
             }
         """.trimIndent()
         val restored = DatabaseBackupManager.validateAndParseBackup(legacyJson).getOrThrow()
-        assertFalse(restored.preferences?.lastFmScrobblingEnabled == true)
-        assertFalse(restored.preferences?.ytMusicSyncEnabled == true)
+        assertFalse(restored.preferences?.podcastsTabEnabled == true)
 
         // Reset runtime defaults
         prefsRepo.applySnapshotToRuntimeStore(PersistedPreferencesSnapshot())
-        assertEquals(0, ScrobbleManager(context).loadPendingScrobbles().size)
     }
 }

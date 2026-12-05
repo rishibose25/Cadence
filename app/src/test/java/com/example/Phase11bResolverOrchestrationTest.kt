@@ -234,15 +234,13 @@ class Phase11bResolverOrchestrationTest {
     }
 
     @Test
-    fun providerBearerToken_vaultKeysStayIsolatedFromYtMusicCookies() {
-        assertFalse(
-            com.example.security.KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN ==
-                com.example.security.KeystoreTokenVault.KEY_YTM_COOKIE,
-        )
-        assertFalse(
-            com.example.security.KeystoreTokenVault.KEY_LICENSED_PROVIDER_LABEL ==
-                com.example.security.KeystoreTokenVault.KEY_YTM_ACCOUNT_LABEL,
-        )
+    fun providerBearerToken_vaultHasNoYtMusicCookieKeysAndRedactsLogs() {
+        val vaultFieldNames = com.example.security.KeystoreTokenVault.Companion::class.java.declaredFields
+            .map { it.name } +
+            com.example.security.KeystoreTokenVault::class.java.declaredFields.map { it.name }
+        assertTrue(vaultFieldNames.none { it.contains("YTM", ignoreCase = true) })
+        assertTrue(com.example.security.KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN.isNotBlank())
+        assertTrue(com.example.security.KeystoreTokenVault.KEY_LICENSED_PROVIDER_LABEL.isNotBlank())
 
         val logLine = "Authorization: Bearer prov_tok_12345 url=https://cdn.licensed-catalog.example/audio.flac?sig=xyz"
         val redacted = CadenceDiagnosticsLog.redactSensitive(logLine)

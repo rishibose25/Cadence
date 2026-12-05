@@ -63,8 +63,6 @@ data class PersistedPreferencesSnapshot(
     val bitPerfectUsbRequested: Boolean = false,
     val playbackSpeed: Float = 1.0f,
     val playbackPitch: Float = 1.0f,
-    val lastFmScrobblingEnabled: Boolean = false,
-    val ytMusicSyncEnabled: Boolean = false,
     val updaterRepoSlug: String = "cadence-audio/cadence",
     val allowServerTranscoding: Boolean = false,
     val rustEngineForAllFormats: Boolean = false,
@@ -117,7 +115,7 @@ class PreferencesRepository(private val context: Context) {
             isSearchHistoryPaused = prefs[Keys.SEARCH_HISTORY_PAUSED] ?: false,
             wifiStreamQuality = prefs[Keys.WIFI_QUALITY] ?: StreamQuality.HIGH.name,
             mobileStreamQuality = prefs[Keys.MOBILE_QUALITY] ?: StreamQuality.NORMAL.name,
-            backendBaseUrl = prefs[Keys.BACKEND_URL] ?: BuildConfig.BACKEND_BASE_URL,
+            backendBaseUrl = BuildConfig.BACKEND_BASE_URL,
             songCacheMaxMb = (prefs[Keys.SONG_CACHE_MAX_MB] ?: 512).coerceIn(128, 4096),
             imageCacheMaxMb = (prefs[Keys.IMAGE_CACHE_MAX_MB] ?: 128).coerceIn(32, 512),
             eqEnabled = prefs[Keys.EQ_ENABLED] ?: false,
@@ -131,8 +129,6 @@ class PreferencesRepository(private val context: Context) {
             bitPerfectUsbRequested = prefs[Keys.BIT_PERFECT_USB] ?: false,
             playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.0f),
             playbackPitch = (prefs[Keys.PLAYBACK_PITCH] ?: 1.0f).coerceIn(0.5f, 1.5f),
-            lastFmScrobblingEnabled = prefs[Keys.LASTFM_SCROBBLING_ENABLED] ?: false,
-            ytMusicSyncEnabled = prefs[Keys.YTM_SYNC_ENABLED] ?: false,
             updaterRepoSlug = prefs[Keys.UPDATER_REPO_SLUG] ?: "cadence-audio/cadence",
             allowServerTranscoding = prefs[Keys.ALLOW_SERVER_TRANSCODING] ?: false,
             rustEngineForAllFormats = prefs[Keys.RUST_ENGINE_ALL_FORMATS] ?: false,
@@ -150,7 +146,6 @@ class PreferencesRepository(private val context: Context) {
 
         PlaybackPreferencesStore.setWifiQuality(wifi)
         PlaybackPreferencesStore.setMobileQuality(mobile)
-        PlaybackPreferencesStore.setBackendBaseUrl(snapshot.backendBaseUrl)
         PlaybackPreferencesStore.setIncludeMusicVideos(snapshot.includeMusicVideosInSearch)
         PlaybackPreferencesStore.setOfflineModeEnabled(snapshot.offlineModeEnabled)
         PlaybackPreferencesStore.setAutoplayEnabled(snapshot.autoplayEnabled)
@@ -162,8 +157,6 @@ class PreferencesRepository(private val context: Context) {
         PlaybackPreferencesStore.setKeepPlayingOnTaskRemoved(snapshot.keepPlayingOnTaskRemoved)
         PlaybackPreferencesStore.setPreferredAudioOutputDeviceId(snapshot.preferredAudioOutputDeviceId)
         PlaybackPreferencesStore.replaceDspSettings(snapshot.toDspSettings())
-        PlaybackPreferencesStore.setLastFmScrobblingEnabled(snapshot.lastFmScrobblingEnabled)
-        PlaybackPreferencesStore.setYtMusicSyncEnabled(snapshot.ytMusicSyncEnabled)
         PlaybackPreferencesStore.setUpdaterRepoSlug(snapshot.updaterRepoSlug)
         PlaybackPreferencesStore.setAllowServerTranscoding(snapshot.allowServerTranscoding)
         PlaybackPreferencesStore.setRustEngineForAllFormats(snapshot.rustEngineForAllFormats)
@@ -251,10 +244,6 @@ class PreferencesRepository(private val context: Context) {
         context.cadenceDataStore.edit { it[Keys.MOBILE_QUALITY] = quality.name }
     }
 
-    suspend fun setBackendBaseUrl(url: String) {
-        context.cadenceDataStore.edit { it[Keys.BACKEND_URL] = url.trim() }
-    }
-
     suspend fun setSongCacheMaxMb(maxMb: Int) {
         context.cadenceDataStore.edit { it[Keys.SONG_CACHE_MAX_MB] = maxMb.coerceIn(128, 4096) }
     }
@@ -305,7 +294,6 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.SEARCH_HISTORY_PAUSED] = snapshot.isSearchHistoryPaused
             prefs[Keys.WIFI_QUALITY] = snapshot.wifiStreamQuality
             prefs[Keys.MOBILE_QUALITY] = snapshot.mobileStreamQuality
-            prefs[Keys.BACKEND_URL] = snapshot.backendBaseUrl
             prefs[Keys.SONG_CACHE_MAX_MB] = snapshot.songCacheMaxMb.coerceIn(128, 4096)
             prefs[Keys.IMAGE_CACHE_MAX_MB] = snapshot.imageCacheMaxMb.coerceIn(32, 512)
             prefs[Keys.EQ_ENABLED] = snapshot.eqEnabled
@@ -319,22 +307,12 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BIT_PERFECT_USB] = snapshot.bitPerfectUsbRequested
             prefs[Keys.PLAYBACK_SPEED] = snapshot.playbackSpeed.coerceIn(0.5f, 2.0f)
             prefs[Keys.PLAYBACK_PITCH] = snapshot.playbackPitch.coerceIn(0.5f, 1.5f)
-            prefs[Keys.LASTFM_SCROBBLING_ENABLED] = snapshot.lastFmScrobblingEnabled
-            prefs[Keys.YTM_SYNC_ENABLED] = snapshot.ytMusicSyncEnabled
             prefs[Keys.UPDATER_REPO_SLUG] = snapshot.updaterRepoSlug
             prefs[Keys.ALLOW_SERVER_TRANSCODING] = snapshot.allowServerTranscoding
             prefs[Keys.RUST_ENGINE_ALL_FORMATS] = snapshot.rustEngineForAllFormats
             prefs[Keys.RESOLUTION_STRATEGY] = snapshot.resolutionStrategy
         }
         applySnapshotToRuntimeStore(snapshot)
-    }
-
-    suspend fun setLastFmScrobblingEnabled(enabled: Boolean) {
-        context.cadenceDataStore.edit { it[Keys.LASTFM_SCROBBLING_ENABLED] = enabled }
-    }
-
-    suspend fun setYtMusicSyncEnabled(enabled: Boolean) {
-        context.cadenceDataStore.edit { it[Keys.YTM_SYNC_ENABLED] = enabled }
     }
 
     suspend fun setUpdaterRepoSlug(slug: String) {
@@ -374,7 +352,6 @@ class PreferencesRepository(private val context: Context) {
         val SEARCH_HISTORY_PAUSED = booleanPreferencesKey("search_history_paused")
         val WIFI_QUALITY = stringPreferencesKey("wifi_stream_quality")
         val MOBILE_QUALITY = stringPreferencesKey("mobile_stream_quality")
-        val BACKEND_URL = stringPreferencesKey("backend_base_url")
         val SONG_CACHE_MAX_MB = intPreferencesKey("song_cache_max_mb")
         val IMAGE_CACHE_MAX_MB = intPreferencesKey("image_cache_max_mb")
         val EQ_ENABLED = booleanPreferencesKey("dsp_eq_enabled")
@@ -388,8 +365,6 @@ class PreferencesRepository(private val context: Context) {
         val BIT_PERFECT_USB = booleanPreferencesKey("dsp_bit_perfect_usb")
         val PLAYBACK_SPEED = floatPreferencesKey("dsp_playback_speed")
         val PLAYBACK_PITCH = floatPreferencesKey("dsp_playback_pitch")
-        val LASTFM_SCROBBLING_ENABLED = booleanPreferencesKey("lastfm_scrobbling_enabled")
-        val YTM_SYNC_ENABLED = booleanPreferencesKey("ytm_sync_enabled")
         val UPDATER_REPO_SLUG = stringPreferencesKey("updater_repo_slug")
         val ALLOW_SERVER_TRANSCODING = booleanPreferencesKey("allow_server_transcoding")
         val RUST_ENGINE_ALL_FORMATS = booleanPreferencesKey("rust_engine_for_all_formats")

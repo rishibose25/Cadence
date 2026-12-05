@@ -4,7 +4,6 @@
     <include domain="file" path="." />
     <include domain="sharedpref" path="." />
     <exclude domain="file" path="cadence_secure_secrets.json" />
-    <exclude domain="file" path="pending_scrobbles.json" />
     <exclude domain="file" path="diagnostics" />
     <exclude domain="file" path="extractor_rules" />
     <exclude domain="file" path="offline_tracks" />

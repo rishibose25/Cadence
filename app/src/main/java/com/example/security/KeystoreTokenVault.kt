@@ -21,7 +21,7 @@ interface SecretCipher {
 }
 
 /**
- * Encrypts sensitive user credentials (Last.fm session keys, opt-in YT Music cookies)
+ * Encrypts sensitive user credentials (authorized playback provider tokens)
  * using AES-256-GCM backed by AndroidKeyStore. Never logs raw credential material.
  */
 class AndroidKeystoreSecretCipher(
@@ -160,10 +160,6 @@ class KeystoreTokenVault(
 
     companion object {
         const val VAULT_FILE_NAME = "cadence_secure_secrets.json"
-        const val KEY_LASTFM_SESSION_KEY = "lastfm_session_key"
-        const val KEY_LASTFM_USERNAME = "lastfm_username"
-        const val KEY_YTM_COOKIE = "ytm_account_cookie"
-        const val KEY_YTM_ACCOUNT_LABEL = "ytm_account_label"
         const val KEY_LICENSED_PROVIDER_TOKEN = "licensed_provider_token"
         const val KEY_LICENSED_PROVIDER_LABEL = "licensed_provider_label"
 

@@ -47,6 +47,8 @@ import com.example.playback.AudioEngineRoute
 import com.example.playback.AudioOutputCapabilities
 import com.example.playback.AudioOutputCapabilitiesSnapshot
 import com.example.playback.AudioOutputDeviceItem
+import com.example.playback.AuthorizedPlaybackUriRegistry
+import com.example.playback.AuthorizedStreamDescriptor
 import com.example.playback.BatteryOptimizationHelper
 import com.example.playback.BatteryOptimizationStatus
 import com.example.playback.ClipProvider
@@ -59,7 +61,6 @@ import com.example.playback.PlaybackPreferencesStore
 import com.example.playback.PlaybackStateBridge
 import com.example.playback.RemoteClipProvider
 import com.example.playback.ResolutionStrategy
-import com.example.scrobble.ScrobbleManager
 import com.example.security.KeystoreTokenVault
 import com.example.updater.ExtractorRulesManager
 import com.example.updater.ExtractorRulesManifest
@@ -98,13 +99,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-sealed interface BackendConnectionCheck {
-    data object Idle : BackendConnectionCheck
-    data object Checking : BackendConnectionCheck
-    data class Connected(val service: String, val version: String) : BackendConnectionCheck
-    data class Failed(val errorMessage: String) : BackendConnectionCheck
-}
 
 sealed interface BackupOperationStatus {
     data object Idle : BackupOperationStatus
@@ -187,7 +181,6 @@ private data class LocalShellState(
     val searchStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val searchHistory: List<String> = listOf("Midnight Echo", "Nadia Thorne", "Abyssal"),
     val isSearchHistoryPaused: Boolean = false,
-    val backendConnectionCheck: BackendConnectionCheck = BackendConnectionCheck.Idle,
     val rustBridgeResult: NativeBridgeResult = RustCoreBridge.helloRustCore("Cadence Shell"),
     val cacheStats: CacheStatsSnapshot = CacheStatsSnapshot(),
     val databaseStats: DatabaseStatsSnapshot = DatabaseStatsSnapshot(),
@@ -198,13 +191,6 @@ private data class LocalShellState(
     val updaterCheckState: UpdaterCheckState = UpdaterCheckState.Idle,
     val extractorManifest: ExtractorRulesManifest? = null,
     val extractorSyncMessage: String? = null,
-    val lastFmHasBuildKeys: Boolean = false,
-    val lastFmUsername: String? = null,
-    val lastFmPendingCount: Int = 0,
-    val lastFmStatusMessage: String? = null,
-    val ytMusicCookieConfigured: Boolean = false,
-    val ytMusicAccountLabel: String? = null,
-    val ytMusicSyncMessage: String? = null,
     val providerTokenConfigured: Boolean = false,
     val providerAccountLabel: String? = null,
     val providerTokenMessage: String? = null,
@@ -227,8 +213,6 @@ data class CadenceShellUiState(
     val selectedFolderPath: String? = null,
     val wifiStreamQuality: StreamQuality = StreamQuality.HIGH,
     val mobileStreamQuality: StreamQuality = StreamQuality.NORMAL,
-    val backendBaseUrl: String = BuildConfig.BACKEND_BASE_URL,
-    val backendConnectionCheck: BackendConnectionCheck = BackendConnectionCheck.Idle,
     val tracks: List<UiTrack> = FakeCatalogRepository.tracks,
     val filteredSortedSongs: List<UiTrack> = FakeCatalogRepository.tracks,
     val localFolders: List<LocalFolderGroup> = emptyList(),
@@ -326,15 +310,6 @@ data class CadenceShellUiState(
     val updaterCheckState: UpdaterCheckState = UpdaterCheckState.Idle,
     val extractorManifest: ExtractorRulesManifest? = null,
     val extractorSyncMessage: String? = null,
-    val lastFmScrobblingEnabled: Boolean = false,
-    val lastFmHasBuildKeys: Boolean = false,
-    val lastFmUsername: String? = null,
-    val lastFmPendingCount: Int = 0,
-    val lastFmStatusMessage: String? = null,
-    val ytMusicSyncEnabled: Boolean = false,
-    val ytMusicCookieConfigured: Boolean = false,
-    val ytMusicAccountLabel: String? = null,
-    val ytMusicSyncMessage: String? = null,
     val providerTokenConfigured: Boolean = false,
     val providerAccountLabel: String? = null,
     val providerTokenMessage: String? = null,
@@ -371,7 +346,6 @@ class CadenceShellViewModel(
     private val shareLinkImporter = ShareLinkImporter(catalogRepository)
     private val importMatcher = ImportMatcher(catalogRepository)
     private val tokenVault = KeystoreTokenVault(application)
-    private val scrobbleManager = ScrobbleManager(application, tokenVault)
     private val extractorRulesManager = ExtractorRulesManager(application)
     val clipProvider: ClipProvider = RemoteClipProvider(catalogRepository) {
         PlaybackPreferencesStore.state.value.backendBaseUrl
@@ -381,11 +355,6 @@ class CadenceShellViewModel(
             hasLocalAudioPermission = LocalAudioScanner.hasAudioReadPermission(application),
             batteryOptimizationStatus = BatteryOptimizationHelper.inspectStatus(application),
             extractorManifest = extractorRulesManager.currentManifest(),
-            lastFmHasBuildKeys = scrobbleManager.hasValidBuildKeys(),
-            lastFmUsername = tokenVault.getSecret(KeystoreTokenVault.KEY_LASTFM_USERNAME),
-            lastFmPendingCount = scrobbleManager.loadPendingScrobbles().size,
-            ytMusicCookieConfigured = tokenVault.hasSecret(KeystoreTokenVault.KEY_YTM_COOKIE),
-            ytMusicAccountLabel = tokenVault.getSecret(KeystoreTokenVault.KEY_YTM_ACCOUNT_LABEL),
             providerTokenConfigured = tokenVault.hasSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN),
             providerAccountLabel = tokenVault.getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_LABEL),
         ),
@@ -492,8 +461,6 @@ class CadenceShellViewModel(
             selectedFolderPath = shell.selectedFolderPath,
             wifiStreamQuality = prefs.wifiQuality,
             mobileStreamQuality = prefs.mobileQuality,
-            backendBaseUrl = prefs.backendBaseUrl,
-            backendConnectionCheck = shell.backendConnectionCheck,
             tracks = shell.tracks,
             filteredSortedSongs = organizedSongs,
             localFolders = localFolders,
@@ -586,15 +553,6 @@ class CadenceShellViewModel(
             updaterCheckState = shell.updaterCheckState,
             extractorManifest = shell.extractorManifest,
             extractorSyncMessage = shell.extractorSyncMessage,
-            lastFmScrobblingEnabled = prefs.lastFmScrobblingEnabled,
-            lastFmHasBuildKeys = shell.lastFmHasBuildKeys,
-            lastFmUsername = shell.lastFmUsername,
-            lastFmPendingCount = shell.lastFmPendingCount,
-            lastFmStatusMessage = shell.lastFmStatusMessage,
-            ytMusicSyncEnabled = prefs.ytMusicSyncEnabled,
-            ytMusicCookieConfigured = shell.ytMusicCookieConfigured,
-            ytMusicAccountLabel = shell.ytMusicAccountLabel,
-            ytMusicSyncMessage = shell.ytMusicSyncMessage,
             providerTokenConfigured = shell.providerTokenConfigured,
             providerAccountLabel = shell.providerAccountLabel,
             providerTokenMessage = shell.providerTokenMessage,
@@ -1056,51 +1014,6 @@ class CadenceShellViewModel(
         viewModelScope.launch { preferencesRepo.setMobileQuality(quality) }
     }
 
-    fun updateBackendBaseUrl(rawUrl: String): Result<String> {
-        return runCatching {
-            val normalized = BackendClientFactory.normalizeBaseUrl(rawUrl).removeSuffix("/")
-            PlaybackPreferencesStore.setBackendBaseUrl(normalized)
-            viewModelScope.launch { preferencesRepo.setBackendBaseUrl(normalized) }
-            normalized
-        }.onFailure { err ->
-            localState.update {
-                it.copy(
-                    backendConnectionCheck = BackendConnectionCheck.Failed(
-                        err.message ?: "Invalid URL",
-                    ),
-                )
-            }
-        }
-    }
-
-    fun testBackendHealth() {
-        val baseUrl = PlaybackPreferencesStore.state.value.backendBaseUrl
-        viewModelScope.launch {
-            localState.update { it.copy(backendConnectionCheck = BackendConnectionCheck.Checking) }
-            catalogRepository.checkHealth(baseUrl)
-                .onSuccess { health ->
-                    localState.update {
-                        it.copy(
-                            backendConnectionCheck = BackendConnectionCheck.Connected(
-                                service = health.service,
-                                version = health.version,
-                            ),
-                        )
-                    }
-                    refreshQuickPicks()
-                }
-                .onFailure { err ->
-                    localState.update {
-                        it.copy(
-                            backendConnectionCheck = BackendConnectionCheck.Failed(
-                                err.message ?: "Unable to connect",
-                            ),
-                        )
-                    }
-                }
-        }
-    }
-
     fun expandFullPlayer() {
         localState.update { it.copy(isFullPlayerExpanded = true) }
     }
@@ -1539,7 +1452,12 @@ class CadenceShellViewModel(
         viewModelScope.launch {
             localState.update { it.copy(isRadioLoading = true) }
             val fetched = if (!prefs.offlineModeEnabled) {
-                catalogRepository.fetchRadioQueue(prefs.backendBaseUrl, seedTrack.id, limit = 25).getOrNull()
+                catalogRepository.fetchRadioQueue(
+                    baseUrl = prefs.backendBaseUrl,
+                    trackId = seedTrack.id,
+                    limit = 25,
+                    seedArtistName = seedTrack.artistName,
+                ).getOrNull()
             } else {
                 null
             }
@@ -1568,7 +1486,12 @@ class CadenceShellViewModel(
         val prefs = PlaybackPreferencesStore.state.value
         viewModelScope.launch {
             val fetched = if (!prefs.offlineModeEnabled) {
-                catalogRepository.fetchRadioQueue(prefs.backendBaseUrl, seedTrack.id, limit = 15).getOrNull()
+                catalogRepository.fetchRadioQueue(
+                    baseUrl = prefs.backendBaseUrl,
+                    trackId = seedTrack.id,
+                    limit = 15,
+                    seedArtistName = seedTrack.artistName,
+                ).getOrNull()
             } else {
                 null
             }
@@ -1931,14 +1854,23 @@ class CadenceShellViewModel(
         localState.update { it.copy(activePodcastShowId = showId) }
         val prefs = PlaybackPreferencesStore.state.value
         if (showId.startsWith("pod_") || prefs.offlineModeEnabled) return
+        val matchingShow = uiState.value.podcastShows.firstOrNull { it.id == showId }
+        val rssFeedUrl = matchingShow?.description?.substringAfter("RSS: ", "")?.trim()
+            ?.takeIf { it.startsWith("https://") }
         viewModelScope.launch {
             localState.update { it.copy(isPodcastShowLoading = true) }
-            catalogRepository.fetchPodcastShow(prefs.backendBaseUrl, showId)
-                .onSuccess { (show, episodes) ->
-                    withContext(Dispatchers.IO) {
-                        libraryRepo.upsertPodcastShowAndEpisodes(show, episodes)
-                    }
+            val result = if (showId.startsWith("rss_show:") && !rssFeedUrl.isNullOrBlank()) {
+                catalogRepository.fetchPodcastFeed(prefs.backendBaseUrl, rssFeedUrl).map { (fetchedShow, episodes) ->
+                    fetchedShow.copy(id = showId) to episodes.map { it.copy(showId = showId) }
                 }
+            } else {
+                catalogRepository.fetchPodcastShow(prefs.backendBaseUrl, showId)
+            }
+            result.onSuccess { (show, episodes) ->
+                withContext(Dispatchers.IO) {
+                    libraryRepo.upsertPodcastShowAndEpisodes(show, episodes)
+                }
+            }
             localState.update { it.copy(isPodcastShowLoading = false) }
         }
     }
@@ -1953,6 +1885,18 @@ class CadenceShellViewModel(
             savedMusicSpeedBeforePodcast = PlaybackPreferencesStore.state.value.dsp.playbackSpeed
         }
         PlaybackPreferencesStore.setPlaybackSpeed(showSpeed)
+        episode.audioFeedUrl?.trim()?.takeIf { it.startsWith("https://") }?.let { feedAudioUrl ->
+            AuthorizedPlaybackUriRegistry.register(
+                AuthorizedStreamDescriptor(
+                    trackId = episode.id,
+                    playbackUri = feedAudioUrl,
+                    qualityLabel = "Podcast · RSS Audio",
+                    codec = if (feedAudioUrl.contains(".m4a", ignoreCase = true)) "aac" else "mp3",
+                    mimeType = if (feedAudioUrl.contains(".m4a", ignoreCase = true)) "audio/mp4" else "audio/mpeg",
+                    offlinePermitted = true,
+                ),
+            )
+        }
         val resumeMs = if (episode.isPlayed) 0L else episode.resumePositionMs.coerceAtLeast(0L)
         val uiTrack = episode.toUiTrack()
         localState.update {
@@ -2408,14 +2352,43 @@ class CadenceShellViewModel(
                 includeMusicVideos = prefs.includeMusicVideos,
                 acceptCodecs = acceptCodecs,
             )
-            localState.update {
-                it.copy(
-                    searchTracks = result.tracks,
-                    searchAlbums = result.albums,
-                    searchArtists = result.artists,
-                    searchPlaylists = result.playlists,
-                    searchStatus = result.status,
-                )
+            localState.update { state ->
+                if (result.status is CatalogSyncStatus.OfflineFallback) {
+                    val q = query.trim().lowercase()
+                    val mergedTracks = (
+                        state.tracks.filter {
+                            it.title.lowercase().contains(q) ||
+                                it.artistName.lowercase().contains(q) ||
+                                it.albumTitle.lowercase().contains(q)
+                        } + result.tracks
+                    ).distinctBy { it.id }
+                    val mergedAlbums = (
+                        state.albums.filter {
+                            it.title.lowercase().contains(q) || it.artistName.lowercase().contains(q)
+                        } + result.albums
+                    ).distinctBy { it.id }
+                    val mergedArtists = (
+                        state.artists.filter { it.name.lowercase().contains(q) } + result.artists
+                    ).distinctBy { it.id }
+                    val mergedPlaylists = (
+                        state.playlists.filter { it.title.lowercase().contains(q) } + result.playlists
+                    ).distinctBy { it.id }
+                    state.copy(
+                        searchTracks = mergedTracks,
+                        searchAlbums = mergedAlbums,
+                        searchArtists = mergedArtists,
+                        searchPlaylists = mergedPlaylists,
+                        searchStatus = result.status,
+                    )
+                } else {
+                    state.copy(
+                        searchTracks = result.tracks,
+                        searchAlbums = result.albums,
+                        searchArtists = result.artists,
+                        searchPlaylists = result.playlists,
+                        searchStatus = result.status,
+                    )
+                }
             }
         }
     }
@@ -2443,105 +2416,7 @@ class CadenceShellViewModel(
         }
     }
 
-    // --- Phase 10: Updater, Extractor Rules, Last.fm Scrobbling, Opt-In YT Sync & Diagnostics ---
-
-    fun setLastFmScrobblingEnabled(enabled: Boolean) {
-        PlaybackPreferencesStore.setLastFmScrobblingEnabled(enabled)
-        viewModelScope.launch {
-            preferencesRepo.setLastFmScrobblingEnabled(enabled)
-            refreshScrobbleStatus()
-        }
-    }
-
-    fun signInLastFm(username: String, password: String) {
-        viewModelScope.launch {
-            localState.update { it.copy(lastFmStatusMessage = "Signing in…") }
-            val result = withContext(Dispatchers.IO) {
-                scrobbleManager.signInWithPassword(username, password)
-            }
-            result.onSuccess { authedUser ->
-                refreshScrobbleStatus("Signed in as $authedUser")
-            }.onFailure { err ->
-                refreshScrobbleStatus(err.message ?: "Last.fm sign-in failed")
-            }
-        }
-    }
-
-    fun signOutLastFm() {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { scrobbleManager.signOut() }
-            PlaybackPreferencesStore.setLastFmScrobblingEnabled(false)
-            preferencesRepo.setLastFmScrobblingEnabled(false)
-            refreshScrobbleStatus("Signed out")
-        }
-    }
-
-    fun flushPendingScrobbles() {
-        viewModelScope.launch {
-            val enabled = PlaybackPreferencesStore.state.value.lastFmScrobblingEnabled
-            val flushed = withContext(Dispatchers.IO) {
-                scrobbleManager.flushPendingQueue(enabled = enabled)
-            }
-            refreshScrobbleStatus(
-                if (flushed > 0) "Submitted $flushed queued scrobbles" else "No pending scrobbles flushed",
-            )
-        }
-    }
-
-    private fun refreshScrobbleStatus(message: String? = null) {
-        val status = scrobbleManager.currentStatus(PlaybackPreferencesStore.state.value.lastFmScrobblingEnabled)
-        localState.update {
-            it.copy(
-                lastFmHasBuildKeys = scrobbleManager.hasValidBuildKeys(),
-                lastFmUsername = status.username,
-                lastFmPendingCount = status.pendingQueueCount,
-                lastFmStatusMessage = message ?: it.lastFmStatusMessage,
-            )
-        }
-    }
-
-    fun setYtMusicSyncEnabled(enabled: Boolean) {
-        PlaybackPreferencesStore.setYtMusicSyncEnabled(enabled)
-        viewModelScope.launch { preferencesRepo.setYtMusicSyncEnabled(enabled) }
-    }
-
-    fun saveYtMusicCookie(rawCookie: String, accountLabel: String) {
-        val trimmed = rawCookie.trim()
-        if (trimmed.isEmpty()) {
-            localState.update { it.copy(ytMusicSyncMessage = "Paste a session cookie header first.") }
-            return
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            tokenVault.putSecret(KeystoreTokenVault.KEY_YTM_COOKIE, trimmed)
-            val label = accountLabel.trim().ifBlank { "YT Music Account" }
-            tokenVault.putSecret(KeystoreTokenVault.KEY_YTM_ACCOUNT_LABEL, label)
-            CadenceDiagnosticsLog.info("YTM Sync", "Saved encrypted YT Music session in Keystore ($label)")
-            localState.update {
-                it.copy(
-                    ytMusicCookieConfigured = true,
-                    ytMusicAccountLabel = label,
-                    ytMusicSyncMessage = "Encrypted session stored in Android Keystore.",
-                )
-            }
-        }
-    }
-
-    fun clearYtMusicCookie() {
-        viewModelScope.launch(Dispatchers.IO) {
-            tokenVault.removeSecret(KeystoreTokenVault.KEY_YTM_COOKIE)
-            tokenVault.removeSecret(KeystoreTokenVault.KEY_YTM_ACCOUNT_LABEL)
-            PlaybackPreferencesStore.setYtMusicSyncEnabled(false)
-            preferencesRepo.setYtMusicSyncEnabled(false)
-            CadenceDiagnosticsLog.info("YTM Sync", "Cleared stored YT Music session")
-            localState.update {
-                it.copy(
-                    ytMusicCookieConfigured = false,
-                    ytMusicAccountLabel = null,
-                    ytMusicSyncMessage = "Stored cookie cleared.",
-                )
-            }
-        }
-    }
+    // --- Phase 10: Updater, Extractor Rules & Diagnostics ---
 
     fun saveProviderToken(rawToken: String, providerLabel: String) {
         val trimmed = rawToken.trim().removePrefix("Bearer ").removePrefix("bearer ").trim()
@@ -2635,14 +2510,11 @@ class CadenceShellViewModel(
 
     fun refreshDiagnosticsSnapshot() {
         viewModelScope.launch {
-            val prefs = PlaybackPreferencesStore.state.value
             val manifest = localState.value.extractorManifest ?: extractorRulesManager.currentManifest()
             val snapshot = withContext(Dispatchers.IO) {
                 DiagnosticsReportBuilder.collect(
                     context = getApplication(),
                     extractorRulesVersion = manifest.bundleVersion,
-                    scrobblingEnabled = prefs.lastFmScrobblingEnabled,
-                    ytMusicSyncEnabled = prefs.ytMusicSyncEnabled,
                 )
             }
             localState.update { it.copy(diagnosticsSnapshot = snapshot) }
@@ -2660,15 +2532,12 @@ class CadenceShellViewModel(
         onFinished: (Result<Unit>) -> Unit,
     ) {
         viewModelScope.launch {
-            val prefs = PlaybackPreferencesStore.state.value
             val manifest = localState.value.extractorManifest ?: extractorRulesManager.currentManifest()
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val snapshot = DiagnosticsReportBuilder.collect(
                         context = getApplication(),
                         extractorRulesVersion = manifest.bundleVersion,
-                        scrobblingEnabled = prefs.lastFmScrobblingEnabled,
-                        ytMusicSyncEnabled = prefs.ytMusicSyncEnabled,
                     )
                     val bundleText = DiagnosticsReportBuilder.serializeBundleJson(snapshot)
                     val stream = contentResolver.openOutputStream(uri)

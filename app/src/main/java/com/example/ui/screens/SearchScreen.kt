@@ -77,6 +77,7 @@ fun SearchScreen(
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenTrackDetail: (String) -> Unit,
+    onRetrySearch: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Music-only policy: Songs, Albums, Artists, Playlists only (no Videos tab).
@@ -217,32 +218,78 @@ fun SearchScreen(
             ) {
                 if (q.isNotEmpty() && uiState.searchStatus !is CatalogSyncStatus.Idle) {
                     item {
-                        val statusText = when (uiState.searchStatus) {
-                            CatalogSyncStatus.Loading -> stringResource(R.string.search_status_loading)
-                            is CatalogSyncStatus.LiveBackend -> stringResource(R.string.search_status_live)
-                            is CatalogSyncStatus.OfflineFallback -> stringResource(R.string.search_status_offline)
-                            CatalogSyncStatus.Idle -> ""
-                        }
-                        if (statusText.isNotEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                                    .testTag("search_status_banner"),
-                            ) {
-                                Text(
-                                    text = statusText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (uiState.searchStatus is CatalogSyncStatus.LiveBackend) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
+                        when (val status = uiState.searchStatus) {
+                            CatalogSyncStatus.Loading -> {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        .testTag("search_status_banner"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.search_status_loading),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
                             }
+                            is CatalogSyncStatus.LiveBackend -> {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        .testTag("search_status_banner"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.search_status_live),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                            is CatalogSyncStatus.OfflineFallback -> {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        .testTag("search_status_banner"),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.search_status_offline),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.search_status_offline_detail),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            TextButton(
+                                                onClick = onRetrySearch,
+                                                modifier = Modifier.testTag("search_retry_button"),
+                                            ) {
+                                                Text(stringResource(R.string.action_retry))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            CatalogSyncStatus.Idle -> Unit
                         }
                     }
                 }

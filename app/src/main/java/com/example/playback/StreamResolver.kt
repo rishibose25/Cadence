@@ -14,6 +14,7 @@ import com.example.data.contract.StreamQuality
 import com.example.data.local.db.CadenceDatabase
 import com.example.data.local.db.DownloadedTrackEntity
 import com.example.data.remote.BackendClientFactory
+import com.example.data.remote.PublicMusicCatalogClient
 import com.example.data.repository.CatalogRepository
 import com.example.diagnostics.CadenceDiagnosticsLog
 import com.example.security.KeystoreTokenVault
@@ -117,6 +118,7 @@ class StreamResolver(
         KeystoreTokenVault(context.applicationContext)
             .getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN)
     },
+    private val publicCatalogClient: PublicMusicCatalogClient = PublicMusicCatalogClient(),
 ) {
     private val cacheLock = Any()
     private val cache = object : LinkedHashMap<String, ResolvedStreamEntry>(32, 0.75f, true) {
@@ -469,7 +471,13 @@ class StreamResolver(
                 }
             }
 
-            val resolvedState = resolveRemoteAuthorized(
+            val resolvedState = resolveDirectAuthorizedPublicStream(
+                trackId = safeTrackId,
+                targetQuality = targetQuality,
+                transport = transport,
+                btActive = btActive,
+                transitionKind = transitionKind,
+            ) ?: resolveRemoteAuthorized(
                 trackId = safeTrackId,
                 forceRefresh = forceRefresh,
                 preferredCodec = preferredCodec,
@@ -502,6 +510,112 @@ class StreamResolver(
                 )
             }
         }
+    }
+
+    private suspend fun resolveDirectAuthorizedPublicStream(
+        trackId: String,
+        targetQuality: StreamQuality,
+        transport: NetworkTransport,
+        btActive: Boolean,
+        transitionKind: TransitionKind,
+    ): MediaResolutionState? {
+        // Strictly never fabricate or resolve YouTube audio streams directly.
+        if (trackId.startsWith("ytm:") || trackId.startsWith("yt:")) {
+            return null
+        }
+
+        val descriptor: AuthorizedStreamDescriptor? = when {
+            trackId.startsWith("audius:") -> {
+                val streamUri = runCatching {
+                    PublicMusicCatalogClient.buildAudiusStreamUri(trackId)
+                }.getOrNull() ?: return MediaResolutionState.Unavailable(
+                    trackId = trackId,
+                    errorCode = "invalid_audius_id",
+                    message = "Invalid Audius track identifier.",
+                )
+                AuthorizedStreamDescriptor(
+                    trackId = trackId,
+                    playbackUri = streamUri,
+                    qualityLabel = "Audius · Full Stream",
+                    codec = "mp3",
+                    mimeType = "audio/mpeg",
+                    bitrateKbps = 320,
+                    offlinePermitted = false,
+                )
+            }
+
+            trackId.startsWith("itunes:") -> {
+                AuthorizedPlaybackUriRegistry.get(trackId)
+                    ?: runCatching { publicCatalogClient.lookupItunesTrackPreview(trackId) }.getOrNull()
+                    ?: return MediaResolutionState.Unavailable(
+                        trackId = trackId,
+                        errorCode = "preview_unavailable",
+                        message = "Authorized audio preview is unavailable for this track.",
+                    )
+            }
+
+            else -> AuthorizedPlaybackUriRegistry.get(trackId)
+        }
+
+        if (descriptor == null) return null
+
+        val validatedUri = try {
+            when {
+                trackId.startsWith("audius:") -> PlaybackUriValidator.validateAuthorizedHttpsUri(
+                    descriptor.playbackUri,
+                    AUDIUS_STREAM_HOSTS,
+                )
+                trackId.startsWith("itunes:") -> PlaybackUriValidator.validateAuthorizedHttpsUri(
+                    descriptor.playbackUri,
+                    ITUNES_STREAM_HOSTS,
+                )
+                else -> PlaybackUriValidator.validatePublicHttpsAudioUri(descriptor.playbackUri)
+            }
+        } catch (invalid: InvalidPlaybackUriException) {
+            CadenceDiagnosticsLog.warn(
+                "Resolver",
+                "Rejected direct public audio URI for $trackId: ${invalid.message}",
+            )
+            return MediaResolutionState.Unavailable(
+                trackId = trackId,
+                errorCode = "invalid_playback_host",
+                message = invalid.message ?: "Playback host is not authorized.",
+            )
+        }
+
+        val label = if (btActive && !descriptor.qualityLabel.contains("Bluetooth", ignoreCase = true)) {
+            "${descriptor.qualityLabel} · Bluetooth (re-encoded)"
+        } else {
+            descriptor.qualityLabel
+        }
+
+        CadenceDiagnosticsLog.info(
+            "Resolver",
+            "Resolved authorized public stream $trackId codec=${descriptor.codec ?: "audio"} url=${BackendClientFactory.redactSensitiveUrl(validatedUri)}",
+        )
+
+        val entry = ResolvedStreamEntry(
+            uri = Uri.parse(validatedUri),
+            localFilePath = null,
+            qualityLabel = label,
+            transportLabel = if (btActive) "Bluetooth (re-encoded)" else transport.label,
+            engineRoute = AudioEngineRoute.EXOPLAYER_STREAM,
+            expiresAtEpochMs = System.currentTimeMillis() + DIRECT_STREAM_CACHE_TTL_MS,
+            qualityTier = targetQuality,
+            codec = descriptor.codec,
+            mimeType = descriptor.mimeType,
+            sampleRateHz = 44_100,
+            loudnessDb = null,
+            isTranscoded = false,
+            isBluetoothOutput = btActive,
+            transitionKind = transitionKind,
+            offlinePermitted = descriptor.offlinePermitted,
+            refreshSupported = true,
+        )
+        synchronized(cacheLock) {
+            cache[trackId] = entry
+        }
+        return MediaResolutionState.Ready(entry)
     }
 
     private suspend fun resolveRemoteAuthorized(
@@ -795,5 +909,8 @@ class StreamResolver(
         private const val STAGED_LOCAL_DIR = "staged_local_audio"
         private const val MAX_CACHE_ENTRIES = 256
         private const val MAX_STAGED_LOCAL_FILES = 16
+        private const val DIRECT_STREAM_CACHE_TTL_MS = 30 * 60 * 1000L
+        private val AUDIUS_STREAM_HOSTS = setOf("api.audius.co")
+        private val ITUNES_STREAM_HOSTS = setOf("audio-ssl.itunes.apple.com", "mzstatic.com")
     }
 }

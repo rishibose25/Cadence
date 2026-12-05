@@ -26,7 +26,29 @@ android {
       abiFilters += listOf("arm64-v8a", "armeabi-v7a")
     }
 
-    buildConfigField("String", "BACKEND_BASE_URL", "\"https://10.0.2.2:8443\"")
+    val resolvedBackendBaseUrl = run {
+      val envFile = rootProject.file(".env")
+      val fromDotEnv = if (envFile.exists()) {
+        envFile.readLines()
+          .firstOrNull { it.trimStart().startsWith("BACKEND_BASE_URL=") }
+          ?.substringAfter("=")
+          ?.trim()
+          ?.trim('"', '\'')
+      } else {
+        null
+      }
+      val candidate = listOfNotNull(
+        System.getenv("BACKEND_BASE_URL")?.trim()?.trim('"', '\''),
+        fromDotEnv,
+      ).firstOrNull { url ->
+        val lowered = url.lowercase()
+        (lowered.startsWith("https://") || lowered.startsWith("http://")) &&
+          !lowered.contains("googleapis.com") &&
+          !lowered.contains("youtube.com")
+      }
+      (candidate ?: "http://10.0.2.2:8000").replace("\\", "\\\\").replace("\"", "\\\"")
+    }
+    buildConfigField("String", "BACKEND_BASE_URL", "\"$resolvedBackendBaseUrl\"")
     buildConfigField("String", "CONTRACT_VERSION", "\"1.0.0\"")
     buildConfigField(
       "String",
@@ -38,8 +60,6 @@ android {
       "BUILD_ID",
       "\"${System.getenv("GITHUB_RUN_ID") ?: "dev-local"}\"",
     )
-    buildConfigField("String", "LASTFM_API_KEY", "\"\"")
-    buildConfigField("String", "LASTFM_API_SECRET", "\"\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -107,7 +127,9 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("YOUTUBE_DATA_API_KEY")
   ignoreList.add("YOUTUBE_API_KEY")
+  ignoreList.add("BACKEND_BASE_URL")
   ignoreList.add("CADENCE_.*")
   ignoreList.add("LASTFM_API_.*")
 }
