@@ -1,7 +1,15 @@
 package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -165,6 +173,15 @@ fun FullPlayerOverlay(
     onSpeedChange: (Float) -> Unit = {},
     onPitchChange: (Float) -> Unit = {},
     onResetSpeedPitch: () -> Unit = {},
+    onToggleSpatial8d: (Boolean) -> Unit = {},
+    onSpatial8dIntensityChange: (Float) -> Unit = {},
+    onSpatial8dSpeedChange: (Float) -> Unit = {},
+    onResetSpatial8d: () -> Unit = {},
+    onToggleDjMode: (Boolean) -> Unit = {},
+    onDjDurationChange: (Int) -> Unit = {},
+    onToggleDjBpmAware: (Boolean) -> Unit = {},
+    onResetDjMode: () -> Unit = {},
+    reducedMotion: Boolean = false,
     animatedClipMode: AnimatedClipMode = AnimatedClipMode.OFF,
     animatedClipAudioSync: Boolean = false,
     offlineModeEnabled: Boolean = false,
@@ -175,22 +192,33 @@ fun FullPlayerOverlay(
     eqStatusSummary: String = "",
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = onCollapse)
+    BackHandler {
+        if (isLyricsSheetOpen) {
+            onToggleLyricsSheet(false)
+        } else {
+            onCollapse()
+        }
+    }
     val context = LocalContext.current
+    val isMetadataOnly = track.isMetadataOnly
+    val lyricsMotion = remember(reducedMotion) { LyricsMotionSpec.fromReducedMotion(reducedMotion) }
 
+    val baseSurface = MaterialTheme.colorScheme.surface
+    val surfaceLow = MaterialTheme.colorScheme.surfaceContainerLow
     val animatedTint by animateColorAsState(
-        targetValue = lerp(Color(0xFF0E1117), accentColor, 0.55f),
+        targetValue = lerp(baseSurface, accentColor, 0.32f),
+        animationSpec = tween(durationMillis = lyricsMotion.screenTransitionMs),
         label = "playerTint",
     )
-    val dockColor = lerp(Color(0xFF0A0D12), animatedTint, 0.45f)
-    val buttonTint = lerp(animatedTint, Color.White, 0.16f)
+    val dockColor = lerp(surfaceLow, animatedTint, 0.35f)
+    val buttonTint = MaterialTheme.colorScheme.primary
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(animatedTint, Color(0xFF0F131B)),
+                    colors = listOf(animatedTint, baseSurface),
                 ),
             ),
     ) {
@@ -225,18 +253,20 @@ fun FullPlayerOverlay(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = Color.White.copy(alpha = 0.09f),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f),
                     ) {
-                        val badgeText = if (retryAttempt > 0) {
-                            stringResource(R.string.playback_retrying_status, retryAttempt)
-                        } else {
-                            val effectiveLabel = activeQualityLabel.ifBlank { track.qualityLabel }
-                            "$effectiveLabel · $activeTransportLabel"
+                        val badgeText = when {
+                            isMetadataOnly -> stringResource(R.string.metadata_only_badge)
+                            retryAttempt > 0 -> stringResource(R.string.playback_retrying_status, retryAttempt)
+                            else -> {
+                                val effectiveLabel = activeQualityLabel.ifBlank { track.qualityLabel }
+                                "$effectiveLabel · $activeTransportLabel"
+                            }
                         }
                         Text(
                             text = badgeText,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .padding(horizontal = 12.dp, vertical = 4.dp)
                                 .testTag("full_player_quality_badge"),
@@ -359,123 +389,209 @@ fun FullPlayerOverlay(
                 }
             }
 
-            BoxWithConstraints(
+            if (isMetadataOnly && playbackError == null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp)
+                        .testTag("full_player_metadata_only_banner"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.metadata_only_detail_notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = {
+                                val watchUrl = track.youtubeWatchUrl() ?: return@TextButton
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(watchUrl)))
+                                }
+                            },
+                            modifier = Modifier.testTag("full_player_metadata_open_youtube"),
+                        ) {
+                            Text(stringResource(R.string.metadata_only_open_youtube))
+                        }
+                    }
+                }
+            }
+
+            AnimatedContent(
+                targetState = isLyricsSheetOpen,
+                transitionSpec = {
+                    val dur = lyricsMotion.screenTransitionMs
+                    if (dur == 0) {
+                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                    } else if (targetState) {
+                        (fadeIn(tween(dur, easing = FastOutSlowInEasing)) +
+                            slideInVertically(tween(dur, easing = FastOutSlowInEasing)) { it / 16 }) togetherWith
+                            (fadeOut(tween(dur / 2)) +
+                                slideOutVertically(tween(dur, easing = FastOutSlowInEasing)) { -it / 24 })
+                    } else {
+                        (fadeIn(tween(dur, easing = FastOutSlowInEasing)) +
+                            slideInVertically(tween(dur, easing = FastOutSlowInEasing)) { -it / 24 }) togetherWith
+                            (fadeOut(tween(dur / 2)) +
+                                slideOutVertically(tween(dur, easing = FastOutSlowInEasing)) { it / 16 })
+                    }
+                },
+                label = "player_lyrics_stage_transition",
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp),
-            ) {
-                val isWide = maxWidth >= 600.dp
-                if (isWide) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(32.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (clipProvider != null && animatedClipMode != AnimatedClipMode.OFF) {
-                                DecorativeClipArtwork(
-                                    track = track,
-                                    isAudioPlaying = isPlaying,
-                                    audioPositionMs = progressMs,
-                                    clipMode = animatedClipMode,
-                                    audioSyncEnabled = animatedClipAudioSync,
-                                    offlineModeEnabled = offlineModeEnabled,
-                                    clipProvider = clipProvider,
-                                    contentDescription = stringResource(R.string.cd_album_artwork, track.title),
-                                    modifier = Modifier
-                                        .widthIn(max = 360.dp)
-                                        .aspectRatio(1f),
-                                    shape = RoundedCornerShape(14.dp),
-                                )
-                            } else {
-                                ArtworkView(
-                                    artworkRes = track.artworkRes,
-                                    artworkUrl = track.artworkUrl,
-                                    contentDescription = stringResource(R.string.cd_album_artwork, track.title),
-                                    modifier = Modifier
-                                        .widthIn(max = 360.dp)
-                                        .aspectRatio(1f),
-                                    shape = RoundedCornerShape(14.dp),
-                                )
-                            }
-                        }
-
-                        PlayerControlsSection(
-                            track = track,
-                            isPlaying = isPlaying,
-                            progressSeconds = progressSeconds,
-                            isLiked = isLiked,
-                            repeatMode = repeatMode,
-                            buttonTint = buttonTint,
-                            onTogglePlayPause = onTogglePlayPause,
-                            onPrevious = onPrevious,
-                            onNext = onNext,
-                            onSeek = onSeek,
-                            onToggleLike = onToggleLike,
-                            onCycleRepeat = onCycleRepeat,
-                            onOpenArtist = { onOpenArtist(track.artistId) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                } else {
-                    Column(
+            ) { showingLyrics ->
+                if (showingLyrics) {
+                    val parsedDoc = (lyricsState as? LyricsUiState.Available)?.document
+                    val lyricsLoading = lyricsState is LyricsUiState.Loading || lyricsState is LyricsUiState.Idle
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.SpaceEvenly,
+                        contentAlignment = Alignment.Center,
                     ) {
-                        if (clipProvider != null && animatedClipMode != AnimatedClipMode.OFF) {
-                            DecorativeClipArtwork(
-                                track = track,
-                                isAudioPlaying = isPlaying,
-                                audioPositionMs = progressMs,
-                                clipMode = animatedClipMode,
-                                audioSyncEnabled = animatedClipAudioSync,
-                                offlineModeEnabled = offlineModeEnabled,
-                                clipProvider = clipProvider,
-                                contentDescription = stringResource(R.string.cd_album_artwork, track.title),
-                                modifier = Modifier
-                                    .fillMaxWidth(0.84f)
-                                    .widthIn(max = 340.dp)
-                                    .aspectRatio(1f),
-                                shape = RoundedCornerShape(12.dp),
-                            )
-                        } else {
-                            ArtworkView(
-                                artworkRes = track.artworkRes,
-                                artworkUrl = track.artworkUrl,
-                                contentDescription = stringResource(R.string.cd_album_artwork, track.title),
-                                modifier = Modifier
-                                    .fillMaxWidth(0.84f)
-                                    .widthIn(max = 340.dp)
-                                    .aspectRatio(1f),
-                                shape = RoundedCornerShape(12.dp),
-                            )
-                        }
-
-                        PlayerControlsSection(
+                        SyncedLyricsStage(
                             track = track,
+                            lyricsDocument = parsedDoc,
+                            isLoading = lyricsLoading,
                             isPlaying = isPlaying,
+                            progressMs = progressMs,
                             progressSeconds = progressSeconds,
-                            isLiked = isLiked,
-                            repeatMode = repeatMode,
-                            buttonTint = buttonTint,
+                            durationSeconds = track.durationSeconds.coerceAtLeast(1),
+                            reducedMotion = reducedMotion,
+                            onCloseLyrics = { onToggleLyricsSheet(false) },
+                            onRefreshLyrics = onRefreshLyrics,
+                            onSeekToSeconds = onSeek,
                             onTogglePlayPause = onTogglePlayPause,
-                            onPrevious = onPrevious,
-                            onNext = onNext,
-                            onSeek = onSeek,
-                            onToggleLike = onToggleLike,
-                            onCycleRepeat = onCycleRepeat,
-                            onOpenArtist = { onOpenArtist(track.artistId) },
-                            modifier = Modifier.fillMaxWidth(),
+                            onSkipPrevious = onPrevious,
+                            onSkipNext = onNext,
                         )
+                    }
+                } else {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val isWide = maxWidth >= 600.dp
+                        if (isWide) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(32.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (clipProvider != null && animatedClipMode != AnimatedClipMode.OFF) {
+                                        DecorativeClipArtwork(
+                                            track = track,
+                                            isAudioPlaying = isPlaying,
+                                            audioPositionMs = progressMs,
+                                            clipMode = animatedClipMode,
+                                            audioSyncEnabled = animatedClipAudioSync,
+                                            offlineModeEnabled = offlineModeEnabled,
+                                            clipProvider = clipProvider,
+                                            contentDescription = stringResource(R.string.cd_album_artwork, track.title),
+                                            modifier = Modifier
+                                                .widthIn(max = 360.dp)
+                                                .aspectRatio(1f),
+                                            shape = RoundedCornerShape(14.dp),
+                                        )
+                                    } else {
+                                        ArtworkView(
+                                            artworkRes = track.artworkRes,
+                                            artworkUrl = track.artworkUrl,
+                                            contentDescription = stringResource(R.string.cd_album_artwork, track.title),
+                                            modifier = Modifier
+                                                .widthIn(max = 360.dp)
+                                                .aspectRatio(1f),
+                                            shape = RoundedCornerShape(14.dp),
+                                        )
+                                    }
+                                }
+
+                                PlayerControlsSection(
+                                    track = track,
+                                    isPlaying = isPlaying,
+                                    progressSeconds = progressSeconds,
+                                    isLiked = isLiked,
+                                    repeatMode = repeatMode,
+                                    buttonTint = buttonTint,
+                                    playbackEnabled = !isMetadataOnly,
+                                    onTogglePlayPause = onTogglePlayPause,
+                                    onPrevious = onPrevious,
+                                    onNext = onNext,
+                                    onSeek = onSeek,
+                                    onToggleLike = onToggleLike,
+                                    onCycleRepeat = onCycleRepeat,
+                                    onOpenArtist = { onOpenArtist(track.artistId) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.SpaceEvenly,
+                            ) {
+                                if (clipProvider != null && animatedClipMode != AnimatedClipMode.OFF) {
+                                    DecorativeClipArtwork(
+                                        track = track,
+                                        isAudioPlaying = isPlaying,
+                                        audioPositionMs = progressMs,
+                                        clipMode = animatedClipMode,
+                                        audioSyncEnabled = animatedClipAudioSync,
+                                        offlineModeEnabled = offlineModeEnabled,
+                                        clipProvider = clipProvider,
+                                        contentDescription = stringResource(R.string.cd_album_artwork, track.title),
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.84f)
+                                            .widthIn(max = 340.dp)
+                                            .aspectRatio(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    )
+                                } else {
+                                    ArtworkView(
+                                        artworkRes = track.artworkRes,
+                                        artworkUrl = track.artworkUrl,
+                                        contentDescription = stringResource(R.string.cd_album_artwork, track.title),
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.84f)
+                                            .widthIn(max = 340.dp)
+                                            .aspectRatio(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    )
+                                }
+
+                                PlayerControlsSection(
+                                    track = track,
+                                    isPlaying = isPlaying,
+                                    progressSeconds = progressSeconds,
+                                    isLiked = isLiked,
+                                    repeatMode = repeatMode,
+                                    buttonTint = buttonTint,
+                                    playbackEnabled = !isMetadataOnly,
+                                    onTogglePlayPause = onTogglePlayPause,
+                                    onPrevious = onPrevious,
+                                    onNext = onNext,
+                                    onSeek = onSeek,
+                                    onToggleLike = onToggleLike,
+                                    onCycleRepeat = onCycleRepeat,
+                                    onOpenArtist = { onOpenArtist(track.artistId) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -494,6 +610,7 @@ fun FullPlayerOverlay(
                 ) {
                     IconButton(
                         onClick = { onToggleDspSheet(true) },
+                        enabled = !isMetadataOnly,
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("full_player_dsp_button"),
@@ -501,7 +618,7 @@ fun FullPlayerOverlay(
                         Icon(
                             imageVector = Icons.Rounded.GraphicEq,
                             contentDescription = stringResource(R.string.cd_equalizer),
-                            tint = if (dspSettings.eqEnabled || dspSettings.playbackSpeed != 1.0f || dspSettings.playbackPitch != 1.0f) {
+                            tint = if (!isMetadataOnly && (dspSettings.eqEnabled || dspSettings.spatial8dEnabled || dspSettings.djModeEnabled || dspSettings.playbackSpeed != 1.0f || dspSettings.playbackPitch != 1.0f)) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onBackground
@@ -527,7 +644,7 @@ fun FullPlayerOverlay(
                     }
 
                     IconButton(
-                        onClick = { onToggleLyricsSheet(true) },
+                        onClick = { onToggleLyricsSheet(!isLyricsSheetOpen) },
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("full_player_lyrics_button"),
@@ -735,28 +852,21 @@ fun FullPlayerOverlay(
                     onSpeedChange = onSpeedChange,
                     onPitchChange = onPitchChange,
                     onResetSpeedPitch = onResetSpeedPitch,
+                    onToggleSpatial8d = onToggleSpatial8d,
+                    onSpatial8dIntensityChange = onSpatial8dIntensityChange,
+                    onSpatial8dSpeedChange = onSpatial8dSpeedChange,
+                    onResetSpatial8d = onResetSpatial8d,
+                    onToggleDjMode = onToggleDjMode,
+                    onDjDurationChange = onDjDurationChange,
+                    onToggleDjBpmAware = onToggleDjBpmAware,
+                    onResetDjMode = onResetDjMode,
+                    effectsDisabled = isMetadataOnly,
                     activeOutputDeviceLabel = activeOutputDeviceLabel,
                     onOpenOutputPicker = {
                         onToggleDspSheet(false)
                         onOpenOutputPicker()
                     },
                     eqStatusSummary = eqStatusSummary,
-                )
-            }
-        }
-
-        if (isLyricsSheetOpen) {
-            BackHandler { onToggleLyricsSheet(false) }
-            ModalBottomSheet(
-                onDismissRequest = { onToggleLyricsSheet(false) },
-                containerColor = MaterialTheme.colorScheme.surface,
-            ) {
-                LyricsSheetContent(
-                    track = track,
-                    lyricsState = lyricsState,
-                    progressMs = progressMs,
-                    onSeekToMs = onSeekToMs,
-                    onRefresh = onRefreshLyrics,
                 )
             }
         }
@@ -1083,6 +1193,7 @@ private fun PlayerControlsSection(
     onToggleLike: () -> Unit,
     onCycleRepeat: () -> Unit,
     onOpenArtist: () -> Unit,
+    playbackEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val duration = track.durationSeconds.coerceAtLeast(1)
@@ -1118,10 +1229,11 @@ private fun PlayerControlsSection(
             value = progressSeconds.toFloat().coerceIn(0f, duration.toFloat()),
             onValueChange = { onSeek(it.toInt()) },
             valueRange = 0f..duration.toFloat(),
+            enabled = playbackEnabled,
             colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = Color.White,
-                inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                thumbColor = MaterialTheme.colorScheme.primary,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -1160,12 +1272,13 @@ private fun PlayerControlsSection(
                 Icon(
                     imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = stringResource(R.string.cd_like),
-                    tint = if (isLiked) MaterialTheme.colorScheme.primary else Color.White,
+                    tint = if (isLiked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 )
             }
 
             IconButton(
                 onClick = onPrevious,
+                enabled = playbackEnabled,
                 modifier = Modifier
                     .size(48.dp)
                     .testTag("full_player_previous_button"),
@@ -1173,17 +1286,18 @@ private fun PlayerControlsSection(
                 Icon(
                     imageVector = Icons.Rounded.SkipPrevious,
                     contentDescription = stringResource(R.string.cd_previous),
-                    tint = Color.White,
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(30.dp),
                 )
             }
 
             FilledIconButton(
                 onClick = onTogglePlayPause,
+                enabled = playbackEnabled,
                 shape = CircleShape,
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = buttonTint,
-                    contentColor = Color.White,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
                 ),
                 modifier = Modifier
                     .size(64.dp)
@@ -1200,6 +1314,7 @@ private fun PlayerControlsSection(
 
             IconButton(
                 onClick = onNext,
+                enabled = playbackEnabled,
                 modifier = Modifier
                     .size(48.dp)
                     .testTag("full_player_next_button"),
@@ -1207,13 +1322,14 @@ private fun PlayerControlsSection(
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
                     contentDescription = stringResource(R.string.cd_next),
-                    tint = Color.White,
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(30.dp),
                 )
             }
 
             IconButton(
                 onClick = onCycleRepeat,
+                enabled = playbackEnabled,
                 modifier = Modifier
                     .size(48.dp)
                     .testTag("full_player_repeat_button"),
@@ -1226,7 +1342,7 @@ private fun PlayerControlsSection(
                     imageVector = repeatIcon,
                     contentDescription = stringResource(R.string.cd_repeat),
                     tint = if (repeatMode == RepeatMode.OFF) {
-                        Color.White.copy(alpha = 0.55f)
+                        MaterialTheme.colorScheme.onSurfaceVariant
                     } else {
                         MaterialTheme.colorScheme.primary
                     },

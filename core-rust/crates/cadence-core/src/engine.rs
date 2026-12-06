@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::decoder::SymphoniaDecoder;
 use crate::dsp::{
-    estimate_loudness_offset_db, format_native_quality_badge, AtomicDspParams, CadenceResampler,
-    RustDspConfig, StereoBiquadEq,
+    estimate_loudness_offset_db, format_native_quality_badge, mix_dj_overlap_block,
+    AtomicDspParams, CadenceResampler, RustDspConfig, Spatial8dConfig, Spatial8dProcessor,
+    StereoBiquadEq,
 };
 use crate::error::CoreError;
 use crate::ringbuf::SpscRingBuffer;
@@ -412,6 +413,7 @@ fn decode_worker_loop(
     let mut crossfade_frames_elapsed: u64 = 0;
     let mut crossfade_total_frames: u64 = 0;
     let mut eq = StereoBiquadEq::new(48_000);
+    let mut spatial8d = Spatial8dProcessor::new(48_000);
     let mut work_block = Vec::<f32>::with_capacity(2048);
     let mut next_block = Vec::<f32>::with_capacity(2048);
     let mut mixed_block = Vec::<f32>::with_capacity(2048);
@@ -432,12 +434,14 @@ fn decode_worker_loop(
                     preopened_next = None;
                     crossfade_active = false;
                     bit_perfect_usb_requested = false;
+                    spatial8d.reset();
                     ring_buffer.clear();
                     status.is_playing.store(false, Ordering::Release);
                     status.is_active.store(false, Ordering::Release);
                     status.position_ms.store(0, Ordering::Release);
                 }
                 EngineCommand::Pause => {
+                    crossfade_active = false;
                     status.is_playing.store(false, Ordering::Release);
                 }
                 EngineCommand::Resume => {
@@ -451,6 +455,7 @@ fn decode_worker_loop(
                     if let Some(cur) = active.as_mut() {
                         ring_buffer.clear();
                         crossfade_active = false;
+                        spatial8d.reset();
                         eq.trigger_anti_click_fade(8);
                         if let Err(err) = cur.seek(pos_ms, out_rate) {
                             set_last_error(&status, Some(err.to_string()));
@@ -478,6 +483,8 @@ fn decode_worker_loop(
                     eq.set_sample_rate(output_sample_rate_hz);
                     eq.reset_state();
                     eq.trigger_anti_click_fade(if request_exclusive { 24 } else { 8 });
+                    spatial8d.set_sample_rate(output_sample_rate_hz);
+                    spatial8d.reset();
                     crossfade_active = false;
                     bit_perfect_usb_requested = is_bit_perfect_usb;
                     preopened_next = None;
@@ -543,7 +550,12 @@ fn decode_worker_loop(
             continue;
         }
 
-        let crossfade_ms = u64::from(dsp_params.crossfade_ms.load(Ordering::Relaxed));
+        let dj_mode = dsp_params.dj_mode_enabled.load(Ordering::Relaxed);
+        let crossfade_ms = if dj_mode {
+            u64::from(dsp_params.dj_transition_ms.load(Ordering::Relaxed)).clamp(2_000, 12_000)
+        } else {
+            u64::from(dsp_params.crossfade_ms.load(Ordering::Relaxed))
+        };
         let gapless = dsp_params.gapless_enabled.load(Ordering::Relaxed);
         let remaining_ms = cur.remaining_estimated_ms(out_rate);
 
@@ -569,7 +581,7 @@ fn decode_worker_loop(
             crossfade_active = true;
             crossfade_frames_elapsed = 0;
             crossfade_total_frames = ((crossfade_ms * u64::from(out_rate)) / 1000).max(512);
-            set_transition_kind(&status, "Crossfade");
+            set_transition_kind(&status, if dj_mode { "DJ Crossfade" } else { "Crossfade" });
         }
 
         if cur.pcm_queue.is_empty() && cur.eof_reached {
@@ -626,7 +638,11 @@ fn decode_worker_loop(
                 crossfade_frames_elapsed += frames_here;
                 let end_p = crossfade_frames_elapsed as f32 / crossfade_total_frames as f32;
 
-                mix_crossfade_block(&work_block, &next_block, start_p, end_p, &mut mixed_block);
+                if dj_mode {
+                    mix_dj_overlap_block(&work_block, &next_block, start_p, end_p, &mut mixed_block);
+                } else {
+                    mix_crossfade_block(&work_block, &next_block, start_p, end_p, &mut mixed_block);
+                }
                 if crossfade_frames_elapsed >= crossfade_total_frames {
                     if let Some(promoted) = preopened_next.take() {
                         let rg_or_r128 = promoted.meta.replay_gain_db.or_else(|| {
@@ -652,7 +668,14 @@ fn decode_worker_loop(
             &work_block
         };
 
-        mixed_block_to_eq_and_ringbuf(final_block, &dsp_params, &mut eq, &ring_buffer);
+        mixed_block_to_eq_and_ringbuf(
+            final_block,
+            &dsp_params,
+            &mut eq,
+            &mut spatial8d,
+            bit_perfect_usb_requested,
+            &ring_buffer,
+        );
     }
 }
 
@@ -660,11 +683,22 @@ fn mixed_block_to_eq_and_ringbuf(
     samples: &[f32],
     dsp_params: &AtomicDspParams,
     eq: &mut StereoBiquadEq,
+    spatial8d: &mut Spatial8dProcessor,
+    bypass_for_bit_perfect: bool,
     ring_buffer: &SpscRingBuffer,
 ) {
     let mut processed = samples.to_vec();
     eq.sync_from_atomics(dsp_params);
     eq.process_interleaved(&mut processed);
+
+    let spatial_cfg = Spatial8dConfig {
+        enabled: !bypass_for_bit_perfect && dsp_params.spatial_8d_enabled.load(Ordering::Relaxed),
+        intensity: dsp_params.spatial_8d_intensity_milli.load(Ordering::Relaxed) as f32 / 1000.0,
+        speed_hz: dsp_params.spatial_8d_speed_mhz.load(Ordering::Relaxed) as f32 / 1000.0,
+        mono_output: false,
+    };
+    spatial8d.update_config(spatial_cfg);
+    spatial8d.process_interleaved_stereo(&mut processed);
 
     let mut offset = 0usize;
     while offset < processed.len() {

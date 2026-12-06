@@ -95,6 +95,18 @@ data class UiTrack(
 ) {
     val formattedDuration: String
         get() = formatSeconds(durationSeconds)
+
+    val isMetadataOnly: Boolean
+        get() = id.startsWith("ytm:") || id.startsWith("yt:")
+
+    fun youtubeWatchUrl(): String? {
+        val rawId = when {
+            id.startsWith("ytm:") -> id.removePrefix("ytm:")
+            id.startsWith("yt:") -> id.removePrefix("yt:")
+            else -> return null
+        }.trim()
+        return if (rawId.isNotEmpty()) "https://www.youtube.com/watch?v=$rawId" else null
+    }
 }
 
 data class UiAlbum(
@@ -162,6 +174,9 @@ data class UiPodcastEpisode(
     val formattedDuration: String
         get() = formatSeconds(durationSeconds)
 
+    val isMetadataOnly: Boolean
+        get() = audioFeedUrl.isNullOrBlank() && (id.startsWith("ytm:") || id.startsWith("yt:"))
+
     val progressFraction: Float
         get() {
             val totalMs = durationSeconds * 1_000L
@@ -192,10 +207,19 @@ enum class LyricsSource(val label: String) {
     NONE("Unavailable"),
 }
 
+data class TimedLyricWord(
+    val timestampMs: Long,
+    val text: String,
+)
+
 data class LyricsLine(
     val timestampMs: Long? = null,
     val text: String,
-)
+    val words: List<TimedLyricWord> = emptyList(),
+) {
+    val hasWordTimestamps: Boolean
+        get() = words.isNotEmpty()
+}
 
 data class LyricsDocument(
     val trackId: String,

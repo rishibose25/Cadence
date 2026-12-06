@@ -83,6 +83,18 @@ data class RustDspConfigDto(
     val gaplessEnabled: Boolean,
     @SerialName("crossfade_ms")
     val crossfadeMs: Int,
+    @SerialName("spatial_8d_enabled")
+    val spatial8dEnabled: Boolean = false,
+    @SerialName("spatial_8d_intensity")
+    val spatial8dIntensity: Float = 0.55f,
+    @SerialName("spatial_8d_speed_hz")
+    val spatial8dSpeedHz: Float = 0.18f,
+    @SerialName("dj_mode_enabled")
+    val djModeEnabled: Boolean = false,
+    @SerialName("dj_transition_ms")
+    val djTransitionMs: Int = 6_000,
+    @SerialName("dj_bpm_aware_enabled")
+    val djBpmAwareEnabled: Boolean = true,
 ) {
     companion object {
         fun from(settings: DspSettings): RustDspConfigDto {
@@ -96,6 +108,12 @@ data class RustDspConfigDto(
                 loudnessNormalizationEnabled = c.loudnessNormalizationEnabled,
                 gaplessEnabled = c.gaplessEnabled,
                 crossfadeMs = c.crossfadeSeconds * 1_000,
+                spatial8dEnabled = c.spatial8dEnabled,
+                spatial8dIntensity = c.spatial8dIntensity,
+                spatial8dSpeedHz = c.spatial8dSpeedHz,
+                djModeEnabled = c.djModeEnabled,
+                djTransitionMs = c.djTransitionDurationSeconds * 1_000,
+                djBpmAwareEnabled = c.djBpmAwareEnabled,
             )
         }
     }

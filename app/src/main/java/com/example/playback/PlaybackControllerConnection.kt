@@ -312,7 +312,7 @@ class PlaybackControllerConnection(
                         progressMs = posMs,
                     )
                 }
-                delay(250L)
+                delay(120L)
             }
         }
     }

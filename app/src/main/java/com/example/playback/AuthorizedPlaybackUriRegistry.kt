@@ -3,9 +3,9 @@ package com.example.playback
 import java.util.LinkedHashMap
 
 /**
- * Authorized remote playback descriptor attached to a catalog track or podcast episode
- * from a source with documented audio playback permission (e.g., Audius Public API,
- * iTunes Preview API, or a publisher-provided podcast RSS/Atom enclosure).
+ * Authorized remote playback descriptor attached to a podcast episode or licensed audio item
+ * from a source with documented audio playback permission (e.g., publisher-provided podcast
+ * RSS/Atom audio enclosures).
  */
 data class AuthorizedStreamDescriptor(
     val trackId: String,

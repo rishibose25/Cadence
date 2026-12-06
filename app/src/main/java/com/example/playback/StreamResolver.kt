@@ -235,16 +235,25 @@ class StreamResolver(
             )
         }
 
+        // Strict YouTube metadata-only policy: never extract, separate, or resolve YouTube audio streams.
+        if (AudioEffectsPolicy.isYouTubeMetadataOnlyId(safeTrackId)) {
+            return MediaResolutionState.UnsupportedSource(
+                trackId = safeTrackId,
+                errorCode = "metadata_only_source",
+                message = "YouTube Data API provides catalog metadata only. Open the official YouTube app/site or choose a local or authorized audio source.",
+            )
+        }
+
         val prefs = PlaybackPreferencesStore.state.value
         val dsp = prefs.dsp.clamped()
         val transport = transportProvider()
         val targetQuality = PlaybackPreferencesStore.activeQualityFor(transport)
         val caps = AudioOutputCapabilities.inspect(context)
         val btActive = caps.isBluetoothOutputActive
-        val transitionKind = if (dsp.crossfadeSeconds > 0) {
-            TransitionKind.CROSSFADE
-        } else {
-            TransitionKind.GAPLESS
+        val transitionKind = when {
+            dsp.djModeEnabled -> TransitionKind.DJ_CROSSFADE
+            dsp.crossfadeSeconds > 0 -> TransitionKind.CROSSFADE
+            else -> TransitionKind.GAPLESS
         }
 
         // 1. Offline downloaded file takes highest priority (zero network required)
@@ -432,11 +441,11 @@ class StreamResolver(
             }
         }
 
-        if (strategyProvider() == ResolutionStrategy.LOCAL_OR_AUTHORIZED && safeTrackId.startsWith("ytm:")) {
+        if (AudioEffectsPolicy.isYouTubeMetadataOnlyId(safeTrackId)) {
             return MediaResolutionState.UnsupportedSource(
                 trackId = safeTrackId,
                 errorCode = "metadata_only_source",
-                message = "YouTube Music provides catalog metadata only under Local or Authorized strategy.",
+                message = "YouTube Data API provides catalog metadata only without an authorized audio stream.",
             )
         }
 
@@ -545,13 +554,11 @@ class StreamResolver(
             }
 
             trackId.startsWith("itunes:") -> {
-                AuthorizedPlaybackUriRegistry.get(trackId)
-                    ?: runCatching { publicCatalogClient.lookupItunesTrackPreview(trackId) }.getOrNull()
-                    ?: return MediaResolutionState.Unavailable(
-                        trackId = trackId,
-                        errorCode = "preview_unavailable",
-                        message = "Authorized audio preview is unavailable for this track.",
-                    )
+                return MediaResolutionState.UnsupportedSource(
+                    trackId = trackId,
+                    errorCode = "preview_only_excluded",
+                    message = "30-second preview-only tracks are disabled; choose a full-length track.",
+                )
             }
 
             else -> AuthorizedPlaybackUriRegistry.get(trackId)
@@ -564,10 +571,6 @@ class StreamResolver(
                 trackId.startsWith("audius:") -> PlaybackUriValidator.validateAuthorizedHttpsUri(
                     descriptor.playbackUri,
                     AUDIUS_STREAM_HOSTS,
-                )
-                trackId.startsWith("itunes:") -> PlaybackUriValidator.validateAuthorizedHttpsUri(
-                    descriptor.playbackUri,
-                    ITUNES_STREAM_HOSTS,
                 )
                 else -> PlaybackUriValidator.validatePublicHttpsAudioUri(descriptor.playbackUri)
             }
@@ -911,6 +914,5 @@ class StreamResolver(
         private const val MAX_STAGED_LOCAL_FILES = 16
         private const val DIRECT_STREAM_CACHE_TTL_MS = 30 * 60 * 1000L
         private val AUDIUS_STREAM_HOSTS = setOf("api.audius.co")
-        private val ITUNES_STREAM_HOSTS = setOf("audio-ssl.itunes.apple.com", "mzstatic.com")
     }
 }

@@ -87,6 +87,34 @@ pub struct RustDspConfig {
     pub loudness_normalization_enabled: bool,
     pub gapless_enabled: bool,
     pub crossfade_ms: u32,
+    #[serde(default)]
+    pub spatial_8d_enabled: bool,
+    #[serde(default = "default_spatial_8d_intensity")]
+    pub spatial_8d_intensity: f32,
+    #[serde(default = "default_spatial_8d_speed_hz")]
+    pub spatial_8d_speed_hz: f32,
+    #[serde(default)]
+    pub dj_mode_enabled: bool,
+    #[serde(default = "default_dj_transition_ms")]
+    pub dj_transition_ms: u32,
+    #[serde(default = "default_true")]
+    pub dj_bpm_aware_enabled: bool,
+}
+
+fn default_spatial_8d_intensity() -> f32 {
+    0.55
+}
+
+fn default_spatial_8d_speed_hz() -> f32 {
+    0.18
+}
+
+fn default_dj_transition_ms() -> u32 {
+    6_000
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for RustDspConfig {
@@ -100,6 +128,12 @@ impl Default for RustDspConfig {
             loudness_normalization_enabled: true,
             gapless_enabled: true,
             crossfade_ms: 0,
+            spatial_8d_enabled: false,
+            spatial_8d_intensity: 0.55,
+            spatial_8d_speed_hz: 0.18,
+            dj_mode_enabled: false,
+            dj_transition_ms: 6_000,
+            dj_bpm_aware_enabled: true,
         }
     }
 }
@@ -115,6 +149,14 @@ pub struct AtomicDspParams {
     pub bass_boost_mb: AtomicI32,
     pub replay_gain_mb: AtomicI32,
     pub band_gains_mb: [AtomicI32; 10],
+    pub spatial_8d_enabled: AtomicBool,
+    /// Intensity in milli-units (`0..=1000`).
+    pub spatial_8d_intensity_milli: AtomicU32,
+    /// Speed in milli-Hz (`50..=1000`).
+    pub spatial_8d_speed_mhz: AtomicU32,
+    pub dj_mode_enabled: AtomicBool,
+    pub dj_transition_ms: AtomicU32,
+    pub dj_bpm_aware_enabled: AtomicBool,
     pub generation: AtomicU32,
 }
 
@@ -129,6 +171,12 @@ impl Default for AtomicDspParams {
             bass_boost_mb: AtomicI32::new(0),
             replay_gain_mb: AtomicI32::new(0),
             band_gains_mb: std::array::from_fn(|_| AtomicI32::new(0)),
+            spatial_8d_enabled: AtomicBool::new(false),
+            spatial_8d_intensity_milli: AtomicU32::new(550),
+            spatial_8d_speed_mhz: AtomicU32::new(180),
+            dj_mode_enabled: AtomicBool::new(false),
+            dj_transition_ms: AtomicU32::new(6_000),
+            dj_bpm_aware_enabled: AtomicBool::new(true),
             generation: AtomicU32::new(1),
         }
     }
@@ -153,6 +201,22 @@ impl AtomicDspParams {
             let db = config.band_gains_db.get(idx).copied().unwrap_or(0.0);
             slot.store((db.clamp(-12.0, 12.0) * 100.0).round() as i32, Ordering::Relaxed);
         }
+        self.spatial_8d_enabled
+            .store(config.spatial_8d_enabled, Ordering::Relaxed);
+        self.spatial_8d_intensity_milli.store(
+            (config.spatial_8d_intensity.clamp(0.0, 1.0) * 1000.0).round() as u32,
+            Ordering::Relaxed,
+        );
+        self.spatial_8d_speed_mhz.store(
+            (config.spatial_8d_speed_hz.clamp(0.05, 1.0) * 1000.0).round() as u32,
+            Ordering::Relaxed,
+        );
+        self.dj_mode_enabled
+            .store(config.dj_mode_enabled, Ordering::Relaxed);
+        self.dj_transition_ms
+            .store(config.dj_transition_ms.clamp(0, 12_000), Ordering::Relaxed);
+        self.dj_bpm_aware_enabled
+            .store(config.dj_bpm_aware_enabled, Ordering::Relaxed);
         self.generation.fetch_add(1, Ordering::Release);
     }
 
@@ -377,7 +441,7 @@ impl StereoBiquadEq {
 }
 
 #[inline]
-fn soft_limit(sample: f32) -> f32 {
+pub(crate) fn soft_limit(sample: f32) -> f32 {
     if !sample.is_finite() {
         return 0.0;
     }
@@ -406,6 +470,7 @@ mod tests {
             loudness_normalization_enabled: false,
             gapless_enabled: true,
             crossfade_ms: 0,
+            ..Default::default()
         });
 
         let mut eq = StereoBiquadEq::new(48_000);

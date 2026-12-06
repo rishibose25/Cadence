@@ -18,6 +18,7 @@ import com.example.data.contract.TrackDto
 import com.example.data.fake.FakeCatalogRepository
 import com.example.data.remote.BackendClientFactory
 import com.example.data.remote.CadenceApiService
+import com.example.data.remote.PodcastRssFeedClient
 import com.example.data.remote.PublicMusicCatalogClient
 import com.example.playback.AuthorizedPlaybackUriRegistry
 import com.example.playback.AuthorizedStreamDescriptor
@@ -60,16 +61,19 @@ data class ArtistDetailHydration(
 )
 
 /**
- * Coordinates live HTTPS FastAPI catalog queries, official zero-key public music catalog
- * APIs (Audius + iTunes Search/Lookup) when no local FastAPI server is reachable, and
- * deterministic local sample fallback when offline.
+ * Coordinates live HTTPS FastAPI catalog metadata queries (backed by YouTube Data API v3 on the
+ * Python backend) and deterministic local sample fallback when the backend is offline or
+ * unconfigured. Publisher-provided RSS podcast feeds remain strictly isolated to the opt-in
+ * Podcasts section.
  */
 class CatalogRepository(
-    private val publicCatalogClient: PublicMusicCatalogClient? = PublicMusicCatalogClient(),
+    private val podcastRssClient: PodcastRssFeedClient? = PodcastRssFeedClient(),
     private val serviceProvider: (String) -> CadenceApiService = { url ->
         BackendClientFactory.createApiService(baseUrl = url)
     },
 ) {
+    private val publicCatalogClient: PublicMusicCatalogClient by lazy { PublicMusicCatalogClient() }
+
     suspend fun checkHealth(baseUrl: String): Result<HealthResponseDto> = runCatching {
         serviceProvider(baseUrl).getHealth()
     }
@@ -91,15 +95,8 @@ class CatalogRepository(
         }.getOrNull()
         if (backendTracks != null) return backendTracks
 
-        val publicTracks = publicCatalogClient?.let { client ->
-            runCatching { client.fetchQuickPicks(limit = 16) }.getOrNull()
-        }
-        if (!publicTracks.isNullOrEmpty()) {
-            return publicTracks to CatalogSyncStatus.LiveBackend("public-audio-catalog")
-        }
-
         return FakeCatalogRepository.tracks to CatalogSyncStatus.OfflineFallback(
-            "Catalog services unreachable; showing local sample catalog.",
+            "Hosted catalog backend unreachable; showing local sample tracks.",
         )
     }
 
@@ -149,15 +146,8 @@ class CatalogRepository(
         }.getOrNull()
         if (backendSections != null) return backendSections
 
-        val publicSections = publicCatalogClient?.let { client ->
-            runCatching { client.fetchFeaturedSections(limitPerSection = 10) }.getOrNull()
-        }
-        if (!publicSections.isNullOrEmpty()) {
-            return publicSections to CatalogSyncStatus.LiveBackend("public-audio-catalog")
-        }
-
         return sampleFeaturedSections() to CatalogSyncStatus.OfflineFallback(
-            "Catalog services unreachable; showing sample highlights.",
+            "Hosted catalog backend unreachable; showing local highlights.",
         )
     }
 
@@ -242,26 +232,9 @@ class CatalogRepository(
             return backendResult.getOrThrow()
         }
 
-        val client = publicCatalogClient
-        if (client != null) {
-            val publicResult = runCatching {
-                client.search(query = trimmed, category = category)
-            }
-            if (publicResult.isSuccess) {
-                val data = publicResult.getOrThrow()
-                return SearchExecutionResult(
-                    tracks = data.tracks,
-                    albums = data.albums,
-                    artists = data.artists,
-                    playlists = data.playlists,
-                    status = CatalogSyncStatus.LiveBackend("public-audio-catalog"),
-                )
-            }
-        }
-
         return localSampleSearch(
             query = trimmed,
-            reason = backendResult.exceptionOrNull()?.message ?: "Catalog service unreachable",
+            reason = backendResult.exceptionOrNull()?.message ?: "Hosted catalog backend unreachable",
         )
     }
 
@@ -271,35 +244,15 @@ class CatalogRepository(
         includeMusicVideos: Boolean,
         acceptCodecs: String? = null,
     ): Result<List<TrackDto>> = runCatching {
-        runCatching {
-            serviceProvider(baseUrl)
-                .searchCatalog(
-                    query = query.trim(),
-                    category = "songs",
-                    includeMusicVideos = includeMusicVideos,
-                    acceptCodecs = acceptCodecs,
-                )
-                .items
-                .filter { it.isAudioOnly }
-        }.getOrElse { backendErr ->
-            val client = publicCatalogClient ?: throw backendErr
-            val publicTracks = client.search(query = query.trim(), category = SearchCategory.SONGS).tracks
-            publicTracks.map { ui ->
-                TrackDto(
-                    id = ui.id,
-                    source = SourceType.LICENSED_CATALOG,
-                    sourceId = ui.id.substringAfter(':', ui.id),
-                    resultType = ResultType.SONG,
-                    title = ui.title,
-                    artists = listOf(com.example.data.contract.ArtistRefDto(id = ui.artistId, name = ui.artistName)),
-                    durationSeconds = ui.durationSeconds,
-                    artworkUrl = ui.artworkUrl,
-                    isAudioOnly = true,
-                    isExplicit = ui.isExplicit,
-                    badgeLabel = ui.qualityLabel,
-                )
-            }
-        }
+        serviceProvider(baseUrl)
+            .searchCatalog(
+                query = query.trim(),
+                category = "songs",
+                includeMusicVideos = includeMusicVideos,
+                acceptCodecs = acceptCodecs,
+            )
+            .items
+            .filter { it.isAudioOnly }
     }
 
     suspend fun fetchPlaylist(
@@ -307,6 +260,12 @@ class CatalogRepository(
         playlistId: String,
     ): Result<PlaylistSummaryDto> = runCatching {
         serviceProvider(baseUrl).getPlaylist(playlistId)
+    }
+
+    suspend fun fetchPublicPlaylistTracks(
+        playlistId: String,
+    ): Result<List<UiTrack>> = runCatching {
+        publicCatalogClient.fetchAudiusPlaylistTracks(playlistId)
     }
 
     suspend fun fetchTrackMetadata(
@@ -320,9 +279,6 @@ class CatalogRepository(
         baseUrl: String,
         albumId: String,
     ): Result<UiAlbum> = runCatching {
-        if (albumId.startsWith("itunes_alb:") && publicCatalogClient != null) {
-            return@runCatching publicCatalogClient.fetchAlbumDetail(albumId)
-        }
         val dto: AlbumDetailResponseDto = serviceProvider(baseUrl).getAlbumDetail(albumId)
         val primaryArtist = dto.artists.firstOrNull()
         val mappedTracks = dto.tracks.filter { it.isAudioOnly }.mapIndexed { index, trackDto ->
@@ -352,10 +308,6 @@ class CatalogRepository(
         baseUrl: String,
         artistId: String,
     ): Result<ArtistDetailHydration> = runCatching {
-        if ((artistId.startsWith("audius_artist:") || artistId.startsWith("itunes_art:")) && publicCatalogClient != null) {
-            val (artist, related) = publicCatalogClient.fetchArtistDetail(artistId)
-            return@runCatching ArtistDetailHydration(artist = artist, relatedArtists = related)
-        }
         val dto: ArtistDetailResponseDto = serviceProvider(baseUrl).getArtistDetail(artistId)
         val topTracks = dto.topTracks.filter { it.isAudioOnly }.map { it.toCatalogUiTrack() }
         val albums = dto.albums.mapIndexed { idx, ref ->
@@ -400,18 +352,13 @@ class CatalogRepository(
         baseUrl: String,
         trackId: String,
         limit: Int = 25,
-        seedArtistName: String? = null,
+        @Suppress("UNUSED_PARAMETER") seedArtistName: String? = null,
     ): Result<List<UiTrack>> = runCatching {
-        runCatching {
-            serviceProvider(baseUrl)
-                .getRadioQueue(trackId = trackId, limit = limit)
-                .items
-                .filter { it.isAudioOnly }
-                .map { it.toCatalogUiTrack() }
-        }.getOrElse { backendErr ->
-            val client = publicCatalogClient ?: throw backendErr
-            client.fetchRadioQueue(seedTrackId = trackId, seedArtistName = seedArtistName, limit = limit)
-        }
+        serviceProvider(baseUrl)
+            .getRadioQueue(trackId = trackId, limit = limit)
+            .items
+            .filter { it.isAudioOnly }
+            .map { it.toCatalogUiTrack() }
     }
 
     suspend fun searchPodcasts(
@@ -436,19 +383,6 @@ class CatalogRepository(
         }
         if (backendResult.isSuccess) {
             return backendResult.getOrThrow()
-        }
-
-        val client = publicCatalogClient
-        if (client != null) {
-            val publicPodcasts = runCatching { client.searchPodcasts(query = trimmed) }
-            if (publicPodcasts.isSuccess) {
-                val (shows, episodes) = publicPodcasts.getOrThrow()
-                return PodcastSearchExecutionResult(
-                    shows = shows,
-                    episodes = episodes,
-                    status = CatalogSyncStatus.LiveBackend("public-podcast-directory"),
-                )
-            }
         }
 
         val matchedShows = FakeCatalogRepository.podcastShows.filter {
@@ -488,7 +422,7 @@ class CatalogRepository(
             )
             dto.toUiPodcastShowWithEpisodes()
         }.getOrElse { backendErr ->
-            val client = publicCatalogClient ?: throw backendErr
+            val client = podcastRssClient ?: throw backendErr
             client.fetchRssPodcastFeed(feedUrl = feedUrl.trim(), limit = limit)
         }
     }
@@ -582,7 +516,7 @@ class CatalogRepository(
         val label = when {
             resultType == ResultType.VIDEO -> "Video"
             !badgeLabel.isNullOrBlank() -> badgeLabel
-            source == SourceType.YOUTUBE_MUSIC -> "YT Music"
+            source == SourceType.YOUTUBE_MUSIC || id.startsWith("ytm:") || id.startsWith("yt:") -> "Metadata only"
             else -> "Catalog"
         }
         return toUiTrack(fallbackArtworkRes = R.drawable.img_album_midnight_echo_1795789382133)
@@ -603,7 +537,7 @@ class CatalogRepository(
     private fun TrackDto.toUiArtist(): UiArtist = UiArtist(
         id = id,
         name = title,
-        monthlyListenersLabel = "YouTube Music",
+        monthlyListenersLabel = "YouTube Catalog",
         artworkRes = R.drawable.img_album_velvet_static_1795789382118,
         artworkUrl = artworkUrl,
         topTracks = emptyList(),

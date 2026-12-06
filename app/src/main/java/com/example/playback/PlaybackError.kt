@@ -29,7 +29,7 @@ sealed interface PlaybackError {
 
     data class UnsupportedSource(
         val detail: String = "",
-        override val userMessage: String = "Source provides metadata only without an authorized playback stream.",
+        override val userMessage: String = "Metadata-only catalog item. Play a local device audio file instead.",
         override val canRetry: Boolean = false,
     ) : PlaybackError
 

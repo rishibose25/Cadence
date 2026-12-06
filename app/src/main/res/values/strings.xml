@@ -454,4 +454,38 @@
     <string name="provider_auth_action_clear">Clear token</string>
     <string name="download_metadata_only_notice">Offline downloads are disabled for metadata-only catalog items.</string>
     <string name="action_skip_track">Skip</string>
+
+    <!-- 8D Spatial Audio, DJ Transitions & Metadata-Only Guards -->
+    <string name="metadata_only_badge">Metadata Only</string>
+    <string name="metadata_only_open_youtube">Open in YouTube</string>
+    <string name="metadata_only_detail_notice">Metadata-only item · Playback controls and audio effects are disabled. Open the official YouTube app or site to watch.</string>
+    <string name="metadata_only_playback_disabled_notice">YouTube items are metadata-only. Open them in the official YouTube app or play a local or authorized audio track.</string>
+    <string name="metadata_only_effects_disabled_notice">Audio effects and DJ transitions apply only to local and authorized audio sources.</string>
+
+    <string name="setting_spatial_8d_title">8D Spatial Movement</string>
+    <string name="setting_spatial_8d_desc">Simulated stereo spatial panning effect for local and authorized audio.</string>
+    <string name="setting_spatial_8d_headphones_note">Headphones recommended for the clearest stereo movement · Falls back cleanly in mono</string>
+    <string name="setting_spatial_8d_intensity_fmt">Intensity: %1$d%%</string>
+    <string name="setting_spatial_8d_speed_fmt">Movement speed: %1$.2f Hz</string>
+    <string name="action_bypass_reset_8d">Bypass &amp; Reset</string>
+
+    <string name="setting_dj_title">DJ Transitions</string>
+    <string name="setting_dj_desc">Optional smooth transitions between local or authorized tracks. Switch to Normal playback to disable DJ effects.</string>
+    <string name="dj_mode_normal">Normal playback</string>
+    <string name="dj_mode_enabled">DJ Mode</string>
+    <string name="setting_dj_duration_fmt">Transition length: %1$ds</string>
+    <string name="setting_dj_bpm_title">BPM-aware alignment</string>
+    <string name="setting_dj_bpm_desc">Aligns beats only when both tracks have reliable tempo data; otherwise falls back cleanly to equal-power crossfade.</string>
+    <string name="action_reset_dj">Reset</string>
+
+    <!-- Smooth Material 3 Synced Lyrics -->
+    <string name="lyrics_badge_word_synced">Word-synced</string>
+    <string name="lyrics_badge_line_synced">Line-synced</string>
+    <string name="lyrics_badge_unsynced">Unsynchronized</string>
+    <string name="lyrics_resume_sync">Resume sync</string>
+    <string name="lyrics_follow_paused_hint">Auto-follow paused · Scroll freely</string>
+    <string name="lyrics_close_to_artwork">Show artwork</string>
+    <string name="lyrics_active_line_state">Current lyric line</string>
+    <string name="lyrics_tap_to_seek_cd">Jump playback to %1$s</string>
+    <string name="lyrics_stage_cd">Lyrics view</string>
 </resources>

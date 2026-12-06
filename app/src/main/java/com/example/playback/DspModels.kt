@@ -113,6 +113,12 @@ data class DspSettings(
     val bitPerfectUsbRequested: Boolean = false,
     val playbackSpeed: Float = 1.0f,
     val playbackPitch: Float = 1.0f,
+    val spatial8dEnabled: Boolean = false,
+    val spatial8dIntensity: Float = Spatial8dConfig.DEFAULT_INTENSITY,
+    val spatial8dSpeedHz: Float = Spatial8dConfig.DEFAULT_SPEED_HZ,
+    val djModeEnabled: Boolean = false,
+    val djTransitionDurationSeconds: Int = 6,
+    val djBpmAwareEnabled: Boolean = true,
 ) {
     fun clamped(): DspSettings = copy(
         bandGainsDb = List(10) { idx ->
@@ -123,6 +129,21 @@ data class DspSettings(
         crossfadeSeconds = crossfadeSeconds.coerceIn(0, 12),
         playbackSpeed = playbackSpeed.coerceIn(0.5f, 2.0f),
         playbackPitch = playbackPitch.coerceIn(0.5f, 1.5f),
+        spatial8dIntensity = spatial8dIntensity.coerceIn(0f, 1f),
+        spatial8dSpeedHz = spatial8dSpeedHz.coerceIn(Spatial8dConfig.MIN_SPEED_HZ, Spatial8dConfig.MAX_SPEED_HZ),
+        djTransitionDurationSeconds = djTransitionDurationSeconds.coerceIn(2, 12),
+    )
+
+    fun resetSpatial8d(): DspSettings = copy(
+        spatial8dEnabled = false,
+        spatial8dIntensity = Spatial8dConfig.DEFAULT_INTENSITY,
+        spatial8dSpeedHz = Spatial8dConfig.DEFAULT_SPEED_HZ,
+    )
+
+    fun resetDjMode(): DspSettings = copy(
+        djModeEnabled = false,
+        djTransitionDurationSeconds = 6,
+        djBpmAwareEnabled = true,
     )
 }
 
@@ -135,6 +156,7 @@ enum class AudioEngineRoute(val displayLabel: String) {
 enum class TransitionKind(val label: String) {
     GAPLESS("Gapless"),
     CROSSFADE("Crossfade"),
+    DJ_CROSSFADE("DJ Crossfade"),
     EXCLUSIVE_FADE("Exclusive Fade"),
     TRANSCODED("Transcoded"),
 }

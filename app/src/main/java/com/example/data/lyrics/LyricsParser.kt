@@ -3,13 +3,19 @@ package com.example.data.lyrics
 import com.example.ui.model.LyricsDocument
 import com.example.ui.model.LyricsLine
 import com.example.ui.model.LyricsSource
+import com.example.ui.model.TimedLyricWord
 
 /**
  * Pure-Kotlin LRC + plain-text lyrics parser supporting `[mm:ss.xx]`, `[mm:ss.xxx]`,
- * `[hh:mm:ss.xx]`, multi-timestamp lines (`[00:12.00][01:02.50]Line`), and `[offset:+/-ms]`.
+ * `[hh:mm:ss.xx]`, multi-timestamp lines (`[00:12.00][01:02.50]Line`), `[offset:+/-ms]`,
+ * and optional Enhanced LRC word timestamps (`<mm:ss.xx>word`).
+ *
+ * Word-level timestamps are ONLY populated when explicit `<...>` timing tags appear in the
+ * source text; timing is never invented or interpolated for line-only or plain-text lyrics.
  */
 object LyricsParser {
     private val timestampRegex = Regex("""\[(\d{1,2}:)?(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
+    private val wordTimestampRegex = Regex("""<(\d{1,2}:)?(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>""")
     private val offsetRegex = Regex("""^\[offset:([+-]?\d+)]$""", RegexOption.IGNORE_CASE)
     private val metaTagRegex = Regex("""^\[(ar|ti|al|by|au|length|re|ve|tool):.*]$""", RegexOption.IGNORE_CASE)
 
@@ -40,19 +46,24 @@ object LyricsParser {
 
             val matches = timestampRegex.findAll(trimmed).toList()
             if (matches.isEmpty()) {
-                untimedFallback += trimmed
+                untimedFallback += wordTimestampRegex.replace(trimmed, "").trim()
                 continue
             }
 
-            val lyricText = timestampRegex.replace(trimmed, "").trim()
-            if (lyricText.isEmpty()) continue
+            val rawBody = timestampRegex.replace(trimmed, "").trim()
+            val (cleanLineText, parsedWords) = parseExplicitWordTimings(rawBody, offsetMs)
+            if (cleanLineText.isEmpty()) continue
 
             for (match in matches) {
                 val parsedMs = matchToMillis(match)
                 if (parsedMs != null) {
+                    val lineTs = (parsedMs - offsetMs).coerceAtLeast(0L)
+                    // Only attach word timings on single-timestamp lines where tags belong to this occurrence.
+                    val wordsForLine = if (matches.size == 1) parsedWords else emptyList()
                     timedLines += LyricsLine(
-                        timestampMs = (parsedMs - offsetMs).coerceAtLeast(0L),
-                        text = lyricText,
+                        timestampMs = lineTs,
+                        text = cleanLineText,
+                        words = wordsForLine,
                     )
                 }
             }
@@ -70,7 +81,9 @@ object LyricsParser {
                 plainText = sortedTimed.joinToString("\n") { it.text },
             )
         } else {
-            val plainLines = untimedFallback.map { LyricsLine(timestampMs = null, text = it) }
+            val plainLines = untimedFallback
+                .filter { it.isNotEmpty() }
+                .map { LyricsLine(timestampMs = null, text = it) }
             LyricsDocument(
                 trackId = trackId,
                 title = title,
@@ -78,7 +91,7 @@ object LyricsParser {
                 source = source,
                 isSynced = false,
                 lines = plainLines,
-                plainText = untimedFallback.joinToString("\n"),
+                plainText = plainLines.joinToString("\n") { it.text },
             )
         }
     }
@@ -119,6 +132,58 @@ object LyricsParser {
             }
         }
         return active
+    }
+
+    /**
+     * Returns the index of the active timed word within [line] for [positionMs],
+     * or `-1` if [line] does not provide explicit word-level timestamps.
+     */
+    fun findActiveWordIndex(line: LyricsLine, positionMs: Long): Int {
+        if (!line.hasWordTimestamps) return -1
+        var active = -1
+        for (i in line.words.indices) {
+            if (line.words[i].timestampMs <= positionMs + 80L) {
+                active = i
+            } else {
+                break
+            }
+        }
+        return active
+    }
+
+    private fun parseExplicitWordTimings(
+        rawBody: String,
+        offsetMs: Long,
+    ): Pair<String, List<TimedLyricWord>> {
+        val wordMatches = wordTimestampRegex.findAll(rawBody).toList()
+        if (wordMatches.isEmpty()) {
+            return rawBody.trim() to emptyList()
+        }
+
+        val words = mutableListOf<TimedLyricWord>()
+        val cleanBuilder = StringBuilder()
+
+        // Preserve any untimed prefix text before the first word tag without inventing a timestamp for it.
+        val prefix = rawBody.substring(0, wordMatches.first().range.first).trim()
+        if (prefix.isNotEmpty()) {
+            cleanBuilder.append(prefix)
+        }
+
+        for (i in wordMatches.indices) {
+            val match = wordMatches[i]
+            val start = match.range.last + 1
+            val end = if (i + 1 < wordMatches.size) wordMatches[i + 1].range.first else rawBody.length
+            val token = rawBody.substring(start, end).trim()
+            val ts = matchToMillis(match)?.let { (it - offsetMs).coerceAtLeast(0L) }
+            if (token.isNotEmpty()) {
+                if (cleanBuilder.isNotEmpty()) cleanBuilder.append(' ')
+                cleanBuilder.append(token)
+                if (ts != null) {
+                    words += TimedLyricWord(timestampMs = ts, text = token)
+                }
+            }
+        }
+        return cleanBuilder.toString().trim() to words
     }
 
     private fun matchToMillis(match: MatchResult): Long? {

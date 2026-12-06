@@ -77,6 +77,7 @@ fun SearchScreen(
     onOpenAlbum: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onOpenTrackDetail: (String) -> Unit,
+    onPlayPlaylist: (com.example.ui.model.UiPlaylist) -> Unit = {},
     onRetrySearch: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -465,7 +466,7 @@ fun SearchScreen(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable {
-                                            playlist.tracks.firstOrNull()?.let(onPlayTrack)
+                                            onPlayPlaylist(playlist)
                                         }
                                         .padding(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,

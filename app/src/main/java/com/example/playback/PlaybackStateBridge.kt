@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.update
 
 data class ServicePlaybackMeta(
     val activeTrackId: String? = null,
-    val activeQualityLabel: String = "Preview",
+    val activeQualityLabel: String = "Audio",
     val activeTransportLabel: String = "Local",
     val activeEngineRoute: AudioEngineRoute = AudioEngineRoute.EXOPLAYER_LOCAL_FALLBACK,
     val outputCapabilitiesSummary: String = "",

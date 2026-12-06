@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -154,26 +155,39 @@ fun TrackDetailScreen(
                     )
                 }
 
-                val isYouTubeItem = track.id.startsWith("ytm:") || track.id.startsWith("yt:")
+                val isYouTubeItem = track.isMetadataOnly
                 if (isYouTubeItem) {
                     val context = LocalContext.current
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.metadata_only_badge),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .testTag("track_detail_metadata_only_badge"),
+                        )
+                    }
                     OutlinedButton(
                         onClick = {
-                            val vid = track.id.removePrefix("ytm:").removePrefix("yt:")
+                            val watchUrl = track.youtubeWatchUrl() ?: return@OutlinedButton
                             runCatching {
                                 val intent = Intent(
                                     Intent.ACTION_VIEW,
-                                    Uri.parse("https://www.youtube.com/watch?v=$vid"),
+                                    Uri.parse(watchUrl),
                                 )
                                 context.startActivity(intent)
                             }
                         },
                         modifier = Modifier.testTag("track_detail_open_youtube_button"),
                     ) {
-                        Text("Open in YouTube")
+                        Text(stringResource(R.string.metadata_only_open_youtube))
                     }
                     Text(
-                        text = "Metadata-only item · Open official YouTube app or site for playback",
+                        text = stringResource(R.string.metadata_only_detail_notice),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -186,6 +200,7 @@ fun TrackDetailScreen(
                 ) {
                     Button(
                         onClick = { onPlayTrack(track) },
+                        enabled = !isYouTubeItem,
                         modifier = Modifier.testTag("track_detail_play_button"),
                     ) {
                         Icon(
@@ -199,6 +214,7 @@ fun TrackDetailScreen(
 
                     FilledTonalButton(
                         onClick = { onPlayNext(track) },
+                        enabled = !isYouTubeItem,
                         modifier = Modifier.testTag("track_detail_play_next_button"),
                     ) {
                         Icon(
@@ -212,6 +228,7 @@ fun TrackDetailScreen(
 
                     FilledTonalButton(
                         onClick = { onAddToQueue(track) },
+                        enabled = !isYouTubeItem,
                         modifier = Modifier.testTag("track_detail_add_queue_button"),
                     ) {
                         Icon(
@@ -226,6 +243,7 @@ fun TrackDetailScreen(
                     if (!track.isPodcastEpisode) {
                         FilledTonalButton(
                             onClick = { onStartRadio(track) },
+                            enabled = !isYouTubeItem,
                             modifier = Modifier.testTag("track_detail_start_radio_button"),
                         ) {
                             Icon(

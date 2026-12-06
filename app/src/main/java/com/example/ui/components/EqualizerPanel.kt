@@ -15,7 +15,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.SpeakerGroup
+import androidx.compose.material.icons.rounded.SpatialAudioOff
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -40,6 +43,7 @@ import com.example.playback.AudioOutputCapabilitiesSnapshot
 import com.example.playback.DspSettings
 import com.example.playback.EQ_BAND_LABELS
 import com.example.playback.EqPreset
+import com.example.playback.Spatial8dConfig
 import kotlin.math.roundToInt
 
 @Composable
@@ -530,6 +534,292 @@ fun EqualizerDspCard(
 }
 
 @Composable
+fun Spatial8dCard(
+    dsp: DspSettings,
+    onToggleSpatial8d: (Boolean) -> Unit,
+    onIntensityChange: (Float) -> Unit,
+    onSpeedChange: (Float) -> Unit,
+    onBypassReset: () -> Unit,
+    effectsDisabled: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val controlsEnabled = !effectsDisabled && dsp.spatial8dEnabled
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .widthIn(max = 600.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SpatialAudioOff,
+                    contentDescription = null,
+                    tint = if (controlsEnabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.setting_spatial_8d_title),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = if (effectsDisabled) {
+                            stringResource(R.string.metadata_only_effects_disabled_notice)
+                        } else {
+                            stringResource(R.string.setting_spatial_8d_desc)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = !effectsDisabled && dsp.spatial8dEnabled,
+                    enabled = !effectsDisabled,
+                    onCheckedChange = onToggleSpatial8d,
+                    modifier = Modifier.testTag("setting_spatial_8d_switch"),
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Headphones,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = stringResource(R.string.setting_spatial_8d_headphones_note),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(
+                        R.string.setting_spatial_8d_intensity_fmt,
+                        (dsp.spatial8dIntensity * 100f).roundToInt(),
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (controlsEnabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                Slider(
+                    value = dsp.spatial8dIntensity.coerceIn(0f, 1f),
+                    onValueChange = onIntensityChange,
+                    valueRange = 0f..1f,
+                    enabled = controlsEnabled,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("setting_spatial_8d_intensity_slider"),
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(R.string.setting_spatial_8d_speed_fmt, dsp.spatial8dSpeedHz),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (controlsEnabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                Slider(
+                    value = dsp.spatial8dSpeedHz.coerceIn(
+                        Spatial8dConfig.MIN_SPEED_HZ,
+                        Spatial8dConfig.MAX_SPEED_HZ,
+                    ),
+                    onValueChange = onSpeedChange,
+                    valueRange = Spatial8dConfig.MIN_SPEED_HZ..Spatial8dConfig.MAX_SPEED_HZ,
+                    enabled = controlsEnabled,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("setting_spatial_8d_speed_slider"),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(
+                    onClick = onBypassReset,
+                    enabled = !effectsDisabled && (
+                        dsp.spatial8dEnabled ||
+                            kotlin.math.abs(dsp.spatial8dIntensity - Spatial8dConfig.DEFAULT_INTENSITY) > 0.01f ||
+                            kotlin.math.abs(dsp.spatial8dSpeedHz - Spatial8dConfig.DEFAULT_SPEED_HZ) > 0.01f
+                        ),
+                    modifier = Modifier.testTag("setting_spatial_8d_reset_button"),
+                ) {
+                    Text(stringResource(R.string.action_bypass_reset_8d))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DjTransitionsCard(
+    dsp: DspSettings,
+    onToggleDjMode: (Boolean) -> Unit,
+    onDurationChange: (Int) -> Unit,
+    onToggleBpmAware: (Boolean) -> Unit,
+    onReset: () -> Unit,
+    effectsDisabled: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val djActive = !effectsDisabled && dsp.djModeEnabled
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .widthIn(max = 600.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SwapHoriz,
+                    contentDescription = null,
+                    tint = if (djActive) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.setting_dj_title),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = if (effectsDisabled) {
+                            stringResource(R.string.metadata_only_effects_disabled_notice)
+                        } else {
+                            stringResource(R.string.setting_dj_desc)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(
+                    onClick = onReset,
+                    enabled = !effectsDisabled && (
+                        dsp.djModeEnabled ||
+                            dsp.djTransitionDurationSeconds != 6 ||
+                            !dsp.djBpmAwareEnabled
+                        ),
+                    modifier = Modifier.testTag("setting_dj_reset_button"),
+                ) {
+                    Text(stringResource(R.string.action_reset_dj))
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChip(
+                    selected = !djActive,
+                    enabled = !effectsDisabled,
+                    onClick = { onToggleDjMode(false) },
+                    label = { Text(stringResource(R.string.dj_mode_normal)) },
+                    modifier = Modifier.testTag("dj_mode_normal_chip"),
+                )
+                FilterChip(
+                    selected = djActive,
+                    enabled = !effectsDisabled,
+                    onClick = { onToggleDjMode(true) },
+                    label = { Text(stringResource(R.string.dj_mode_enabled)) },
+                    modifier = Modifier.testTag("dj_mode_enabled_chip"),
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(
+                        R.string.setting_dj_duration_fmt,
+                        dsp.djTransitionDurationSeconds,
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (djActive) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                Slider(
+                    value = dsp.djTransitionDurationSeconds.toFloat(),
+                    onValueChange = { onDurationChange(it.roundToInt().coerceIn(2, 12)) },
+                    valueRange = 2f..12f,
+                    steps = 9,
+                    enabled = djActive,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("setting_dj_duration_slider"),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.setting_dj_bpm_title),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Text(
+                        text = stringResource(R.string.setting_dj_bpm_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = dsp.djBpmAwareEnabled,
+                    enabled = djActive,
+                    onCheckedChange = onToggleBpmAware,
+                    modifier = Modifier.testTag("setting_dj_bpm_switch"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun DspQuickSheetContent(
     dsp: DspSettings,
     activeRoute: AudioEngineRoute,
@@ -549,6 +839,15 @@ fun DspQuickSheetContent(
     onSpeedChange: (Float) -> Unit = {},
     onPitchChange: (Float) -> Unit = {},
     onResetSpeedPitch: () -> Unit = {},
+    onToggleSpatial8d: (Boolean) -> Unit = {},
+    onSpatial8dIntensityChange: (Float) -> Unit = {},
+    onSpatial8dSpeedChange: (Float) -> Unit = {},
+    onResetSpatial8d: () -> Unit = {},
+    onToggleDjMode: (Boolean) -> Unit = {},
+    onDjDurationChange: (Int) -> Unit = {},
+    onToggleDjBpmAware: (Boolean) -> Unit = {},
+    onResetDjMode: () -> Unit = {},
+    effectsDisabled: Boolean = false,
     activeOutputDeviceLabel: String? = null,
     onOpenOutputPicker: (() -> Unit)? = null,
     eqStatusSummary: String? = null,
@@ -565,6 +864,22 @@ fun DspQuickSheetContent(
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
+        if (effectsDisabled) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+            ) {
+                Text(
+                    text = stringResource(R.string.metadata_only_effects_disabled_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp)
+                        .testTag("dsp_metadata_only_banner"),
+                )
+            }
+        }
         AudioOutputRouteCard(
             activeRoute = activeRoute,
             activeQualityLabel = activeQualityLabel,
@@ -573,6 +888,22 @@ fun DspQuickSheetContent(
             onToggleBitPerfect = onToggleBitPerfect,
             activeOutputDeviceLabel = activeOutputDeviceLabel,
             onOpenOutputPicker = onOpenOutputPicker,
+        )
+        Spatial8dCard(
+            dsp = dsp,
+            onToggleSpatial8d = onToggleSpatial8d,
+            onIntensityChange = onSpatial8dIntensityChange,
+            onSpeedChange = onSpatial8dSpeedChange,
+            onBypassReset = onResetSpatial8d,
+            effectsDisabled = effectsDisabled,
+        )
+        DjTransitionsCard(
+            dsp = dsp,
+            onToggleDjMode = onToggleDjMode,
+            onDurationChange = onDjDurationChange,
+            onToggleBpmAware = onToggleDjBpmAware,
+            onReset = onResetDjMode,
+            effectsDisabled = effectsDisabled,
         )
         SpeedAndPitchCard(
             speed = dsp.playbackSpeed,

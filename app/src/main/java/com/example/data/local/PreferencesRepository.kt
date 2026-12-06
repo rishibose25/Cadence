@@ -63,6 +63,12 @@ data class PersistedPreferencesSnapshot(
     val bitPerfectUsbRequested: Boolean = false,
     val playbackSpeed: Float = 1.0f,
     val playbackPitch: Float = 1.0f,
+    val spatial8dEnabled: Boolean = false,
+    val spatial8dIntensity: Float = 0.55f,
+    val spatial8dSpeedHz: Float = 0.18f,
+    val djModeEnabled: Boolean = false,
+    val djTransitionDurationSeconds: Int = 6,
+    val djBpmAwareEnabled: Boolean = true,
     val updaterRepoSlug: String = "cadence-audio/cadence",
     val allowServerTranscoding: Boolean = false,
     val rustEngineForAllFormats: Boolean = false,
@@ -82,6 +88,12 @@ data class PersistedPreferencesSnapshot(
             bitPerfectUsbRequested = bitPerfectUsbRequested,
             playbackSpeed = playbackSpeed,
             playbackPitch = playbackPitch,
+            spatial8dEnabled = spatial8dEnabled,
+            spatial8dIntensity = spatial8dIntensity,
+            spatial8dSpeedHz = spatial8dSpeedHz,
+            djModeEnabled = djModeEnabled,
+            djTransitionDurationSeconds = djTransitionDurationSeconds,
+            djBpmAwareEnabled = djBpmAwareEnabled,
         ).clamped()
     }
 }
@@ -129,6 +141,12 @@ class PreferencesRepository(private val context: Context) {
             bitPerfectUsbRequested = prefs[Keys.BIT_PERFECT_USB] ?: false,
             playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.0f),
             playbackPitch = (prefs[Keys.PLAYBACK_PITCH] ?: 1.0f).coerceIn(0.5f, 1.5f),
+            spatial8dEnabled = prefs[Keys.SPATIAL_8D_ENABLED] ?: false,
+            spatial8dIntensity = (prefs[Keys.SPATIAL_8D_INTENSITY] ?: 0.55f).coerceIn(0f, 1f),
+            spatial8dSpeedHz = (prefs[Keys.SPATIAL_8D_SPEED_HZ] ?: 0.18f).coerceIn(0.05f, 1.0f),
+            djModeEnabled = prefs[Keys.DJ_MODE_ENABLED] ?: false,
+            djTransitionDurationSeconds = (prefs[Keys.DJ_TRANSITION_SECONDS] ?: 6).coerceIn(2, 12),
+            djBpmAwareEnabled = prefs[Keys.DJ_BPM_AWARE] ?: true,
             updaterRepoSlug = prefs[Keys.UPDATER_REPO_SLUG] ?: "cadence-audio/cadence",
             allowServerTranscoding = prefs[Keys.ALLOW_SERVER_TRANSCODING] ?: false,
             rustEngineForAllFormats = prefs[Keys.RUST_ENGINE_ALL_FORMATS] ?: false,
@@ -266,6 +284,12 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BIT_PERFECT_USB] = clamped.bitPerfectUsbRequested
             prefs[Keys.PLAYBACK_SPEED] = clamped.playbackSpeed
             prefs[Keys.PLAYBACK_PITCH] = clamped.playbackPitch
+            prefs[Keys.SPATIAL_8D_ENABLED] = clamped.spatial8dEnabled
+            prefs[Keys.SPATIAL_8D_INTENSITY] = clamped.spatial8dIntensity
+            prefs[Keys.SPATIAL_8D_SPEED_HZ] = clamped.spatial8dSpeedHz
+            prefs[Keys.DJ_MODE_ENABLED] = clamped.djModeEnabled
+            prefs[Keys.DJ_TRANSITION_SECONDS] = clamped.djTransitionDurationSeconds
+            prefs[Keys.DJ_BPM_AWARE] = clamped.djBpmAwareEnabled
         }
     }
 
@@ -307,6 +331,12 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BIT_PERFECT_USB] = snapshot.bitPerfectUsbRequested
             prefs[Keys.PLAYBACK_SPEED] = snapshot.playbackSpeed.coerceIn(0.5f, 2.0f)
             prefs[Keys.PLAYBACK_PITCH] = snapshot.playbackPitch.coerceIn(0.5f, 1.5f)
+            prefs[Keys.SPATIAL_8D_ENABLED] = snapshot.spatial8dEnabled
+            prefs[Keys.SPATIAL_8D_INTENSITY] = snapshot.spatial8dIntensity.coerceIn(0f, 1f)
+            prefs[Keys.SPATIAL_8D_SPEED_HZ] = snapshot.spatial8dSpeedHz.coerceIn(0.05f, 1.0f)
+            prefs[Keys.DJ_MODE_ENABLED] = snapshot.djModeEnabled
+            prefs[Keys.DJ_TRANSITION_SECONDS] = snapshot.djTransitionDurationSeconds.coerceIn(2, 12)
+            prefs[Keys.DJ_BPM_AWARE] = snapshot.djBpmAwareEnabled
             prefs[Keys.UPDATER_REPO_SLUG] = snapshot.updaterRepoSlug
             prefs[Keys.ALLOW_SERVER_TRANSCODING] = snapshot.allowServerTranscoding
             prefs[Keys.RUST_ENGINE_ALL_FORMATS] = snapshot.rustEngineForAllFormats
@@ -365,6 +395,12 @@ class PreferencesRepository(private val context: Context) {
         val BIT_PERFECT_USB = booleanPreferencesKey("dsp_bit_perfect_usb")
         val PLAYBACK_SPEED = floatPreferencesKey("dsp_playback_speed")
         val PLAYBACK_PITCH = floatPreferencesKey("dsp_playback_pitch")
+        val SPATIAL_8D_ENABLED = booleanPreferencesKey("dsp_spatial_8d_enabled")
+        val SPATIAL_8D_INTENSITY = floatPreferencesKey("dsp_spatial_8d_intensity")
+        val SPATIAL_8D_SPEED_HZ = floatPreferencesKey("dsp_spatial_8d_speed_hz")
+        val DJ_MODE_ENABLED = booleanPreferencesKey("dsp_dj_mode_enabled")
+        val DJ_TRANSITION_SECONDS = intPreferencesKey("dsp_dj_transition_seconds")
+        val DJ_BPM_AWARE = booleanPreferencesKey("dsp_dj_bpm_aware")
         val UPDATER_REPO_SLUG = stringPreferencesKey("updater_repo_slug")
         val ALLOW_SERVER_TRANSCODING = booleanPreferencesKey("allow_server_transcoding")
         val RUST_ENGINE_ALL_FORMATS = booleanPreferencesKey("rust_engine_for_all_formats")

@@ -101,6 +101,7 @@ class CadencePlaybackService : MediaLibraryService() {
     private var mediaLibrarySession: MediaLibrarySession? = null
 
     private val backoffPolicy = BackoffPolicy()
+    private val djStateMachine = DjTransitionStateMachine()
     private var recoveryJob: Job? = null
     private var crossfadeMonitorJob: Job? = null
     private var persistenceTickerJob: Job? = null
@@ -659,15 +660,23 @@ class CadencePlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun cancelActiveDjTransition() {
+        djStateMachine.cancelAndReset()
+        dspProcessor.setCrossfadeEnvelopeGain(1f)
+    }
+
     private fun startOrSyncCrossfadeMonitor(isPlaying: Boolean) {
         crossfadeMonitorJob?.cancel()
         if (!isPlaying || rustCoordinator.isNativeActive) {
-            dspProcessor.setCrossfadeEnvelopeGain(1f)
+            cancelActiveDjTransition()
             return
         }
         crossfadeMonitorJob = serviceScope.launch {
             while (exoPlayer.isPlaying && !rustCoordinator.isNativeActive) {
-                val crossfadeMs = PlaybackPreferencesStore.state.value.dsp.crossfadeSeconds * 1_000L
+                val dsp = PlaybackPreferencesStore.state.value.dsp.clamped()
+                val currentItem = exoPlayer.currentMediaItem
+                val currentTrackId = currentItem?.mediaId
+                val isPodcast = currentItem != null && MediaItemMapper.isPodcastMediaItem(currentItem)
                 val duration = exoPlayer.duration
                 val position = exoPlayer.currentPosition
                 val remaining = if (duration > 0L) (duration - position).coerceAtLeast(0L) else Long.MAX_VALUE
@@ -683,26 +692,72 @@ class CadencePlaybackService : MediaLibraryService() {
                     }
                 }
 
-                if (crossfadeMs > 0L && duration > crossfadeMs * 2 && exoPlayer.hasNextMediaItem()) {
-                    if (remaining <= crossfadeMs) {
+                val hasNext = exoPlayer.hasNextMediaItem()
+                val nextTrackId = if (hasNext) {
+                    exoPlayer.getMediaItemAt(exoPlayer.nextMediaItemIndex).mediaId
+                } else {
+                    null
+                }
+                val activeCrossfadeMs = if (dsp.djModeEnabled) {
+                    dsp.djTransitionDurationSeconds * 1_000L
+                } else {
+                    dsp.crossfadeSeconds * 1_000L
+                }
+
+                if (dsp.djModeEnabled && hasNext && !isPodcast) {
+                    val requestedMode = if (dsp.djBpmAwareEnabled) {
+                        DjTransitionMode.BPM_AWARE
+                    } else {
+                        DjTransitionMode.CROSSFADE
+                    }
+                    val transitionState = djStateMachine.evaluateTick(
+                        outgoingTrackId = currentTrackId,
+                        incomingTrackId = nextTrackId,
+                        positionMs = position,
+                        durationMs = duration,
+                        isPlaying = true,
+                        isPodcast = false,
+                        requestedMode = requestedMode,
+                        requestedDurationMs = activeCrossfadeMs,
+                    )
+                    when (transitionState) {
+                        is DjTransitionState.Active -> {
+                            PlaybackStateBridge.reportTransitionMode(TransitionKind.DJ_CROSSFADE.label)
+                            dspProcessor.setCrossfadeEnvelopeGain(transitionState.outgoingGain)
+                        }
+                        is DjTransitionState.Idle -> {
+                            if (position in 0L until activeCrossfadeMs && duration > activeCrossfadeMs * 2) {
+                                PlaybackStateBridge.reportTransitionMode(TransitionKind.DJ_CROSSFADE.label)
+                                val inProgress = position.toFloat() / activeCrossfadeMs.toFloat()
+                                val (_, inGain) = DjAudioMixer.equalPowerGains(inProgress)
+                                dspProcessor.setCrossfadeEnvelopeGain(inGain.coerceAtLeast(0.15f))
+                            } else {
+                                dspProcessor.setCrossfadeEnvelopeGain(1f)
+                            }
+                        }
+                    }
+                } else if (activeCrossfadeMs > 0L && duration > activeCrossfadeMs * 2 && hasNext && !isPodcast && AudioEffectsPolicy.areAudioEffectsAllowed(currentTrackId)) {
+                    djStateMachine.cancelAndReset()
+                    if (remaining <= activeCrossfadeMs) {
                         PlaybackStateBridge.reportTransitionMode(TransitionKind.CROSSFADE.label)
-                        val progress = 1f - (remaining.toFloat() / crossfadeMs.toFloat())
+                        val progress = 1f - (remaining.toFloat() / activeCrossfadeMs.toFloat())
                         val (outGain, _) = CrossfadeMath.equalPowerGains(progress)
                         dspProcessor.setCrossfadeEnvelopeGain(outGain)
-                    } else if (position < crossfadeMs) {
+                    } else if (position < activeCrossfadeMs) {
                         PlaybackStateBridge.reportTransitionMode(TransitionKind.CROSSFADE.label)
-                        val progress = position.toFloat() / crossfadeMs.toFloat()
+                        val progress = position.toFloat() / activeCrossfadeMs.toFloat()
                         val (_, inGain) = CrossfadeMath.equalPowerGains(progress)
                         dspProcessor.setCrossfadeEnvelopeGain(inGain.coerceAtLeast(0.15f))
                     } else {
                         dspProcessor.setCrossfadeEnvelopeGain(1f)
                     }
                 } else {
+                    djStateMachine.cancelAndReset()
                     dspProcessor.setCrossfadeEnvelopeGain(1f)
                 }
                 delay(80L)
             }
-            dspProcessor.setCrossfadeEnvelopeGain(1f)
+            cancelActiveDjTransition()
         }
     }
 
@@ -760,13 +815,22 @@ class CadencePlaybackService : MediaLibraryService() {
 
     private fun applyDspToActivePath(dsp: DspSettings) {
         val clamped = dsp.clamped()
+        val currentTrackId = if (::exoPlayer.isInitialized) exoPlayer.currentMediaItem?.mediaId else null
+        val effectsAllowed = AudioEffectsPolicy.areAudioEffectsAllowed(currentTrackId)
+        dspProcessor.setAudioEffectsBypassed(!effectsAllowed)
+        if (!effectsAllowed) {
+            cancelActiveDjTransition()
+            systemEqController.applySettings(clamped.copy(eqEnabled = false))
+            reportCurrentEqStatus(clamped.copy(eqEnabled = false))
+            return
+        }
         if (rustCoordinator.isNativeActive) {
             // Rust biquad EQ owns the active path; disable system EQ to avoid double-EQ.
             systemEqController.suspendForExternalDsp(clamped.eqPreset)
             rustCoordinator.updateDsp(clamped)
-            dspProcessor.updateDspSettings(clamped.copy(eqEnabled = false))
+            dspProcessor.updateDspSettings(clamped.copy(eqEnabled = false, spatial8dEnabled = false))
         } else {
-            // ExoPlayer path: CadenceDspAudioProcessor applies preamp/loudness/limiter (no band EQ),
+            // ExoPlayer path: CadenceDspAudioProcessor applies preamp/loudness/8D/limiter (no band EQ),
             // while SystemEqualizerController maps the 10-band curve to Android AudioEffect EQ.
             dspProcessor.updateDspSettings(clamped)
             systemEqController.applySettings(clamped)
@@ -816,6 +880,8 @@ class CadencePlaybackService : MediaLibraryService() {
 
         override fun pause() {
             networkMonitor.clearNetworkPauseFlag()
+            djStateMachine.onPause()
+            dspProcessor.setCrossfadeEnvelopeGain(1f)
             if (rustCoordinator.isNativeActive) {
                 rustCoordinator.pause()
             } else {
@@ -829,6 +895,7 @@ class CadencePlaybackService : MediaLibraryService() {
 
         override fun stop() {
             networkMonitor.clearNetworkPauseFlag()
+            cancelActiveDjTransition()
             if (rustCoordinator.isNativeActive) {
                 rustCoordinator.stop()
             }
@@ -839,6 +906,8 @@ class CadencePlaybackService : MediaLibraryService() {
         }
 
         override fun seekTo(positionMs: Long) {
+            djStateMachine.onUserSeek()
+            dspProcessor.setCrossfadeEnvelopeGain(1f)
             if (rustCoordinator.isNativeActive) {
                 rustCoordinator.seekTo(positionMs)
             } else {
@@ -846,6 +915,18 @@ class CadencePlaybackService : MediaLibraryService() {
             }
             super.seekTo(positionMs)
             persistSnapshotNow(wasPlaying = isPlaying)
+        }
+
+        override fun seekToNextMediaItem() {
+            djStateMachine.onUserSkip()
+            dspProcessor.setCrossfadeEnvelopeGain(1f)
+            super.seekToNextMediaItem()
+        }
+
+        override fun seekToPreviousMediaItem() {
+            djStateMachine.onUserSkip()
+            dspProcessor.setCrossfadeEnvelopeGain(1f)
+            super.seekToPreviousMediaItem()
         }
 
         override fun isPlaying(): Boolean =
@@ -913,7 +994,10 @@ class CadencePlaybackService : MediaLibraryService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            djStateMachine.onTrackChanged()
+            dspProcessor.setCrossfadeEnvelopeGain(1f)
             val id = mediaItem?.mediaId
+            dspProcessor.setAudioEffectsBypassed(!AudioEffectsPolicy.areAudioEffectsAllowed(id))
             if (id != activeRetryTrackId) {
                 activeRetryTrackId = id
                 retryAttemptsForTrack = 0

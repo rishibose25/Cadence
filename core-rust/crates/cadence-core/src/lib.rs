@@ -14,7 +14,9 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-pub use dsp::{EqPreset, RustDspConfig};
+pub use dsp::{
+    DjTransitionMode, DjTransitionPlan, EqPreset, RustDspConfig, Spatial8dConfig, TempoEstimate,
+};
 pub use engine::{RustAudioEngine, RustEngineStatusSnapshot};
 pub use error::CoreError;
 pub use lyrics::{
@@ -207,6 +209,16 @@ pub fn rust_verify_profile_pack_json(
         .verify_json(&raw_json, now_epoch_sec)
         .map(|_| true)
         .map_err(|err| CoreError::EngineState(err.to_string()))
+}
+
+#[uniffi::export]
+pub fn rust_plan_dj_transition(
+    requested_mode: DjTransitionMode,
+    duration_ms: u32,
+    outgoing_tempo: Option<TempoEstimate>,
+    incoming_tempo: Option<TempoEstimate>,
+) -> DjTransitionPlan {
+    dsp::plan_dj_transition(requested_mode, duration_ms, outgoing_tempo, incoming_tempo)
 }
 
 #[derive(Debug, Deserialize)]

@@ -1,9 +1,16 @@
 pub mod biquad;
 pub mod dither;
+pub mod dj_transition;
 pub mod resampler;
+pub mod spatial8d;
 
 pub use biquad::{AtomicDspParams, EqPreset, RustDspConfig, StereoBiquadEq, EQ_BAND_FREQS_HZ};
 pub use dither::{estimate_loudness_offset_db, AntiClickRamp, TpdfDither};
+pub use dj_transition::{
+    estimate_tempo_from_pcm, mix_dj_overlap_block, plan_dj_transition, DjTransitionMode,
+    DjTransitionPlan, TempoEstimate,
+};
+pub use spatial8d::{Spatial8dConfig, Spatial8dProcessor};
 pub use resampler::CadenceResampler;
 
 /// Formats an honest, verifiable quality badge based on decoded container metadata,

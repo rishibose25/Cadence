@@ -63,8 +63,8 @@ object PlaybackUriValidator {
     }
 
     /**
-     * Validates a direct HTTPS audio URL from an authorized public API (Audius, iTunes previews)
-     * or publisher-provided podcast RSS enclosure. Enforces HTTPS, port 443, non-private public host,
+     * Validates a direct HTTPS audio URL from a publisher-provided podcast RSS/Atom enclosure
+     * or authorized public HTTPS feed. Enforces HTTPS, port 443, non-private public host,
      * zero embedded credentials, and explicitly blocks YouTube/googlevideo domains.
      */
     fun validatePublicHttpsAudioUri(rawUri: String): String {

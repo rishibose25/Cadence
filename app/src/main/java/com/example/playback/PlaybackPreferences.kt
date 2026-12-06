@@ -211,6 +211,54 @@ object PlaybackPreferencesStore {
         }
     }
 
+    fun setSpatial8dEnabled(enabled: Boolean) {
+        _state.update {
+            it.copy(dsp = it.dsp.copy(spatial8dEnabled = enabled).clamped())
+        }
+    }
+
+    fun setSpatial8dIntensity(intensity: Float) {
+        _state.update {
+            it.copy(dsp = it.dsp.copy(spatial8dIntensity = intensity).clamped())
+        }
+    }
+
+    fun setSpatial8dSpeedHz(speedHz: Float) {
+        _state.update {
+            it.copy(dsp = it.dsp.copy(spatial8dSpeedHz = speedHz).clamped())
+        }
+    }
+
+    fun resetSpatial8d() {
+        _state.update {
+            it.copy(dsp = it.dsp.resetSpatial8d().clamped())
+        }
+    }
+
+    fun setDjModeEnabled(enabled: Boolean) {
+        _state.update {
+            it.copy(dsp = it.dsp.copy(djModeEnabled = enabled).clamped())
+        }
+    }
+
+    fun setDjTransitionDurationSeconds(seconds: Int) {
+        _state.update {
+            it.copy(dsp = it.dsp.copy(djTransitionDurationSeconds = seconds).clamped())
+        }
+    }
+
+    fun setDjBpmAwareEnabled(enabled: Boolean) {
+        _state.update {
+            it.copy(dsp = it.dsp.copy(djBpmAwareEnabled = enabled).clamped())
+        }
+    }
+
+    fun resetDjMode() {
+        _state.update {
+            it.copy(dsp = it.dsp.resetDjMode().clamped())
+        }
+    }
+
     fun setUpdaterRepoSlug(slug: String) {
         val cleaned = slug.trim().ifBlank { "cadence-audio/cadence" }
         _state.update { it.copy(updaterRepoSlug = cleaned) }

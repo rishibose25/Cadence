@@ -343,6 +343,7 @@ class CadenceShellViewModel(
     private val preferencesRepo = PreferencesRepository(application)
     private val downloadManager = OfflineDownloadManager(application, database)
     private val lyricsRepository = LyricsRepository(application, database, libraryRepo)
+    private var activeLyricsTrackId: String? = null
     private val shareLinkImporter = ShareLinkImporter(catalogRepository)
     private val importMatcher = ImportMatcher(catalogRepository)
     private val tokenVault = KeystoreTokenVault(application)
@@ -741,9 +742,9 @@ class CadenceShellViewModel(
                     val currentLoadedId = when (val st = localState.value.lyricsState) {
                         is LyricsUiState.Available -> st.document.trackId
                         is LyricsUiState.Empty -> st.trackId
-                        else -> null
+                        else -> activeLyricsTrackId
                     }
-                    if (currentLoadedId != track.id && localState.value.lyricsState !is LyricsUiState.Loading) {
+                    if (currentLoadedId != track.id) {
                         loadLyricsForTrack(track)
                     }
                 }
@@ -1207,6 +1208,46 @@ class CadenceShellViewModel(
         persistCurrentDsp()
     }
 
+    fun setSpatial8dEnabled(enabled: Boolean) {
+        PlaybackPreferencesStore.setSpatial8dEnabled(enabled)
+        persistCurrentDsp()
+    }
+
+    fun setSpatial8dIntensity(intensity: Float) {
+        PlaybackPreferencesStore.setSpatial8dIntensity(intensity)
+        persistCurrentDsp()
+    }
+
+    fun setSpatial8dSpeedHz(speedHz: Float) {
+        PlaybackPreferencesStore.setSpatial8dSpeedHz(speedHz)
+        persistCurrentDsp()
+    }
+
+    fun resetSpatial8d() {
+        PlaybackPreferencesStore.resetSpatial8d()
+        persistCurrentDsp()
+    }
+
+    fun setDjModeEnabled(enabled: Boolean) {
+        PlaybackPreferencesStore.setDjModeEnabled(enabled)
+        persistCurrentDsp()
+    }
+
+    fun setDjTransitionDurationSeconds(seconds: Int) {
+        PlaybackPreferencesStore.setDjTransitionDurationSeconds(seconds)
+        persistCurrentDsp()
+    }
+
+    fun setDjBpmAwareEnabled(enabled: Boolean) {
+        PlaybackPreferencesStore.setDjBpmAwareEnabled(enabled)
+        persistCurrentDsp()
+    }
+
+    fun resetDjMode() {
+        PlaybackPreferencesStore.resetDjMode()
+        persistCurrentDsp()
+    }
+
     fun setAutoplayEnabled(enabled: Boolean) {
         PlaybackPreferencesStore.setAutoplayEnabled(enabled)
         viewModelScope.launch { preferencesRepo.setAutoplayEnabled(enabled) }
@@ -1370,10 +1411,25 @@ class CadenceShellViewModel(
         }
     }
 
+    private fun notifyMetadataOnlyBlocked() {
+        localState.update {
+            it.copy(
+                userNoticeMessage = getApplication<Application>().getString(
+                    R.string.metadata_only_playback_disabled_notice,
+                ),
+            )
+        }
+    }
+
     fun playTrack(track: UiTrack, queueContext: List<UiTrack>? = null) {
-        val baseQueue = queueContext?.takeIf { it.isNotEmpty() }
+        if (track.isMetadataOnly) {
+            notifyMetadataOnlyBlocked()
+            return
+        }
+        val baseQueue = (queueContext?.takeIf { it.isNotEmpty() }
             ?: uiState.value.queue.takeIf { it.isNotEmpty() }
-            ?: localState.value.tracks
+            ?: localState.value.tracks)
+            .filterNot { it.isMetadataOnly }
         val updatedQueue = if (baseQueue.any { it.id == track.id }) {
             baseQueue
         } else {
@@ -1384,6 +1440,31 @@ class CadenceShellViewModel(
             it.copy(fallbackQueue = updatedQueue, fallbackTrackIndex = startIndex)
         }
         playbackConnection.playTracks(updatedQueue, startIndex)
+    }
+
+    fun playSearchPlaylist(playlist: UiPlaylist) {
+        if (playlist.tracks.isNotEmpty()) {
+            localState.update { it.copy(fallbackQueue = playlist.tracks, fallbackTrackIndex = 0) }
+            playbackConnection.playTracks(playlist.tracks, 0)
+            return
+        }
+        if (playlist.id.startsWith("audius_pl:") && !PlaybackPreferencesStore.state.value.offlineModeEnabled) {
+            viewModelScope.launch {
+                val tracks = catalogRepository.fetchPublicPlaylistTracks(playlist.id).getOrDefault(emptyList())
+                if (tracks.isNotEmpty()) {
+                    localState.update { state ->
+                        state.copy(
+                            searchPlaylists = state.searchPlaylists.map {
+                                if (it.id == playlist.id) it.copy(tracks = tracks) else it
+                            },
+                            fallbackQueue = tracks,
+                            fallbackTrackIndex = 0,
+                        )
+                    }
+                    playbackConnection.playTracks(tracks, 0)
+                }
+            }
+        }
     }
 
     fun shuffleAll(tracks: List<UiTrack> = uiState.value.filteredSortedSongs.ifEmpty { uiState.value.tracks }) {
@@ -1403,6 +1484,10 @@ class CadenceShellViewModel(
     }
 
     fun playNext(track: UiTrack) {
+        if (track.isMetadataOnly) {
+            notifyMetadataOnlyBlocked()
+            return
+        }
         if (playbackConnection.snapshot.value.queue.isNotEmpty()) {
             playbackConnection.playNext(track)
         } else {
@@ -1428,6 +1513,10 @@ class CadenceShellViewModel(
     }
 
     fun addToQueue(track: UiTrack) {
+        if (track.isMetadataOnly) {
+            notifyMetadataOnlyBlocked()
+            return
+        }
         if (playbackConnection.snapshot.value.queue.isNotEmpty()) {
             playbackConnection.enqueueTracks(listOf(track))
         } else {
@@ -1448,6 +1537,10 @@ class CadenceShellViewModel(
     }
 
     fun startRadio(seedTrack: UiTrack) {
+        if (seedTrack.isMetadataOnly) {
+            notifyMetadataOnlyBlocked()
+            return
+        }
         val prefs = PlaybackPreferencesStore.state.value
         viewModelScope.launch {
             localState.update { it.copy(isRadioLoading = true) }
@@ -1624,16 +1717,19 @@ class CadenceShellViewModel(
     }
 
     fun loadLyricsForTrack(track: UiTrack, forceRefresh: Boolean = false) {
+        val requestedTrackId = track.id
+        activeLyricsTrackId = requestedTrackId
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             localState.update { it.copy(lyricsState = LyricsUiState.Loading) }
             val doc = lyricsRepository.getLyrics(track, forceRefresh = forceRefresh)
+            if (activeLyricsTrackId != requestedTrackId) return@launch
             localState.update {
                 it.copy(
                     lyricsState = if (doc != null && doc.lines.isNotEmpty()) {
                         LyricsUiState.Available(doc)
                     } else {
-                        LyricsUiState.Empty(track.id)
+                        LyricsUiState.Empty(requestedTrackId)
                     },
                 )
             }
@@ -1880,6 +1976,10 @@ class CadenceShellViewModel(
     }
 
     fun playPodcastEpisode(episode: UiPodcastEpisode) {
+        if (episode.isMetadataOnly) {
+            notifyMetadataOnlyBlocked()
+            return
+        }
         val showSpeed = uiState.value.podcastShows.firstOrNull { it.id == episode.showId }?.preferredSpeed ?: 1.0f
         if (savedMusicSpeedBeforePodcast == null) {
             savedMusicSpeedBeforePodcast = PlaybackPreferencesStore.state.value.dsp.playbackSpeed

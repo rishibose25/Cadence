@@ -1,7 +1,8 @@
 from contextlib import asynccontextmanager
 import logging
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.db.session import BackendStorage
@@ -49,9 +50,34 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="Cadence Catalog API",
         version=settings.service_version,
-        description="Unified audio-only music catalog API, MusicFilter policy owner, and authorized playback resolver.",
+        description=(
+            "Provider-based audio-only catalog coordination API, publisher podcast "
+            "RSS/Atom feed loader, and MusicFilter policy owner."
+        ),
         lifespan=lifespan,
     )
+
+    cors_origins = [
+        origin.strip()
+        for origin in settings.cors_allowed_origins.split(",")
+        if origin.strip()
+    ]
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type", "X-Request-Id"],
+        )
+
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        return response
+
     app.include_router(health.router)
     app.include_router(search.router)
     app.include_router(catalog.router)

@@ -824,6 +824,7 @@ fun CadenceAppShell(
                             onOpenTrackDetail = { trackId ->
                                 navController.navigate(TrackDetailRoute(trackId))
                             },
+                            onPlayPlaylist = viewModel::playSearchPlaylist,
                             onRetrySearch = {
                                 viewModel.submitSearch(uiState.searchQuery)
                             },
@@ -932,6 +933,14 @@ fun CadenceAppShell(
                             onSelectResolutionStrategy = viewModel::setResolutionStrategy,
                             onSaveProviderToken = viewModel::saveProviderToken,
                             onClearProviderToken = viewModel::clearProviderToken,
+                            onToggleSpatial8d = viewModel::setSpatial8dEnabled,
+                            onSpatial8dIntensityChange = viewModel::setSpatial8dIntensity,
+                            onSpatial8dSpeedChange = viewModel::setSpatial8dSpeedHz,
+                            onResetSpatial8d = viewModel::resetSpatial8d,
+                            onToggleDjMode = viewModel::setDjModeEnabled,
+                            onDjDurationChange = viewModel::setDjTransitionDurationSeconds,
+                            onToggleDjBpmAware = viewModel::setDjBpmAwareEnabled,
+                            onResetDjMode = viewModel::resetDjMode,
                         )
                     }
 
@@ -1046,6 +1055,15 @@ fun CadenceAppShell(
                     onSpeedChange = viewModel::setPlaybackSpeed,
                     onPitchChange = viewModel::setPlaybackPitch,
                     onResetSpeedPitch = viewModel::resetSpeedAndPitch,
+                    onToggleSpatial8d = viewModel::setSpatial8dEnabled,
+                    onSpatial8dIntensityChange = viewModel::setSpatial8dIntensity,
+                    onSpatial8dSpeedChange = viewModel::setSpatial8dSpeedHz,
+                    onResetSpatial8d = viewModel::resetSpatial8d,
+                    onToggleDjMode = viewModel::setDjModeEnabled,
+                    onDjDurationChange = viewModel::setDjTransitionDurationSeconds,
+                    onToggleDjBpmAware = viewModel::setDjBpmAwareEnabled,
+                    onResetDjMode = viewModel::resetDjMode,
+                    reducedMotion = reducedMotion,
                     animatedClipMode = uiState.animatedClipMode,
                     animatedClipAudioSync = uiState.animatedClipAudioSync,
                     offlineModeEnabled = uiState.offlineModeEnabled,

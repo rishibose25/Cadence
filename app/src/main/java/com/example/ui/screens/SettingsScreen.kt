@@ -72,9 +72,11 @@ import com.example.playback.BatteryOptimizationStatus
 import com.example.playback.EqPreset
 import com.example.playback.ResolutionStrategy
 import com.example.ui.components.AudioOutputRouteCard
+import com.example.ui.components.DjTransitionsCard
 import com.example.ui.components.EqualizerDspCard
 import com.example.ui.components.GaplessAndCrossfadeCard
 import com.example.ui.components.SideTabItem
+import com.example.ui.components.Spatial8dCard
 import com.example.ui.components.SpeedAndPitchCard
 import com.example.ui.components.VerticalSideTabRail
 import com.example.ui.model.AnimatedClipMode
@@ -142,6 +144,14 @@ fun SettingsScreen(
     onSelectResolutionStrategy: (ResolutionStrategy) -> Unit = {},
     onSaveProviderToken: (String, String) -> Unit = { _, _ -> },
     onClearProviderToken: () -> Unit = {},
+    onToggleSpatial8d: (Boolean) -> Unit = {},
+    onSpatial8dIntensityChange: (Float) -> Unit = {},
+    onSpatial8dSpeedChange: (Float) -> Unit = {},
+    onResetSpatial8d: () -> Unit = {},
+    onToggleDjMode: (Boolean) -> Unit = {},
+    onDjDurationChange: (Int) -> Unit = {},
+    onToggleDjBpmAware: (Boolean) -> Unit = {},
+    onResetDjMode: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tabItems = listOf(
@@ -270,6 +280,26 @@ fun SettingsScreen(
                                 onToggleBitPerfect = onToggleBitPerfectUsb,
                                 activeOutputDeviceLabel = selectedOutputLabel,
                                 onOpenOutputPicker = onOpenOutputPicker,
+                            )
+                        }
+                        item {
+                            Spatial8dCard(
+                                dsp = uiState.dspSettings,
+                                onToggleSpatial8d = onToggleSpatial8d,
+                                onIntensityChange = onSpatial8dIntensityChange,
+                                onSpeedChange = onSpatial8dSpeedChange,
+                                onBypassReset = onResetSpatial8d,
+                                effectsDisabled = uiState.currentTrack?.isMetadataOnly == true,
+                            )
+                        }
+                        item {
+                            DjTransitionsCard(
+                                dsp = uiState.dspSettings,
+                                onToggleDjMode = onToggleDjMode,
+                                onDurationChange = onDjDurationChange,
+                                onToggleBpmAware = onToggleDjBpmAware,
+                                onReset = onResetDjMode,
+                                effectsDisabled = uiState.currentTrack?.isMetadataOnly == true,
                             )
                         }
                         item {

@@ -173,13 +173,13 @@ class CatalogMappingAndErrorTest {
         )
         assertTrue(result.status is CatalogSyncStatus.LiveBackend)
         assertEquals(2, result.tracks.size)
-        assertEquals("YT Music", result.tracks[0].qualityLabel)
+        assertEquals("Metadata only", result.tracks[0].qualityLabel)
         assertEquals("Video", result.tracks[1].qualityLabel)
     }
 
     @Test
     fun repositoryFallsBackExplicitlyWhenBackendUnreachable() = runTest {
-        val repo = CatalogRepository(publicCatalogClient = null) { FakeCadenceApiService(shouldFail = true) }
+        val repo = CatalogRepository { FakeCadenceApiService(shouldFail = true) }
         val result = repo.search(
             baseUrl = "https://10.0.2.2:8443",
             query = "Midnight",
