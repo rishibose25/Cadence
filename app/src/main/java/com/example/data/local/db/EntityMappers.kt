@@ -1,6 +1,7 @@
 package com.example.data.local.db
 
 import com.example.R
+import com.example.ui.model.ArtworkResResolver
 import com.example.ui.model.RepeatMode
 import com.example.ui.model.UiAlbum
 import com.example.ui.model.UiPlaylist
@@ -16,7 +17,12 @@ fun TrackEntity.toUiTrack(): UiTrack = UiTrack(
     albumId = albumId,
     albumTitle = albumTitle,
     durationSeconds = durationSeconds,
-    artworkRes = artworkRes.takeIf { it != 0 } ?: R.drawable.img_album_midnight_echo_1795789382133,
+    artworkRes = ArtworkResResolver.resolveTrackArtwork(
+        trackId = id,
+        albumId = albumId,
+        artistId = artistId,
+        persistedRes = artworkRes,
+    ),
     artworkUrl = artworkUrl,
     trackNumber = trackNumber,
     year = year,
@@ -84,7 +90,12 @@ fun QueueItemEntity.toUiTrack(): UiTrack = UiTrack(
     albumId = albumId,
     albumTitle = albumTitle,
     durationSeconds = durationSeconds,
-    artworkRes = artworkRes.takeIf { it != 0 } ?: R.drawable.img_album_midnight_echo_1795789382133,
+    artworkRes = ArtworkResResolver.resolveTrackArtwork(
+        trackId = trackId,
+        albumId = albumId,
+        artistId = artistId,
+        persistedRes = artworkRes,
+    ),
     artworkUrl = artworkUrl,
     trackNumber = positionIndex + 1,
     year = year,
@@ -165,7 +176,13 @@ fun PlaylistTrackEntity.toUiTrack(): UiTrack = UiTrack(
     albumId = albumId,
     albumTitle = albumTitle,
     durationSeconds = durationSeconds,
-    artworkRes = artworkRes.takeIf { it != 0 } ?: R.drawable.img_album_abyssal_bloom_1795789384016,
+    artworkRes = ArtworkResResolver.resolveTrackArtwork(
+        trackId = trackId,
+        albumId = albumId,
+        artistId = artistId,
+        persistedRes = artworkRes,
+        fallbackRes = ArtworkResResolver.ART_ABYSSAL,
+    ),
     artworkUrl = artworkUrl,
     trackNumber = positionIndex + 1,
     year = year,
@@ -176,9 +193,11 @@ fun PlaylistTrackEntity.toUiTrack(): UiTrack = UiTrack(
 
 fun PlaylistEntity.toUiPlaylist(tracks: List<PlaylistTrackEntity>): UiPlaylist {
     val uiTracks = tracks.sortedBy { it.positionIndex }.map { it.toUiTrack() }
-    val resolvedArtwork = artworkRes.takeIf { it != 0 }
-        ?: uiTracks.firstOrNull()?.artworkRes
-        ?: R.drawable.img_album_abyssal_bloom_1795789384016
+    val resolvedArtwork = ArtworkResResolver.resolvePlaylistArtwork(
+        playlistId = id,
+        persistedRes = artworkRes,
+        firstTrackArtworkRes = uiTracks.firstOrNull()?.artworkRes,
+    )
     return UiPlaylist(
         id = id,
         title = title,
@@ -194,7 +213,10 @@ fun PodcastShowEntity.toUiPodcastShow(episodes: List<PodcastEpisodeEntity> = emp
         id = showId,
         title = title,
         host = host,
-        artworkRes = artworkRes.takeIf { it != 0 } ?: R.drawable.img_album_velvet_static_1795789382118,
+        artworkRes = ArtworkResResolver.resolvePodcastShowArtwork(
+            showId = showId,
+            persistedRes = artworkRes,
+        ),
         artworkUrl = artworkUrl,
         description = description,
         episodeCount = episodes.size,
@@ -227,7 +249,11 @@ fun PodcastEpisodeEntity.toUiPodcastEpisode(): UiPodcastEpisode =
         description = description,
         publishedLabel = publishedLabel,
         durationSeconds = durationSeconds,
-        artworkRes = artworkRes.takeIf { it != 0 } ?: R.drawable.img_album_velvet_static_1795789382118,
+        artworkRes = ArtworkResResolver.resolvePodcastEpisodeArtwork(
+            episodeId = episodeId,
+            showId = showId,
+            persistedRes = artworkRes,
+        ),
         artworkUrl = artworkUrl,
         resumePositionMs = resumePositionMs,
         isPlayed = isPlayed,

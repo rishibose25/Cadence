@@ -1,0 +1,82 @@
+{
+  "kind": "youtube#videoListResponse",
+  "etag": "sanitized-etag-videos-001",
+  "items": [
+    {
+      "kind": "youtube#video",
+      "etag": "sanitized-item-001",
+      "id": "dQw4w9WgXcQ",
+      "snippet": {
+        "publishedAt": "2009-10-25T06:57:33Z",
+        "channelId": "UCuAXFkgsw1L7xaCfnd5JJOw",
+        "title": "Midnight Synthesis (Original Mix)",
+        "channelTitle": "Synth Archive - Topic",
+        "categoryId": "10",
+        "liveBroadcastContent": "none",
+        "thumbnails": {
+          "default": {
+            "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/default.jpg",
+            "width": 120,
+            "height": 90
+          },
+          "high": {
+            "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            "width": 480,
+            "height": 360
+          }
+        }
+      },
+      "contentDetails": {
+        "duration": "PT4M13S",
+        "dimension": "2d",
+        "definition": "hd",
+        "regionRestriction": {
+          "blocked": ["KP"]
+        }
+      },
+      "status": {
+        "uploadStatus": "processed",
+        "privacyStatus": "public",
+        "embeddable": true
+      },
+      "topicDetails": {
+        "topicCategories": [
+          "https://en.wikipedia.org/wiki/Music",
+          "https://en.wikipedia.org/wiki/Electronic_music"
+        ]
+      }
+    },
+    {
+      "kind": "youtube#video",
+      "etag": "sanitized-item-002",
+      "id": "LIVE_STREAM_01",
+      "snippet": {
+        "publishedAt": "2026-12-06T00:00:00Z",
+        "channelId": "UC_LIVE_001",
+        "title": "24/7 Lo-Fi Radio Live",
+        "channelTitle": "Lo-Fi Radio",
+        "categoryId": "10",
+        "liveBroadcastContent": "live",
+        "thumbnails": {
+          "high": {
+            "url": "https://i.ytimg.com/vi/LIVE_STREAM_01/hqdefault.jpg",
+            "width": 480,
+            "height": 360
+          }
+        }
+      },
+      "contentDetails": {
+        "duration": "P0D"
+      },
+      "status": {
+        "uploadStatus": "uploaded",
+        "privacyStatus": "public",
+        "embeddable": true
+      }
+    }
+  ],
+  "pageInfo": {
+    "totalResults": 2,
+    "resultsPerPage": 2
+  }
+}

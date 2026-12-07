@@ -151,5 +151,12 @@ object LicensesCatalog {
             ecosystem = LicenseEcosystem.ANDROID,
             summary = "Optional LGPL-only Media3 FFmpeg module profile (no GPL components) or server ffmpeg transcoding for Tier 2 formats.",
         ),
+        OpenSourceLicenseEntry(
+            name = "AutoEq Preset Format (Jaakko Pasanen)",
+            version = "GraphicEQ & JSON format",
+            licenseName = "MIT",
+            ecosystem = LicenseEcosystem.PROJECT,
+            summary = "Compatibility support for importing headphone equalization curves exported in AutoEq JSON and GraphicEQ text formats.",
+        ),
     )
 }

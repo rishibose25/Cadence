@@ -8,6 +8,7 @@ from app.config import get_settings
 from app.db.session import BackendStorage
 from app.routers import catalog, health, playback, playlists, podcasts, search, stream, system
 from app.services.url_security import redact_sensitive_text
+from app.services.youtube_data_api_client import YouTubeDataApiClient
 
 
 class _SensitiveLogRedactionFilter(logging.Filter):
@@ -37,10 +38,16 @@ def _install_log_redaction() -> None:
 async def lifespan(app: FastAPI):
     settings = get_settings()
     storage = BackendStorage(settings)
+    data_api_client = YouTubeDataApiClient(
+        settings=settings,
+        redis_client=storage.redis,
+    )
     app.state.storage = storage
+    app.state.data_api_client = data_api_client
     try:
         yield
     finally:
+        await data_api_client.close()
         await storage.close()
 
 
@@ -51,8 +58,8 @@ def create_app() -> FastAPI:
         title="Cadence Catalog API",
         version=settings.service_version,
         description=(
-            "Provider-based audio-only catalog coordination API, publisher podcast "
-            "RSS/Atom feed loader, and MusicFilter policy owner."
+            "Provider-based audio-only catalog coordination API, official YouTube Data API v3 "
+            "metadata backbone, publisher podcast RSS/Atom feed loader, and MusicFilter policy owner."
         ),
         lifespan=lifespan,
     )
@@ -88,6 +95,7 @@ def create_app() -> FastAPI:
     app.include_router(system.router)
 
     # Versioned v1 aliases
+    app.include_router(health.router, prefix="/v1")
     app.include_router(catalog.router, prefix="/v1")
     app.include_router(playback.router, prefix="/v1")
     return app

@@ -1,0 +1,43 @@
+"""Offline crossfade transition analysis package for Cadence (Requirement R2)."""
+
+from app.analysis.contracts import (
+    ANALYSIS_SCHEMA_VERSION,
+    AnalysisInfo,
+    BassHints,
+    BeatHints,
+    EnergyHints,
+    IntroHints,
+    IntroKind,
+    LoudnessHints,
+    OutroHints,
+    OutroKind,
+    SchemaValidationError,
+    TempoCandidate,
+    TempoHints,
+    TempoSectionHints,
+    TransitionHints,
+    TrimHints,
+    load_committed_schema,
+    validate_transition_hints_dict,
+)
+
+__all__ = [
+    "ANALYSIS_SCHEMA_VERSION",
+    "AnalysisInfo",
+    "BassHints",
+    "BeatHints",
+    "EnergyHints",
+    "IntroHints",
+    "IntroKind",
+    "LoudnessHints",
+    "OutroHints",
+    "OutroKind",
+    "SchemaValidationError",
+    "TempoCandidate",
+    "TempoHints",
+    "TempoSectionHints",
+    "TransitionHints",
+    "TrimHints",
+    "load_committed_schema",
+    "validate_transition_hints_dict",
+]

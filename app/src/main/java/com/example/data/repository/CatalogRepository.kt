@@ -19,7 +19,6 @@ import com.example.data.fake.FakeCatalogRepository
 import com.example.data.remote.BackendClientFactory
 import com.example.data.remote.CadenceApiService
 import com.example.data.remote.PodcastRssFeedClient
-import com.example.data.remote.PublicMusicCatalogClient
 import com.example.playback.AuthorizedPlaybackUriRegistry
 import com.example.playback.AuthorizedStreamDescriptor
 import com.example.ui.model.ClipResolutionInfo
@@ -72,8 +71,6 @@ class CatalogRepository(
         BackendClientFactory.createApiService(baseUrl = url)
     },
 ) {
-    private val publicCatalogClient: PublicMusicCatalogClient by lazy { PublicMusicCatalogClient() }
-
     suspend fun checkHealth(baseUrl: String): Result<HealthResponseDto> = runCatching {
         serviceProvider(baseUrl).getHealth()
     }
@@ -260,12 +257,6 @@ class CatalogRepository(
         playlistId: String,
     ): Result<PlaylistSummaryDto> = runCatching {
         serviceProvider(baseUrl).getPlaylist(playlistId)
-    }
-
-    suspend fun fetchPublicPlaylistTracks(
-        playlistId: String,
-    ): Result<List<UiTrack>> = runCatching {
-        publicCatalogClient.fetchAudiusPlaylistTracks(playlistId)
     }
 
     suspend fun fetchTrackMetadata(

@@ -95,6 +95,53 @@ data class RustDspConfigDto(
     val djTransitionMs: Int = 6_000,
     @SerialName("dj_bpm_aware_enabled")
     val djBpmAwareEnabled: Boolean = true,
+    @SerialName("effects_enabled")
+    val effectsEnabled: Boolean = false,
+    @SerialName("auto_headroom_enabled")
+    val autoHeadroomEnabled: Boolean = true,
+    @SerialName("limiter_enabled")
+    val limiterEnabled: Boolean = true,
+    @SerialName("limiter_ceiling_db")
+    val limiterCeilingDb: Float = -0.3f,
+    @SerialName("use_system_equalizer")
+    val useSystemEqualizer: Boolean = false,
+    @SerialName("spatial_8d_period_sec")
+    val spatial8dPeriodSec: Float = 14.0f,
+    @SerialName("spatial_8d_direction_ccw")
+    val spatial8dDirectionCcw: Boolean = false,
+    @SerialName("stereo_width")
+    val stereoWidth: Float = 1.0f,
+    val balance: Float = 0.0f,
+    @SerialName("reverb_mode")
+    val reverbMode: Int = 0,
+    @SerialName("reverb_mix")
+    val reverbMix: Float = 0.22f,
+    @SerialName("reverb_room_size")
+    val reverbRoomSize: Float = 0.55f,
+    @SerialName("reverb_damping")
+    val reverbDamping: Float = 0.45f,
+    @SerialName("delay_enabled")
+    val delayEnabled: Boolean = false,
+    @SerialName("delay_time_ms")
+    val delayTimeMs: Float = 240.0f,
+    @SerialName("delay_feedback")
+    val delayFeedback: Float = 0.30f,
+    @SerialName("delay_mix")
+    val delayMix: Float = 0.20f,
+    @SerialName("delay_ping_pong")
+    val delayPingPong: Boolean = true,
+    @SerialName("voice_clarity_enabled")
+    val voiceClarityEnabled: Boolean = false,
+    @SerialName("voice_clarity_amount")
+    val voiceClarityAmount: Float = 0.60f,
+    @SerialName("crossfeed_enabled")
+    val crossfeedEnabled: Boolean = false,
+    @SerialName("crossfeed_amount")
+    val crossfeedAmount: Float = 0.45f,
+    @SerialName("loudness_enhancer_enabled")
+    val loudnessEnhancerEnabled: Boolean = false,
+    @SerialName("loudness_enhancer_db")
+    val loudnessEnhancerDb: Float = 4.0f,
 ) {
     companion object {
         fun from(settings: DspSettings): RustDspConfigDto {
@@ -108,12 +155,36 @@ data class RustDspConfigDto(
                 loudnessNormalizationEnabled = c.loudnessNormalizationEnabled,
                 gaplessEnabled = c.gaplessEnabled,
                 crossfadeMs = c.crossfadeSeconds * 1_000,
-                spatial8dEnabled = c.spatial8dEnabled,
+                spatial8dEnabled = c.spatial8dEnabled && !c.systemSpatializerEnabled,
                 spatial8dIntensity = c.spatial8dIntensity,
                 spatial8dSpeedHz = c.spatial8dSpeedHz,
                 djModeEnabled = c.djModeEnabled,
                 djTransitionMs = c.djTransitionDurationSeconds * 1_000,
                 djBpmAwareEnabled = c.djBpmAwareEnabled,
+                effectsEnabled = c.effectsEnabled,
+                autoHeadroomEnabled = c.autoHeadroomEnabled,
+                limiterEnabled = c.limiterEnabled,
+                limiterCeilingDb = c.limiterCeilingDb,
+                useSystemEqualizer = c.useSystemEqualizer,
+                spatial8dPeriodSec = c.spatial8dPeriodSec,
+                spatial8dDirectionCcw = c.spatial8dDirection == com.example.playback.Spatial8dDirection.COUNTER_CLOCKWISE,
+                stereoWidth = c.stereoWidth,
+                balance = c.balance,
+                reverbMode = c.reverbMode.nativeCode,
+                reverbMix = c.reverbMix,
+                reverbRoomSize = c.reverbRoomSize,
+                reverbDamping = c.reverbDamping,
+                delayEnabled = c.delayEnabled,
+                delayTimeMs = c.delayTimeMs,
+                delayFeedback = c.delayFeedback,
+                delayMix = c.delayMix,
+                delayPingPong = c.delayPingPong,
+                voiceClarityEnabled = c.voiceClarityEnabled,
+                voiceClarityAmount = c.voiceClarityAmount,
+                crossfeedEnabled = c.crossfeedEnabled,
+                crossfeedAmount = c.crossfeedAmount,
+                loudnessEnhancerEnabled = c.loudnessEnhancerEnabled,
+                loudnessEnhancerDb = c.loudnessEnhancerDb,
             )
         }
     }

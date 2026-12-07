@@ -15,12 +15,9 @@ from app.services.providers import (
 from app.services.url_security import InvalidPlaybackHostError, redact_sensitive_text
 
 
-def test_youtube_data_api_v3_removed_from_settings_and_active_pipeline():
-    settings = Settings()
-    assert not hasattr(settings, "youtube_data_api_key")
-    assert not hasattr(settings, "youtube_api_base_url")
-
-    active_source = get_catalog_source(settings=settings)
+def test_youtube_data_api_v3_is_metadata_only_and_key_hidden():
+    unconfigured_settings = Settings(youtube_data_api_key=None)
+    active_source = get_catalog_source(settings=unconfigured_settings)
     assert isinstance(active_source, ProviderCatalogAdapter)
     assert active_source.source_name == "provider_registry"
 
@@ -29,6 +26,19 @@ def test_youtube_data_api_v3_removed_from_settings_and_active_pipeline():
     assert descriptor_ids["podcast_rss"] == ProviderPolicyStatus.SUPPORTED
     assert descriptor_ids["recognition_deferred"] == ProviderPolicyStatus.NEEDS_APPROVAL
     assert "youtube_data_api_v3" not in descriptor_ids
+
+    configured_settings = Settings(
+        data_api_enabled=True,
+        youtube_data_api_key="SERVER_ONLY_KEY_NOT_IN_REPR",
+    )
+    assert "SERVER_ONLY_KEY_NOT_IN_REPR" not in repr(configured_settings)
+    configured_adapter = ProviderCatalogAdapter(settings=configured_settings)
+    by_id = {d.provider_id: d for d in configured_adapter.registry.active_descriptors()}
+    assert "youtube_data_api_v3" in by_id
+    yt = by_id["youtube_data_api_v3"]
+    assert yt.status == ProviderPolicyStatus.METADATA_ONLY
+    assert yt.supports_playback is False
+    assert yt.allows_audio_effects is False
 
 
 @pytest.mark.asyncio

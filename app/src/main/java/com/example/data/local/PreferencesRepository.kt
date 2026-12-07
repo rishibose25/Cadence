@@ -73,6 +73,32 @@ data class PersistedPreferencesSnapshot(
     val allowServerTranscoding: Boolean = false,
     val rustEngineForAllFormats: Boolean = false,
     val resolutionStrategy: String = ResolutionStrategy.SERVER_FIRST.name,
+    val effectsEnabled: Boolean = false,
+    val autoHeadroomEnabled: Boolean = true,
+    val limiterEnabled: Boolean = true,
+    val limiterCeilingDb: Float = -0.3f,
+    val useSystemEqualizer: Boolean = false,
+    val spatial8dPeriodSec: Float = 14.0f,
+    val spatial8dDirection: String = com.example.playback.Spatial8dDirection.CLOCKWISE.serializedName,
+    val stereoWidth: Float = 1.0f,
+    val balance: Float = 0.0f,
+    val reverbMode: String = com.example.playback.ReverbMode.OFF.serializedName,
+    val reverbMix: Float = 0.22f,
+    val reverbRoomSize: Float = 0.55f,
+    val reverbDamping: Float = 0.45f,
+    val delayEnabled: Boolean = false,
+    val delayTimeMs: Float = 240f,
+    val delayFeedback: Float = 0.30f,
+    val delayMix: Float = 0.20f,
+    val delayPingPong: Boolean = true,
+    val voiceClarityEnabled: Boolean = false,
+    val voiceClarityAmount: Float = 0.60f,
+    val crossfeedEnabled: Boolean = false,
+    val crossfeedAmount: Float = 0.45f,
+    val loudnessEnhancerEnabled: Boolean = false,
+    val loudnessEnhancerDb: Float = 4.0f,
+    val systemSpatializerEnabled: Boolean = false,
+    val effectsProfilesJson: String = "",
 ) {
     fun toDspSettings(): DspSettings {
         val preset = EqPreset.fromSerialized(eqPreset)
@@ -91,9 +117,34 @@ data class PersistedPreferencesSnapshot(
             spatial8dEnabled = spatial8dEnabled,
             spatial8dIntensity = spatial8dIntensity,
             spatial8dSpeedHz = spatial8dSpeedHz,
+            spatial8dPeriodSec = spatial8dPeriodSec,
+            spatial8dDirection = com.example.playback.Spatial8dDirection.fromSerialized(spatial8dDirection),
             djModeEnabled = djModeEnabled,
             djTransitionDurationSeconds = djTransitionDurationSeconds,
             djBpmAwareEnabled = djBpmAwareEnabled,
+            effectsEnabled = effectsEnabled,
+            autoHeadroomEnabled = autoHeadroomEnabled,
+            limiterEnabled = limiterEnabled,
+            limiterCeilingDb = limiterCeilingDb,
+            useSystemEqualizer = useSystemEqualizer,
+            stereoWidth = stereoWidth,
+            balance = balance,
+            reverbMode = com.example.playback.ReverbMode.fromSerialized(reverbMode),
+            reverbMix = reverbMix,
+            reverbRoomSize = reverbRoomSize,
+            reverbDamping = reverbDamping,
+            delayEnabled = delayEnabled,
+            delayTimeMs = delayTimeMs,
+            delayFeedback = delayFeedback,
+            delayMix = delayMix,
+            delayPingPong = delayPingPong,
+            voiceClarityEnabled = voiceClarityEnabled,
+            voiceClarityAmount = voiceClarityAmount,
+            crossfeedEnabled = crossfeedEnabled,
+            crossfeedAmount = crossfeedAmount,
+            loudnessEnhancerEnabled = loudnessEnhancerEnabled,
+            loudnessEnhancerDb = loudnessEnhancerDb,
+            systemSpatializerEnabled = systemSpatializerEnabled,
         ).clamped()
     }
 }
@@ -151,6 +202,33 @@ class PreferencesRepository(private val context: Context) {
             allowServerTranscoding = prefs[Keys.ALLOW_SERVER_TRANSCODING] ?: false,
             rustEngineForAllFormats = prefs[Keys.RUST_ENGINE_ALL_FORMATS] ?: false,
             resolutionStrategy = prefs[Keys.RESOLUTION_STRATEGY] ?: ResolutionStrategy.SERVER_FIRST.name,
+            effectsEnabled = prefs[Keys.EFFECTS_ENABLED] ?: false,
+            autoHeadroomEnabled = prefs[Keys.AUTO_HEADROOM_ENABLED] ?: true,
+            limiterEnabled = prefs[Keys.LIMITER_ENABLED] ?: true,
+            limiterCeilingDb = (prefs[Keys.LIMITER_CEILING_DB] ?: -0.3f).coerceIn(-6.0f, -0.05f),
+            useSystemEqualizer = prefs[Keys.USE_SYSTEM_EQUALIZER] ?: false,
+            spatial8dPeriodSec = (prefs[Keys.SPATIAL_8D_PERIOD_SEC] ?: 14.0f).coerceIn(6.0f, 30.0f),
+            spatial8dDirection = prefs[Keys.SPATIAL_8D_DIRECTION]
+                ?: com.example.playback.Spatial8dDirection.CLOCKWISE.serializedName,
+            stereoWidth = (prefs[Keys.STEREO_WIDTH] ?: 1.0f).coerceIn(0f, 2f),
+            balance = (prefs[Keys.BALANCE] ?: 0.0f).coerceIn(-1f, 1f),
+            reverbMode = prefs[Keys.REVERB_MODE] ?: com.example.playback.ReverbMode.OFF.serializedName,
+            reverbMix = (prefs[Keys.REVERB_MIX] ?: 0.22f).coerceIn(0f, 0.65f),
+            reverbRoomSize = (prefs[Keys.REVERB_ROOM_SIZE] ?: 0.55f).coerceIn(0.15f, 0.92f),
+            reverbDamping = (prefs[Keys.REVERB_DAMPING] ?: 0.45f).coerceIn(0.05f, 0.90f),
+            delayEnabled = prefs[Keys.DELAY_ENABLED] ?: false,
+            delayTimeMs = (prefs[Keys.DELAY_TIME_MS] ?: 240f).coerceIn(40f, 600f),
+            delayFeedback = (prefs[Keys.DELAY_FEEDBACK] ?: 0.30f).coerceIn(0f, 0.65f),
+            delayMix = (prefs[Keys.DELAY_MIX] ?: 0.20f).coerceIn(0f, 0.50f),
+            delayPingPong = prefs[Keys.DELAY_PING_PONG] ?: true,
+            voiceClarityEnabled = prefs[Keys.VOICE_CLARITY_ENABLED] ?: false,
+            voiceClarityAmount = (prefs[Keys.VOICE_CLARITY_AMOUNT] ?: 0.60f).coerceIn(0f, 1f),
+            crossfeedEnabled = prefs[Keys.CROSSFEED_ENABLED] ?: false,
+            crossfeedAmount = (prefs[Keys.CROSSFEED_AMOUNT] ?: 0.45f).coerceIn(0f, 1f),
+            loudnessEnhancerEnabled = prefs[Keys.LOUDNESS_ENHANCER_ENABLED] ?: false,
+            loudnessEnhancerDb = (prefs[Keys.LOUDNESS_ENHANCER_DB] ?: 4.0f).coerceIn(0f, 12f),
+            systemSpatializerEnabled = prefs[Keys.SYSTEM_SPATIALIZER_ENABLED] ?: false,
+            effectsProfilesJson = prefs[Keys.EFFECTS_PROFILES_JSON] ?: "",
         )
     }
 
@@ -175,6 +253,13 @@ class PreferencesRepository(private val context: Context) {
         PlaybackPreferencesStore.setKeepPlayingOnTaskRemoved(snapshot.keepPlayingOnTaskRemoved)
         PlaybackPreferencesStore.setPreferredAudioOutputDeviceId(snapshot.preferredAudioOutputDeviceId)
         PlaybackPreferencesStore.replaceDspSettings(snapshot.toDspSettings())
+        if (snapshot.effectsProfilesJson.isNotBlank()) {
+            runCatching {
+                json.decodeFromString<com.example.playback.AudioEffectsProfileState>(snapshot.effectsProfilesJson)
+            }.getOrNull()?.let { decodedProfiles ->
+                PlaybackPreferencesStore.replaceEffectsProfiles(decodedProfiles)
+            }
+        }
         PlaybackPreferencesStore.setUpdaterRepoSlug(snapshot.updaterRepoSlug)
         PlaybackPreferencesStore.setAllowServerTranscoding(snapshot.allowServerTranscoding)
         PlaybackPreferencesStore.setRustEngineForAllFormats(snapshot.rustEngineForAllFormats)
@@ -290,6 +375,38 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.DJ_MODE_ENABLED] = clamped.djModeEnabled
             prefs[Keys.DJ_TRANSITION_SECONDS] = clamped.djTransitionDurationSeconds
             prefs[Keys.DJ_BPM_AWARE] = clamped.djBpmAwareEnabled
+            prefs[Keys.EFFECTS_ENABLED] = clamped.effectsEnabled
+            prefs[Keys.AUTO_HEADROOM_ENABLED] = clamped.autoHeadroomEnabled
+            prefs[Keys.LIMITER_ENABLED] = clamped.limiterEnabled
+            prefs[Keys.LIMITER_CEILING_DB] = clamped.limiterCeilingDb
+            prefs[Keys.USE_SYSTEM_EQUALIZER] = clamped.useSystemEqualizer
+            prefs[Keys.SPATIAL_8D_PERIOD_SEC] = clamped.spatial8dPeriodSec
+            prefs[Keys.SPATIAL_8D_DIRECTION] = clamped.spatial8dDirection.serializedName
+            prefs[Keys.STEREO_WIDTH] = clamped.stereoWidth
+            prefs[Keys.BALANCE] = clamped.balance
+            prefs[Keys.REVERB_MODE] = clamped.reverbMode.serializedName
+            prefs[Keys.REVERB_MIX] = clamped.reverbMix
+            prefs[Keys.REVERB_ROOM_SIZE] = clamped.reverbRoomSize
+            prefs[Keys.REVERB_DAMPING] = clamped.reverbDamping
+            prefs[Keys.DELAY_ENABLED] = clamped.delayEnabled
+            prefs[Keys.DELAY_TIME_MS] = clamped.delayTimeMs
+            prefs[Keys.DELAY_FEEDBACK] = clamped.delayFeedback
+            prefs[Keys.DELAY_MIX] = clamped.delayMix
+            prefs[Keys.DELAY_PING_PONG] = clamped.delayPingPong
+            prefs[Keys.VOICE_CLARITY_ENABLED] = clamped.voiceClarityEnabled
+            prefs[Keys.VOICE_CLARITY_AMOUNT] = clamped.voiceClarityAmount
+            prefs[Keys.CROSSFEED_ENABLED] = clamped.crossfeedEnabled
+            prefs[Keys.CROSSFEED_AMOUNT] = clamped.crossfeedAmount
+            prefs[Keys.LOUDNESS_ENHANCER_ENABLED] = clamped.loudnessEnhancerEnabled
+            prefs[Keys.LOUDNESS_ENHANCER_DB] = clamped.loudnessEnhancerDb
+            prefs[Keys.SYSTEM_SPATIALIZER_ENABLED] = clamped.systemSpatializerEnabled
+        }
+    }
+
+    suspend fun saveEffectsProfiles(profiles: com.example.playback.AudioEffectsProfileState) {
+        val encoded = json.encodeToString(profiles)
+        context.cadenceDataStore.edit { prefs ->
+            prefs[Keys.EFFECTS_PROFILES_JSON] = encoded
         }
     }
 
@@ -341,6 +458,32 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.ALLOW_SERVER_TRANSCODING] = snapshot.allowServerTranscoding
             prefs[Keys.RUST_ENGINE_ALL_FORMATS] = snapshot.rustEngineForAllFormats
             prefs[Keys.RESOLUTION_STRATEGY] = snapshot.resolutionStrategy
+            prefs[Keys.EFFECTS_ENABLED] = snapshot.effectsEnabled
+            prefs[Keys.AUTO_HEADROOM_ENABLED] = snapshot.autoHeadroomEnabled
+            prefs[Keys.LIMITER_ENABLED] = snapshot.limiterEnabled
+            prefs[Keys.LIMITER_CEILING_DB] = snapshot.limiterCeilingDb.coerceIn(-6.0f, -0.05f)
+            prefs[Keys.USE_SYSTEM_EQUALIZER] = snapshot.useSystemEqualizer
+            prefs[Keys.SPATIAL_8D_PERIOD_SEC] = snapshot.spatial8dPeriodSec.coerceIn(6.0f, 30.0f)
+            prefs[Keys.SPATIAL_8D_DIRECTION] = snapshot.spatial8dDirection
+            prefs[Keys.STEREO_WIDTH] = snapshot.stereoWidth.coerceIn(0f, 2f)
+            prefs[Keys.BALANCE] = snapshot.balance.coerceIn(-1f, 1f)
+            prefs[Keys.REVERB_MODE] = snapshot.reverbMode
+            prefs[Keys.REVERB_MIX] = snapshot.reverbMix.coerceIn(0f, 0.65f)
+            prefs[Keys.REVERB_ROOM_SIZE] = snapshot.reverbRoomSize.coerceIn(0.15f, 0.92f)
+            prefs[Keys.REVERB_DAMPING] = snapshot.reverbDamping.coerceIn(0.05f, 0.90f)
+            prefs[Keys.DELAY_ENABLED] = snapshot.delayEnabled
+            prefs[Keys.DELAY_TIME_MS] = snapshot.delayTimeMs.coerceIn(40f, 600f)
+            prefs[Keys.DELAY_FEEDBACK] = snapshot.delayFeedback.coerceIn(0f, 0.65f)
+            prefs[Keys.DELAY_MIX] = snapshot.delayMix.coerceIn(0f, 0.50f)
+            prefs[Keys.DELAY_PING_PONG] = snapshot.delayPingPong
+            prefs[Keys.VOICE_CLARITY_ENABLED] = snapshot.voiceClarityEnabled
+            prefs[Keys.VOICE_CLARITY_AMOUNT] = snapshot.voiceClarityAmount.coerceIn(0f, 1f)
+            prefs[Keys.CROSSFEED_ENABLED] = snapshot.crossfeedEnabled
+            prefs[Keys.CROSSFEED_AMOUNT] = snapshot.crossfeedAmount.coerceIn(0f, 1f)
+            prefs[Keys.LOUDNESS_ENHANCER_ENABLED] = snapshot.loudnessEnhancerEnabled
+            prefs[Keys.LOUDNESS_ENHANCER_DB] = snapshot.loudnessEnhancerDb.coerceIn(0f, 12f)
+            prefs[Keys.SYSTEM_SPATIALIZER_ENABLED] = snapshot.systemSpatializerEnabled
+            prefs[Keys.EFFECTS_PROFILES_JSON] = snapshot.effectsProfilesJson
         }
         applySnapshotToRuntimeStore(snapshot)
     }
@@ -405,5 +548,31 @@ class PreferencesRepository(private val context: Context) {
         val ALLOW_SERVER_TRANSCODING = booleanPreferencesKey("allow_server_transcoding")
         val RUST_ENGINE_ALL_FORMATS = booleanPreferencesKey("rust_engine_for_all_formats")
         val RESOLUTION_STRATEGY = stringPreferencesKey("resolution_strategy")
+        val EFFECTS_ENABLED = booleanPreferencesKey("dsp_effects_enabled")
+        val AUTO_HEADROOM_ENABLED = booleanPreferencesKey("dsp_auto_headroom_enabled")
+        val LIMITER_ENABLED = booleanPreferencesKey("dsp_limiter_enabled")
+        val LIMITER_CEILING_DB = floatPreferencesKey("dsp_limiter_ceiling_db")
+        val USE_SYSTEM_EQUALIZER = booleanPreferencesKey("dsp_use_system_equalizer")
+        val SPATIAL_8D_PERIOD_SEC = floatPreferencesKey("dsp_spatial_8d_period_sec")
+        val SPATIAL_8D_DIRECTION = stringPreferencesKey("dsp_spatial_8d_direction")
+        val STEREO_WIDTH = floatPreferencesKey("dsp_stereo_width")
+        val BALANCE = floatPreferencesKey("dsp_balance")
+        val REVERB_MODE = stringPreferencesKey("dsp_reverb_mode")
+        val REVERB_MIX = floatPreferencesKey("dsp_reverb_mix")
+        val REVERB_ROOM_SIZE = floatPreferencesKey("dsp_reverb_room_size")
+        val REVERB_DAMPING = floatPreferencesKey("dsp_reverb_damping")
+        val DELAY_ENABLED = booleanPreferencesKey("dsp_delay_enabled")
+        val DELAY_TIME_MS = floatPreferencesKey("dsp_delay_time_ms")
+        val DELAY_FEEDBACK = floatPreferencesKey("dsp_delay_feedback")
+        val DELAY_MIX = floatPreferencesKey("dsp_delay_mix")
+        val DELAY_PING_PONG = booleanPreferencesKey("dsp_delay_ping_pong")
+        val VOICE_CLARITY_ENABLED = booleanPreferencesKey("dsp_voice_clarity_enabled")
+        val VOICE_CLARITY_AMOUNT = floatPreferencesKey("dsp_voice_clarity_amount")
+        val CROSSFEED_ENABLED = booleanPreferencesKey("dsp_crossfeed_enabled")
+        val CROSSFEED_AMOUNT = floatPreferencesKey("dsp_crossfeed_amount")
+        val LOUDNESS_ENHANCER_ENABLED = booleanPreferencesKey("dsp_loudness_enhancer_enabled")
+        val LOUDNESS_ENHANCER_DB = floatPreferencesKey("dsp_loudness_enhancer_db")
+        val SYSTEM_SPATIALIZER_ENABLED = booleanPreferencesKey("dsp_system_spatializer_enabled")
+        val EFFECTS_PROFILES_JSON = stringPreferencesKey("dsp_effects_profiles_json")
     }
 }

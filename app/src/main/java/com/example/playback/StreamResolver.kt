@@ -14,9 +14,9 @@ import com.example.data.contract.StreamQuality
 import com.example.data.local.db.CadenceDatabase
 import com.example.data.local.db.DownloadedTrackEntity
 import com.example.data.remote.BackendClientFactory
-import com.example.data.remote.PublicMusicCatalogClient
 import com.example.data.repository.CatalogRepository
 import com.example.diagnostics.CadenceDiagnosticsLog
+import com.example.diagnostics.PlaybackTrace
 import com.example.security.KeystoreTokenVault
 import com.example.updater.ExtractorRulesManager
 import kotlinx.coroutines.CompletableDeferred
@@ -44,10 +44,22 @@ data class ResolvedStreamEntry(
     val transitionKind: TransitionKind = TransitionKind.GAPLESS,
     val offlinePermitted: Boolean = false,
     val refreshSupported: Boolean = false,
+    val bitrateKbps: Int? = null,
+    val contentLengthBytes: Long? = null,
+    val durationMs: Long? = null,
+    val resolverName: String = "unknown",
 )
 
 sealed interface MediaResolutionState {
     data class Ready(val entry: ResolvedStreamEntry) : MediaResolutionState
+
+    data class PreviewOnly(
+        val trackId: String,
+        val reportedDurationMs: Long? = null,
+        val metadataDurationMs: Long? = null,
+        val errorCode: String? = "preview_only",
+        val message: String = "Source only provided a short preview instead of the full audio track.",
+    ) : MediaResolutionState
 
     data class NotAuthorized(
         val trackId: String,
@@ -86,6 +98,7 @@ class MediaResolutionException(
 ) : IOException(
     when (state) {
         is MediaResolutionState.Ready -> "Resolved"
+        is MediaResolutionState.PreviewOnly -> state.message
         is MediaResolutionState.NotAuthorized -> state.message
         is MediaResolutionState.Unavailable -> state.message
         is MediaResolutionState.UnsupportedSource -> state.message
@@ -118,7 +131,6 @@ class StreamResolver(
         KeystoreTokenVault(context.applicationContext)
             .getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN)
     },
-    private val publicCatalogClient: PublicMusicCatalogClient = PublicMusicCatalogClient(),
 ) {
     private val cacheLock = Any()
     private val cache = object : LinkedHashMap<String, ResolvedStreamEntry>(32, 0.75f, true) {
@@ -209,12 +221,34 @@ class StreamResolver(
         }
     }
 
+    fun hasAlternativeResolver(trackId: String, currentResolver: String?): Boolean {
+        if (AudioEffectsPolicy.isYouTubeMetadataOnlyId(trackId)) return false
+        if (trackId.startsWith("sample:") || trackId.startsWith("sample_pod:") || trackId.startsWith("local:")) {
+            return false
+        }
+        return when (currentResolver) {
+            RESOLVER_DIRECT_REGISTRY -> true
+            RESOLVER_BACKEND -> AuthorizedPlaybackUriRegistry.get(trackId) != null || trackId.startsWith("audius:")
+            else -> false
+        }
+    }
+
     suspend fun resolve(
         trackId: String,
         forceRefresh: Boolean = false,
         preferredCodec: String? = null,
+        metadataDurationMs: Long? = null,
+        excludedResolvers: Set<String> = emptySet(),
     ): ResolvedStreamEntry {
-        return when (val state = resolveTyped(trackId, forceRefresh, preferredCodec)) {
+        return when (
+            val state = resolveTyped(
+                trackId = trackId,
+                forceRefresh = forceRefresh,
+                preferredCodec = preferredCodec,
+                metadataDurationMs = metadataDurationMs,
+                excludedResolvers = excludedResolvers,
+            )
+        ) {
             is MediaResolutionState.Ready -> state.entry
             else -> throw MediaResolutionException(state)
         }
@@ -224,6 +258,100 @@ class StreamResolver(
         trackId: String,
         forceRefresh: Boolean = false,
         preferredCodec: String? = null,
+        metadataDurationMs: Long? = null,
+        excludedResolvers: Set<String> = emptySet(),
+    ): MediaResolutionState {
+        val startedMs = System.currentTimeMillis()
+        val state = resolveTypedInternal(
+            trackId = trackId,
+            forceRefresh = forceRefresh,
+            preferredCodec = preferredCodec,
+            metadataDurationMs = metadataDurationMs,
+            excludedResolvers = excludedResolvers,
+        )
+        val elapsedMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
+        val profile = "${strategyProvider().serializedName}/${transportProvider().name.lowercase()}"
+        when (state) {
+            is MediaResolutionState.Ready -> {
+                val entry = state.entry
+                PlaybackTrace.recordResolve(
+                    trackId = trackId,
+                    resolver = entry.resolverName,
+                    clientProfile = "$profile/${entry.engineRoute.name.lowercase()}",
+                    status = "ready",
+                    metadataDurationMs = metadataDurationMs,
+                    contentLengthBytes = entry.contentLengthBytes,
+                    bitrateKbps = entry.bitrateKbps,
+                    expiresAtEpochMs = entry.expiresAtEpochMs,
+                    codec = entry.codec,
+                    elapsedMs = elapsedMs,
+                    uri = entry.uri.toString(),
+                )
+            }
+            is MediaResolutionState.PreviewOnly -> PlaybackTrace.recordResolve(
+                trackId = state.trackId,
+                resolver = "duration_validator",
+                clientProfile = profile,
+                status = "preview_only",
+                metadataDurationMs = state.metadataDurationMs ?: metadataDurationMs,
+                elapsedMs = elapsedMs,
+                errorCode = state.errorCode,
+            )
+            is MediaResolutionState.NotAuthorized -> PlaybackTrace.recordResolve(
+                trackId = state.trackId,
+                resolver = "authorized_pipeline",
+                clientProfile = profile,
+                status = "not_authorized",
+                metadataDurationMs = metadataDurationMs,
+                elapsedMs = elapsedMs,
+                errorCode = state.errorCode,
+            )
+            is MediaResolutionState.Unavailable -> PlaybackTrace.recordResolve(
+                trackId = state.trackId,
+                resolver = "authorized_pipeline",
+                clientProfile = profile,
+                status = "unavailable",
+                metadataDurationMs = metadataDurationMs,
+                elapsedMs = elapsedMs,
+                errorCode = state.errorCode,
+            )
+            is MediaResolutionState.UnsupportedSource -> PlaybackTrace.recordResolve(
+                trackId = state.trackId,
+                resolver = "policy_guard",
+                clientProfile = profile,
+                status = "unsupported_source",
+                metadataDurationMs = metadataDurationMs,
+                elapsedMs = elapsedMs,
+                errorCode = state.errorCode,
+            )
+            is MediaResolutionState.Expired -> PlaybackTrace.recordResolve(
+                trackId = state.trackId,
+                resolver = "authorized_pipeline",
+                clientProfile = profile,
+                status = "expired",
+                metadataDurationMs = metadataDurationMs,
+                elapsedMs = elapsedMs,
+                errorCode = state.errorCode,
+            )
+            is MediaResolutionState.NetworkFailure -> PlaybackTrace.recordResolve(
+                trackId = state.trackId,
+                resolver = "authorized_pipeline",
+                clientProfile = profile,
+                status = "network_failure",
+                metadataDurationMs = metadataDurationMs,
+                elapsedMs = elapsedMs,
+                errorCode = state.errorCode,
+            )
+        }
+        return state
+    }
+
+    private suspend fun resolveTypedInternal(
+        trackId: String,
+        forceRefresh: Boolean = false,
+        preferredCodec: String? = null,
+        metadataDurationMs: Long? = null,
+        excludedResolvers: Set<String> = emptySet(),
     ): MediaResolutionState {
         val safeTrackId = try {
             PlaybackUriValidator.validateSafeIdentifier(trackId, "trackId")
@@ -293,6 +421,8 @@ class StreamResolver(
                         transitionKind = transitionKind,
                         offlinePermitted = true,
                         refreshSupported = false,
+                        contentLengthBytes = file.length(),
+                        resolverName = "offline_download",
                     ),
                 )
             }
@@ -358,6 +488,8 @@ class StreamResolver(
                     transitionKind = transitionKind,
                     offlinePermitted = true,
                     refreshSupported = false,
+                    contentLengthBytes = stagedFile?.length(),
+                    resolverName = "local_mediastore",
                 ),
             )
         }
@@ -417,6 +549,8 @@ class StreamResolver(
                     transitionKind = transitionKind,
                     offlinePermitted = true,
                     refreshSupported = false,
+                    contentLengthBytes = localPath?.let { File(it).takeIf(File::exists)?.length() },
+                    resolverName = "sample_wav",
                 ),
             )
         }
@@ -430,14 +564,23 @@ class StreamResolver(
             )
         }
 
-        if (!forceRefresh) {
+        if (!forceRefresh && excludedResolvers.isEmpty()) {
             val cached = synchronized(cacheLock) { cache[safeTrackId] }
             if (
                 cached != null &&
                 cached.qualityTier == targetQuality &&
                 !UrlExpiryEvaluator.isExpiredOrExpiringSoon(cached.expiresAtEpochMs)
             ) {
-                return MediaResolutionState.Ready(cached)
+                val cachedValidation = StreamDurationValidator.validate(
+                    metadataDurationMs = metadataDurationMs,
+                    streamDurationMs = cached.durationMs,
+                    contentLengthBytes = cached.contentLengthBytes,
+                    bitrateKbps = cached.bitrateKbps,
+                )
+                if (cachedValidation is StreamDurationValidationResult.Valid) {
+                    return MediaResolutionState.Ready(cached)
+                }
+                invalidate(safeTrackId)
             }
         }
 
@@ -457,8 +600,9 @@ class StreamResolver(
             )
         }
 
-        // S0 In-Flight Coroutine Coalescing per (trackId, quality, forceRefresh, preferredCodec)
-        val inFlightKey = "$safeTrackId|${targetQuality.name}|$forceRefresh|${preferredCodec.orEmpty()}"
+        // S0 In-Flight Coroutine Coalescing per (trackId, quality, forceRefresh, preferredCodec, excluded)
+        val excludedKey = excludedResolvers.sorted().joinToString(",")
+        val inFlightKey = "$safeTrackId|${targetQuality.name}|$forceRefresh|${preferredCodec.orEmpty()}|$excludedKey"
         val myDeferred = CompletableDeferred<MediaResolutionState>()
         val existingDeferred = inFlight.putIfAbsent(inFlightKey, myDeferred)
         if (existingDeferred != null) {
@@ -467,36 +611,72 @@ class StreamResolver(
 
         return try {
             // Re-check cache once we own the leader slot
-            if (!forceRefresh) {
+            if (!forceRefresh && excludedResolvers.isEmpty()) {
                 val cachedAfterLock = synchronized(cacheLock) { cache[safeTrackId] }
                 if (
                     cachedAfterLock != null &&
                     cachedAfterLock.qualityTier == targetQuality &&
                     !UrlExpiryEvaluator.isExpiredOrExpiringSoon(cachedAfterLock.expiresAtEpochMs)
                 ) {
-                    val ready = MediaResolutionState.Ready(cachedAfterLock)
-                    myDeferred.complete(ready)
-                    return ready
+                    val cachedValidation = StreamDurationValidator.validate(
+                        metadataDurationMs = metadataDurationMs,
+                        streamDurationMs = cachedAfterLock.durationMs,
+                        contentLengthBytes = cachedAfterLock.contentLengthBytes,
+                        bitrateKbps = cachedAfterLock.bitrateKbps,
+                    )
+                    if (cachedValidation is StreamDurationValidationResult.Valid) {
+                        val ready = MediaResolutionState.Ready(cachedAfterLock)
+                        myDeferred.complete(ready)
+                        return ready
+                    }
+                    invalidate(safeTrackId)
                 }
             }
 
-            val resolvedState = resolveDirectAuthorizedPublicStream(
-                trackId = safeTrackId,
-                targetQuality = targetQuality,
-                transport = transport,
-                btActive = btActive,
-                transitionKind = transitionKind,
-            ) ?: resolveRemoteAuthorized(
-                trackId = safeTrackId,
-                forceRefresh = forceRefresh,
-                preferredCodec = preferredCodec,
-                targetQuality = targetQuality,
-                transport = transport,
-                btActive = btActive,
-                transitionKind = transitionKind,
-                allowServerTranscoding = prefs.allowServerTranscoding,
-                baseUrl = prefs.backendBaseUrl,
-            )
+            val directState = if (RESOLVER_DIRECT_REGISTRY !in excludedResolvers) {
+                resolveDirectAuthorizedPublicStream(
+                    trackId = safeTrackId,
+                    targetQuality = targetQuality,
+                    transport = transport,
+                    btActive = btActive,
+                    transitionKind = transitionKind,
+                    metadataDurationMs = metadataDurationMs,
+                )
+            } else {
+                null
+            }
+
+            val resolvedState = when {
+                directState is MediaResolutionState.Ready -> directState
+                directState is MediaResolutionState.UnsupportedSource -> directState
+                RESOLVER_BACKEND !in excludedResolvers -> {
+                    val backendState = resolveRemoteAuthorized(
+                        trackId = safeTrackId,
+                        forceRefresh = forceRefresh,
+                        preferredCodec = preferredCodec,
+                        targetQuality = targetQuality,
+                        transport = transport,
+                        btActive = btActive,
+                        transitionKind = transitionKind,
+                        allowServerTranscoding = prefs.allowServerTranscoding,
+                        baseUrl = prefs.backendBaseUrl,
+                        metadataDurationMs = metadataDurationMs,
+                    )
+                    // If direct candidate was preview-only and backend also could not produce a full stream,
+                    // surface the more informative PreviewOnly state so the user knows why playback refused a 30s clip.
+                    if (backendState !is MediaResolutionState.Ready && directState is MediaResolutionState.PreviewOnly) {
+                        directState
+                    } else {
+                        backendState
+                    }
+                }
+                directState != null -> directState
+                else -> MediaResolutionState.Unavailable(
+                    trackId = safeTrackId,
+                    errorCode = "no_remaining_resolvers",
+                    message = "All authorized resolvers were exhausted for $safeTrackId.",
+                )
+            }
             myDeferred.complete(resolvedState)
             resolvedState
         } catch (t: Throwable) {
@@ -527,6 +707,7 @@ class StreamResolver(
         transport: NetworkTransport,
         btActive: Boolean,
         transitionKind: TransitionKind,
+        metadataDurationMs: Long? = null,
     ): MediaResolutionState? {
         // Strictly never fabricate or resolve YouTube audio streams directly.
         if (trackId.startsWith("ytm:") || trackId.startsWith("yt:")) {
@@ -536,7 +717,11 @@ class StreamResolver(
         val descriptor: AuthorizedStreamDescriptor? = when {
             trackId.startsWith("audius:") -> {
                 val streamUri = runCatching {
-                    PublicMusicCatalogClient.buildAudiusStreamUri(trackId)
+                    val safeId = PlaybackUriValidator.validateSafeIdentifier(
+                        trackId.removePrefix("audius:"),
+                        "audiusTrackId",
+                    )
+                    "https://api.audius.co/v1/tracks/$safeId/stream?app_name=Cadence"
                 }.getOrNull() ?: return MediaResolutionState.Unavailable(
                     trackId = trackId,
                     errorCode = "invalid_audius_id",
@@ -586,6 +771,38 @@ class StreamResolver(
             )
         }
 
+        val descriptorDurationMs = descriptor.durationSeconds?.takeIf { it > 0 }?.toLong()?.times(1_000L)
+        when (
+            val validation = StreamDurationValidator.validate(
+                metadataDurationMs = metadataDurationMs,
+                streamDurationMs = descriptorDurationMs,
+                contentLengthBytes = descriptor.contentLengthBytes,
+                bitrateKbps = descriptor.bitrateKbps,
+            )
+        ) {
+            is StreamDurationValidationResult.PreviewOnly -> {
+                CadenceDiagnosticsLog.warn("Resolver", "Rejected preview-only direct stream for $trackId: ${validation.reason}")
+                return MediaResolutionState.PreviewOnly(
+                    trackId = trackId,
+                    reportedDurationMs = validation.reportedDurationMs,
+                    metadataDurationMs = validation.metadataDurationMs,
+                    errorCode = "preview_only",
+                    message = validation.reason,
+                )
+            }
+            is StreamDurationValidationResult.TruncatedContentLength -> {
+                CadenceDiagnosticsLog.warn("Resolver", "Rejected truncated direct stream for $trackId: ${validation.reason}")
+                return MediaResolutionState.PreviewOnly(
+                    trackId = trackId,
+                    reportedDurationMs = validation.estimatedDurationMs,
+                    metadataDurationMs = validation.metadataDurationMs,
+                    errorCode = "truncated_content_length",
+                    message = validation.reason,
+                )
+            }
+            StreamDurationValidationResult.Valid -> Unit
+        }
+
         val label = if (btActive && !descriptor.qualityLabel.contains("Bluetooth", ignoreCase = true)) {
             "${descriptor.qualityLabel} · Bluetooth (re-encoded)"
         } else {
@@ -614,6 +831,10 @@ class StreamResolver(
             transitionKind = transitionKind,
             offlinePermitted = descriptor.offlinePermitted,
             refreshSupported = true,
+            bitrateKbps = descriptor.bitrateKbps,
+            contentLengthBytes = descriptor.contentLengthBytes,
+            durationMs = descriptorDurationMs,
+            resolverName = RESOLVER_DIRECT_REGISTRY,
         )
         synchronized(cacheLock) {
             cache[trackId] = entry
@@ -631,6 +852,7 @@ class StreamResolver(
         transitionKind: TransitionKind,
         allowServerTranscoding: Boolean,
         baseUrl: String,
+        metadataDurationMs: Long? = null,
     ): MediaResolutionState {
         val (source, sourceId) = parseSourceAndId(trackId)
         val matrix = CodecCapabilityMatrix.inspect(context)
@@ -645,6 +867,7 @@ class StreamResolver(
             acceptCodecs = acceptCodecs,
             allowTranscode = allowServerTranscoding,
             preferredCodec = preferredCodec,
+            metadataDurationSeconds = metadataDurationMs?.takeIf { it > 0L }?.let { (it / 1_000L).toInt() },
         )
 
         return executeAuthorizedResolve(
@@ -655,6 +878,7 @@ class StreamResolver(
             btActive = btActive,
             transitionKind = transitionKind,
             baseUrl = baseUrl,
+            metadataDurationMs = metadataDurationMs,
         )
     }
 
@@ -666,6 +890,7 @@ class StreamResolver(
         btActive: Boolean,
         transitionKind: TransitionKind,
         baseUrl: String,
+        metadataDurationMs: Long? = null,
     ): MediaResolutionState {
         val bearerHeader = authorizationTokenProvider()
             ?.trim()
@@ -699,6 +924,7 @@ class StreamResolver(
                             btActive = btActive,
                             transitionKind = transitionKind,
                             baseUrl = baseUrl,
+                            metadataDurationMs = metadataDurationMs,
                         )
                     }
                     MediaResolutionState.Expired(
@@ -763,6 +989,44 @@ class StreamResolver(
                     )
                 }
 
+                val dtoDurationMs = dto.durationSeconds?.takeIf { it > 0 }?.toLong()?.times(1_000L)
+                when (
+                    val validation = StreamDurationValidator.validate(
+                        metadataDurationMs = metadataDurationMs,
+                        streamDurationMs = dtoDurationMs,
+                        contentLengthBytes = dto.contentLengthBytes,
+                        bitrateKbps = dto.bitrateKbps,
+                    )
+                ) {
+                    is StreamDurationValidationResult.PreviewOnly -> {
+                        CadenceDiagnosticsLog.warn(
+                            "Resolver",
+                            "Rejected preview-only backend stream for ${request.trackId}: ${validation.reason}",
+                        )
+                        return MediaResolutionState.PreviewOnly(
+                            trackId = request.trackId,
+                            reportedDurationMs = validation.reportedDurationMs,
+                            metadataDurationMs = validation.metadataDurationMs,
+                            errorCode = "preview_only",
+                            message = validation.reason,
+                        )
+                    }
+                    is StreamDurationValidationResult.TruncatedContentLength -> {
+                        CadenceDiagnosticsLog.warn(
+                            "Resolver",
+                            "Rejected truncated backend stream for ${request.trackId}: ${validation.reason}",
+                        )
+                        return MediaResolutionState.PreviewOnly(
+                            trackId = request.trackId,
+                            reportedDurationMs = validation.estimatedDurationMs,
+                            metadataDurationMs = validation.metadataDurationMs,
+                            errorCode = "truncated_content_length",
+                            message = validation.reason,
+                        )
+                    }
+                    StreamDurationValidationResult.Valid -> Unit
+                }
+
                 val effectiveTransition = if (dto.isTranscoded) {
                     TransitionKind.TRANSCODED
                 } else {
@@ -810,6 +1074,10 @@ class StreamResolver(
                     transitionKind = effectiveTransition,
                     offlinePermitted = dto.offlinePermitted,
                     refreshSupported = dto.refreshSupported,
+                    bitrateKbps = dto.bitrateKbps,
+                    contentLengthBytes = dto.contentLengthBytes,
+                    durationMs = dtoDurationMs,
+                    resolverName = RESOLVER_BACKEND,
                 )
                 synchronized(cacheLock) {
                     cache[request.trackId] = entry
@@ -829,6 +1097,7 @@ class StreamResolver(
                         btActive = btActive,
                         transitionKind = transitionKind,
                         baseUrl = baseUrl,
+                        metadataDurationMs = metadataDurationMs,
                     )
                 } else {
                     MediaResolutionState.Expired(
@@ -844,11 +1113,23 @@ class StreamResolver(
                 errorCode = dto.errorCode ?: "not_authorized",
                 message = dto.errorMessage ?: "Authorization denied by source provider.",
             )
-            PlaybackResolutionStatusDto.UNAVAILABLE -> MediaResolutionState.Unavailable(
-                trackId = request.trackId,
-                errorCode = dto.errorCode ?: "unavailable",
-                message = dto.errorMessage ?: "Track unavailable from this source.",
-            )
+            PlaybackResolutionStatusDto.UNAVAILABLE -> {
+                if (dto.errorCode == "preview_only" || dto.errorCode == "truncated_content_length") {
+                    MediaResolutionState.PreviewOnly(
+                        trackId = request.trackId,
+                        reportedDurationMs = dto.durationSeconds?.toLong()?.times(1_000L),
+                        metadataDurationMs = metadataDurationMs,
+                        errorCode = dto.errorCode,
+                        message = dto.errorMessage ?: "Source only provided a short preview instead of the full audio item.",
+                    )
+                } else {
+                    MediaResolutionState.Unavailable(
+                        trackId = request.trackId,
+                        errorCode = dto.errorCode ?: "unavailable",
+                        message = dto.errorMessage ?: "Track unavailable from this source.",
+                    )
+                }
+            }
             PlaybackResolutionStatusDto.UNSUPPORTED_SOURCE -> MediaResolutionState.UnsupportedSource(
                 trackId = request.trackId,
                 errorCode = dto.errorCode ?: "metadata_only_source",
@@ -909,6 +1190,8 @@ class StreamResolver(
     companion object {
         const val CADENCE_SCHEME = "cadence"
         const val CADENCE_AUTHORITY = "stream"
+        const val RESOLVER_DIRECT_REGISTRY = "direct_authorized_registry"
+        const val RESOLVER_BACKEND = "backend_playback_resolve"
         private const val STAGED_LOCAL_DIR = "staged_local_audio"
         private const val MAX_CACHE_ENTRIES = 256
         private const val MAX_STAGED_LOCAL_FILES = 16

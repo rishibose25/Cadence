@@ -262,6 +262,7 @@ data class CadenceShellUiState(
     val rustEngineForAllFormats: Boolean = false,
     val resolutionStrategy: ResolutionStrategy = ResolutionStrategy.SERVER_FIRST,
     val dspSettings: DspSettings = DspSettings(),
+    val effectsProfiles: com.example.playback.AudioEffectsProfileState = com.example.playback.AudioEffectsProfileState(),
     val eqStatusSummary: String = "",
     val songCacheMaxMb: Int = 512,
     val imageCacheMaxMb: Int = 128,
@@ -516,6 +517,7 @@ class CadenceShellViewModel(
             rustEngineForAllFormats = prefs.rustEngineForAllFormats,
             resolutionStrategy = prefs.resolutionStrategy,
             dspSettings = prefs.dsp,
+            effectsProfiles = prefs.effectsProfiles,
             eqStatusSummary = serviceMeta.eqStatusSummary,
             songCacheMaxMb = prefs.songCacheMaxMb,
             imageCacheMaxMb = prefs.imageCacheMaxMb,
@@ -1268,9 +1270,182 @@ class CadenceShellViewModel(
         viewModelScope.launch { preferencesRepo.setResolutionStrategy(strategy) }
     }
 
+    fun setEffectsEnabled(enabled: Boolean) {
+        PlaybackPreferencesStore.setEffectsEnabled(enabled)
+        persistCurrentDsp()
+    }
+
+    fun resetAllAudioEffects() {
+        PlaybackPreferencesStore.resetAllAudioEffects()
+        persistCurrentDsp()
+        persistEffectsProfiles()
+    }
+
+    fun setAutoHeadroomEnabled(enabled: Boolean) {
+        PlaybackPreferencesStore.setAutoHeadroomEnabled(enabled)
+        persistCurrentDsp()
+    }
+
+    fun setLimiterEnabled(enabled: Boolean) {
+        PlaybackPreferencesStore.setLimiterEnabled(enabled)
+        persistCurrentDsp()
+    }
+
+    fun setLimiterCeilingDb(db: Float) {
+        PlaybackPreferencesStore.setLimiterCeilingDb(db)
+        persistCurrentDsp()
+    }
+
+    fun setUseSystemEqualizer(enabled: Boolean) {
+        PlaybackPreferencesStore.setUseSystemEqualizer(enabled)
+        persistCurrentDsp()
+    }
+
+    fun setSpatial8dPeriodSec(periodSec: Float) {
+        PlaybackPreferencesStore.setSpatial8dPeriodSec(periodSec)
+        persistCurrentDsp()
+    }
+
+    fun setSpatial8dDirection(direction: com.example.playback.Spatial8dDirection) {
+        PlaybackPreferencesStore.setSpatial8dDirection(direction)
+        persistCurrentDsp()
+    }
+
+    fun setSystemSpatializerEnabled(enabled: Boolean) {
+        PlaybackPreferencesStore.setSystemSpatializerEnabled(enabled)
+        persistCurrentDsp()
+    }
+
+    fun setStereoWidth(width: Float) {
+        PlaybackPreferencesStore.setStereoWidth(width)
+        persistCurrentDsp()
+    }
+
+    fun setBalance(balance: Float) {
+        PlaybackPreferencesStore.setBalance(balance)
+        persistCurrentDsp()
+    }
+
+    fun setReverbMode(mode: com.example.playback.ReverbMode) {
+        PlaybackPreferencesStore.setReverbMode(mode)
+        persistCurrentDsp()
+    }
+
+    fun setReverbParams(mix: Float, roomSize: Float, damping: Float) {
+        PlaybackPreferencesStore.setReverbParams(mix, roomSize, damping)
+        persistCurrentDsp()
+    }
+
+    fun setDelayEnabled(enabled: Boolean) {
+        PlaybackPreferencesStore.setDelayEnabled(enabled)
+        persistCurrentDsp()
+    }
+
+    fun setDelayParams(timeMs: Float, feedback: Float, mix: Float, pingPong: Boolean) {
+        PlaybackPreferencesStore.setDelayParams(timeMs, feedback, mix, pingPong)
+        persistCurrentDsp()
+    }
+
+    fun setVoiceClarityEnabled(enabled: Boolean) {
+        PlaybackPreferencesStore.setVoiceClarityEnabled(enabled)
+        persistCurrentDsp()
+    }
+
+    fun setVoiceClarityAmount(amount: Float) {
+        PlaybackPreferencesStore.setVoiceClarityAmount(amount)
+        persistCurrentDsp()
+    }
+
+    fun setCrossfeedEnabled(enabled: Boolean) {
+        PlaybackPreferencesStore.setCrossfeedEnabled(enabled)
+        persistCurrentDsp()
+    }
+
+    fun setCrossfeedAmount(amount: Float) {
+        PlaybackPreferencesStore.setCrossfeedAmount(amount)
+        persistCurrentDsp()
+    }
+
+    fun setLoudnessEnhancerEnabled(enabled: Boolean) {
+        PlaybackPreferencesStore.setLoudnessEnhancerEnabled(enabled)
+        persistCurrentDsp()
+    }
+
+    fun setLoudnessEnhancerDb(db: Float) {
+        PlaybackPreferencesStore.setLoudnessEnhancerDb(db)
+        persistCurrentDsp()
+    }
+
+    fun saveCustomEqPreset(name: String) {
+        val dsp = PlaybackPreferencesStore.state.value.dsp.clamped()
+        val preset = com.example.playback.CustomEqPreset(
+            id = "custom_${System.currentTimeMillis()}",
+            name = name,
+            bandGainsDb = dsp.bandGainsDb,
+            preampDb = dsp.preampDb,
+            bassBoostDb = dsp.bassBoostDb,
+            source = "custom",
+        )
+        PlaybackPreferencesStore.addOrUpdateCustomPresets(listOf(preset))
+        PlaybackPreferencesStore.applyCustomPreset(preset)
+        persistCurrentDsp()
+        persistEffectsProfiles()
+    }
+
+    fun importCustomEqPresets(presets: List<com.example.playback.CustomEqPreset>) {
+        PlaybackPreferencesStore.addOrUpdateCustomPresets(presets)
+        persistEffectsProfiles()
+    }
+
+    fun applyCustomEqPreset(preset: com.example.playback.CustomEqPreset) {
+        PlaybackPreferencesStore.applyCustomPreset(preset)
+        persistCurrentDsp()
+        persistEffectsProfiles()
+    }
+
+    fun deleteCustomEqPreset(presetId: String) {
+        PlaybackPreferencesStore.deleteCustomPreset(presetId)
+        persistEffectsProfiles()
+    }
+
+    fun setAutoSwitchContentProfile(enabled: Boolean) {
+        PlaybackPreferencesStore.setAutoSwitchContentProfile(enabled)
+        persistEffectsProfiles()
+    }
+
+    fun setAutoSwitchDeviceProfile(enabled: Boolean) {
+        PlaybackPreferencesStore.setAutoSwitchDeviceProfile(enabled)
+        persistEffectsProfiles()
+    }
+
+    fun saveCurrentAsContentProfile(kind: com.example.playback.AudioProfileContentKind) {
+        PlaybackPreferencesStore.saveCurrentAsContentProfile(kind)
+        persistEffectsProfiles()
+    }
+
+    fun saveCurrentAsDeviceProfile(route: com.example.playback.AudioOutputProfileRoute) {
+        PlaybackPreferencesStore.saveCurrentAsDeviceProfile(route)
+        persistEffectsProfiles()
+    }
+
+    fun saveCurrentAsPodcastShowOverride(showId: String, showTitle: String) {
+        PlaybackPreferencesStore.saveCurrentAsPodcastShowOverride(showId, showTitle)
+        persistEffectsProfiles()
+    }
+
+    fun clearPodcastShowOverride(showId: String) {
+        PlaybackPreferencesStore.clearPodcastShowOverride(showId)
+        persistEffectsProfiles()
+    }
+
     private fun persistCurrentDsp() {
         val snapshot = PlaybackPreferencesStore.state.value.dsp
         viewModelScope.launch { preferencesRepo.saveDspSettings(snapshot) }
+    }
+
+    private fun persistEffectsProfiles() {
+        val profiles = PlaybackPreferencesStore.state.value.effectsProfiles
+        viewModelScope.launch { preferencesRepo.saveEffectsProfiles(profiles) }
     }
 
     fun refreshCacheStats() {
@@ -1443,27 +1618,12 @@ class CadenceShellViewModel(
     }
 
     fun playSearchPlaylist(playlist: UiPlaylist) {
-        if (playlist.tracks.isNotEmpty()) {
-            localState.update { it.copy(fallbackQueue = playlist.tracks, fallbackTrackIndex = 0) }
-            playbackConnection.playTracks(playlist.tracks, 0)
-            return
-        }
-        if (playlist.id.startsWith("audius_pl:") && !PlaybackPreferencesStore.state.value.offlineModeEnabled) {
-            viewModelScope.launch {
-                val tracks = catalogRepository.fetchPublicPlaylistTracks(playlist.id).getOrDefault(emptyList())
-                if (tracks.isNotEmpty()) {
-                    localState.update { state ->
-                        state.copy(
-                            searchPlaylists = state.searchPlaylists.map {
-                                if (it.id == playlist.id) it.copy(tracks = tracks) else it
-                            },
-                            fallbackQueue = tracks,
-                            fallbackTrackIndex = 0,
-                        )
-                    }
-                    playbackConnection.playTracks(tracks, 0)
-                }
-            }
+        val playableTracks = playlist.tracks.filterNot { it.isMetadataOnly }
+        if (playableTracks.isNotEmpty()) {
+            localState.update { it.copy(fallbackQueue = playableTracks, fallbackTrackIndex = 0) }
+            playbackConnection.playTracks(playableTracks, 0)
+        } else if (playlist.tracks.isNotEmpty()) {
+            notifyMetadataOnlyBlocked()
         }
     }
 
@@ -1742,6 +1902,10 @@ class CadenceShellViewModel(
 
     fun retryPlayback() {
         playbackConnection.retryCurrentTrack()
+    }
+
+    fun clearCacheAndRetryPlayback() {
+        playbackConnection.clearCacheAndRetryCurrentTrack()
     }
 
     fun dismissPlaybackError() {
@@ -2494,12 +2658,13 @@ class CadenceShellViewModel(
     }
 
     private fun updatePaletteAccent(artworkRes: Int) {
+        val safeArtworkRes = com.example.ui.model.ArtworkResResolver.sanitizeArtworkRes(artworkRes)
         viewModelScope.launch {
             val extracted = withContext(Dispatchers.Default) {
                 val options = BitmapFactory.Options().apply { inSampleSize = 4 }
                 val bitmap = BitmapFactory.decodeResource(
                     getApplication<Application>().resources,
-                    artworkRes,
+                    safeArtworkRes,
                     options,
                 ) ?: return@withContext Color(0xFF1A2638)
 
@@ -2608,13 +2773,36 @@ class CadenceShellViewModel(
         }
     }
 
+    private suspend fun fetchDataApiDiagnosticsInfo(): com.example.diagnostics.DataApiDiagnosticsInfo {
+        val prefs = PlaybackPreferencesStore.state.value
+        val baseUrl = prefs.backendBaseUrl.trim()
+        if (prefs.offlineModeEnabled) {
+            return com.example.diagnostics.DataApiDiagnosticsInfo.unreachable("Offline mode enabled")
+        }
+        if (baseUrl.isBlank()) {
+            return com.example.diagnostics.DataApiDiagnosticsInfo.unreachable("Backend URL not configured")
+        }
+        return catalogRepository.checkHealth(baseUrl).fold(
+            onSuccess = { health ->
+                com.example.diagnostics.DataApiDiagnosticsInfo.fromHealth(health)
+            },
+            onFailure = { err ->
+                com.example.diagnostics.DataApiDiagnosticsInfo.unreachable(
+                    err.message ?: "Unable to reach backend /v1/health",
+                )
+            },
+        )
+    }
+
     fun refreshDiagnosticsSnapshot() {
         viewModelScope.launch {
             val manifest = localState.value.extractorManifest ?: extractorRulesManager.currentManifest()
             val snapshot = withContext(Dispatchers.IO) {
+                val dataApiInfo = fetchDataApiDiagnosticsInfo()
                 DiagnosticsReportBuilder.collect(
                     context = getApplication(),
                     extractorRulesVersion = manifest.bundleVersion,
+                    dataApiStatus = dataApiInfo,
                 )
             }
             localState.update { it.copy(diagnosticsSnapshot = snapshot) }
@@ -2623,6 +2811,7 @@ class CadenceShellViewModel(
 
     fun clearDiagnosticsLogs() {
         CadenceDiagnosticsLog.clear()
+        com.example.diagnostics.PlaybackTrace.clear()
         refreshDiagnosticsSnapshot()
     }
 
@@ -2635,9 +2824,11 @@ class CadenceShellViewModel(
             val manifest = localState.value.extractorManifest ?: extractorRulesManager.currentManifest()
             val result = withContext(Dispatchers.IO) {
                 runCatching {
+                    val dataApiInfo = fetchDataApiDiagnosticsInfo()
                     val snapshot = DiagnosticsReportBuilder.collect(
                         context = getApplication(),
                         extractorRulesVersion = manifest.bundleVersion,
+                        dataApiStatus = dataApiInfo,
                     )
                     val bundleText = DiagnosticsReportBuilder.serializeBundleJson(snapshot)
                     val stream = contentResolver.openOutputStream(uri)

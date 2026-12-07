@@ -1,13 +1,42 @@
 from fastapi import APIRouter, Depends
 
 from app.config import Settings, get_settings
-from app.schemas.track import HealthResponse
+from app.dependencies import get_data_api_client
+from app.schemas.track import DataApiHealthStatus, DataApiQuotaEstimate, HealthResponse
+from app.services.youtube_data_api_client import YouTubeDataApiClient
 
 router = APIRouter(tags=["health"])
 
 
 @router.get("/health", response_model=HealthResponse, summary="Backend health check")
-async def health_check(settings: Settings = Depends(get_settings)) -> HealthResponse:
+async def health_check(
+    settings: Settings = Depends(get_settings),
+    data_api_client: YouTubeDataApiClient = Depends(get_data_api_client),
+) -> HealthResponse:
+    snap = await data_api_client.diagnostics_snapshot()
+    data_api_status = DataApiHealthStatus(
+        enabled=snap.enabled,
+        configured=snap.configured,
+        provider_status=snap.provider_status,  # type: ignore[arg-type]
+        circuit_state=snap.circuit_state.value,  # type: ignore[arg-type]
+        search_primary=snap.search_primary,  # type: ignore[arg-type]
+        quota_estimate=DataApiQuotaEstimate(
+            window_date_pt=snap.window_date_pt,
+            resets_at_utc=snap.resets_at_utc,
+            general_used=snap.general_used,
+            general_limit=snap.general_limit,
+            podcast_job_reserved=snap.podcast_job_reserved,
+            search_used=snap.search_used,
+            search_limit=snap.search_limit,
+            search_user_reserved=snap.search_user_reserved,
+        ),
+        last_error=snap.last_error,
+        last_error_code=snap.last_error_code,
+        last_error_at=snap.last_error_at,
+        metadata_oldest_age_seconds=snap.metadata_oldest_age_seconds,
+        metadata_newest_age_seconds=snap.metadata_newest_age_seconds,
+        cached_entries_count=snap.cached_entries_count,
+    )
     return HealthResponse(
         status="ok",
         service=settings.service_name,
@@ -16,4 +45,5 @@ async def health_check(settings: Settings = Depends(get_settings)) -> HealthResp
         music_filter_active=True,
         database_configured=bool(settings.database_url),
         redis_configured=bool(settings.redis_url),
+        data_api=data_api_status,
     )

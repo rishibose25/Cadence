@@ -1,8 +1,196 @@
 {
+  "$defs": {
+    "DataApiHealthStatus": {
+      "properties": {
+        "cached_entries_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Cached Entries Count",
+          "type": "integer"
+        },
+        "circuit_state": {
+          "default": "closed",
+          "enum": [
+            "closed",
+            "open_quota_exceeded",
+            "open_key_invalid",
+            "open_forbidden"
+          ],
+          "title": "Circuit State",
+          "type": "string"
+        },
+        "configured": {
+          "default": false,
+          "title": "Configured",
+          "type": "boolean"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Error"
+        },
+        "last_error_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Error At"
+        },
+        "last_error_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Error Code"
+        },
+        "metadata_newest_age_seconds": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metadata Newest Age Seconds"
+        },
+        "metadata_oldest_age_seconds": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metadata Oldest Age Seconds"
+        },
+        "provider_status": {
+          "default": "unconfigured",
+          "enum": [
+            "active",
+            "disabled",
+            "degraded_fallback",
+            "unconfigured"
+          ],
+          "title": "Provider Status",
+          "type": "string"
+        },
+        "quota_estimate": {
+          "$ref": "#/$defs/DataApiQuotaEstimate"
+        },
+        "search_primary": {
+          "default": "innertube",
+          "enum": [
+            "innertube",
+            "data_api"
+          ],
+          "title": "Search Primary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "enabled",
+        "quota_estimate"
+      ],
+      "title": "DataApiHealthStatus",
+      "type": "object"
+    },
+    "DataApiQuotaEstimate": {
+      "properties": {
+        "general_limit": {
+          "default": 10000,
+          "minimum": 0,
+          "title": "General Limit",
+          "type": "integer"
+        },
+        "general_used": {
+          "default": 0,
+          "minimum": 0,
+          "title": "General Used",
+          "type": "integer"
+        },
+        "podcast_job_reserved": {
+          "default": 1500,
+          "minimum": 0,
+          "title": "Podcast Job Reserved",
+          "type": "integer"
+        },
+        "resets_at_utc": {
+          "title": "Resets At Utc",
+          "type": "string"
+        },
+        "search_limit": {
+          "default": 100,
+          "minimum": 0,
+          "title": "Search Limit",
+          "type": "integer"
+        },
+        "search_used": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Search Used",
+          "type": "integer"
+        },
+        "search_user_reserved": {
+          "default": 80,
+          "minimum": 0,
+          "title": "Search User Reserved",
+          "type": "integer"
+        },
+        "window_date_pt": {
+          "title": "Window Date Pt",
+          "type": "string"
+        }
+      },
+      "required": [
+        "window_date_pt",
+        "resets_at_utc"
+      ],
+      "title": "DataApiQuotaEstimate",
+      "type": "object"
+    }
+  },
   "properties": {
     "contract_version": {
       "title": "Contract Version",
       "type": "string"
+    },
+    "data_api": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DataApiHealthStatus"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "database_configured": {
       "title": "Database Configured",
@@ -21,7 +209,10 @@
       "type": "string"
     },
     "status": {
-      "enum": ["ok", "degraded"],
+      "enum": [
+        "ok",
+        "degraded"
+      ],
       "title": "Status",
       "type": "string"
     },

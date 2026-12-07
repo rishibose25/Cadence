@@ -101,6 +101,45 @@ enum class EqPreset(val label: String, val serializedName: String) {
     }
 }
 
+@Serializable
+enum class Spatial8dDirection(val serializedName: String, val label: String) {
+    @SerialName("clockwise")
+    CLOCKWISE("clockwise", "Clockwise"),
+
+    @SerialName("counter_clockwise")
+    COUNTER_CLOCKWISE("counter_clockwise", "Counter-Clockwise");
+
+    companion object {
+        fun fromSerialized(value: String): Spatial8dDirection =
+            entries.firstOrNull {
+                it.serializedName.equals(value, ignoreCase = true) ||
+                    it.name.equals(value, ignoreCase = true)
+            } ?: CLOCKWISE
+    }
+}
+
+@Serializable
+enum class ReverbMode(val serializedName: String, val label: String, val nativeCode: Int) {
+    @SerialName("off")
+    OFF("off", "Off", 0),
+
+    @SerialName("room")
+    ROOM("room", "Room", 1),
+
+    @SerialName("hall")
+    HALL("hall", "Hall", 2);
+
+    companion object {
+        fun fromSerialized(value: String): ReverbMode =
+            entries.firstOrNull {
+                it.serializedName.equals(value, ignoreCase = true) ||
+                    it.name.equals(value, ignoreCase = true)
+            } ?: OFF
+    }
+}
+
+const val SPATIAL_8D_HEADPHONES_NOTE = "Headphones recommended for 8D spatial audio"
+
 data class DspSettings(
     val eqEnabled: Boolean = false,
     val eqPreset: EqPreset = EqPreset.FLAT,
@@ -114,30 +153,88 @@ data class DspSettings(
     val playbackSpeed: Float = 1.0f,
     val playbackPitch: Float = 1.0f,
     val spatial8dEnabled: Boolean = false,
-    val spatial8dIntensity: Float = Spatial8dConfig.DEFAULT_INTENSITY,
-    val spatial8dSpeedHz: Float = Spatial8dConfig.DEFAULT_SPEED_HZ,
+    val spatial8dIntensity: Float = 0.45f,
+    val spatial8dSpeedHz: Float = 1.0f / 14.0f,
+    val spatial8dPeriodSec: Float = 14.0f,
+    val spatial8dDirection: Spatial8dDirection = Spatial8dDirection.CLOCKWISE,
     val djModeEnabled: Boolean = false,
     val djTransitionDurationSeconds: Int = 6,
     val djBpmAwareEnabled: Boolean = true,
+    val effectsEnabled: Boolean = false,
+    val autoHeadroomEnabled: Boolean = true,
+    val limiterEnabled: Boolean = true,
+    val limiterCeilingDb: Float = -0.3f,
+    val useSystemEqualizer: Boolean = false,
+    // B3 Tier 1 & Tier 2 Effects
+    val stereoWidth: Float = 1.0f,
+    val balance: Float = 0.0f,
+    val reverbMode: ReverbMode = ReverbMode.OFF,
+    val reverbMix: Float = 0.22f,
+    val reverbRoomSize: Float = 0.55f,
+    val reverbDamping: Float = 0.45f,
+    val delayEnabled: Boolean = false,
+    val delayTimeMs: Float = 240f,
+    val delayFeedback: Float = 0.30f,
+    val delayMix: Float = 0.20f,
+    val delayPingPong: Boolean = true,
+    val voiceClarityEnabled: Boolean = false,
+    val voiceClarityAmount: Float = 0.60f,
+    val crossfeedEnabled: Boolean = false,
+    val crossfeedAmount: Float = 0.45f,
+    val loudnessEnhancerEnabled: Boolean = false,
+    val loudnessEnhancerDb: Float = 4.0f,
+    val systemSpatializerEnabled: Boolean = false,
 ) {
-    fun clamped(): DspSettings = copy(
-        bandGainsDb = List(10) { idx ->
-            bandGainsDb.getOrElse(idx) { 0f }.coerceIn(-12f, 12f)
-        },
-        bassBoostDb = bassBoostDb.coerceIn(0f, 12f),
-        preampDb = preampDb.coerceIn(-12f, 12f),
-        crossfadeSeconds = crossfadeSeconds.coerceIn(0, 12),
-        playbackSpeed = playbackSpeed.coerceIn(0.5f, 2.0f),
-        playbackPitch = playbackPitch.coerceIn(0.5f, 1.5f),
-        spatial8dIntensity = spatial8dIntensity.coerceIn(0f, 1f),
-        spatial8dSpeedHz = spatial8dSpeedHz.coerceIn(Spatial8dConfig.MIN_SPEED_HZ, Spatial8dConfig.MAX_SPEED_HZ),
-        djTransitionDurationSeconds = djTransitionDurationSeconds.coerceIn(2, 12),
-    )
+    fun clamped(): DspSettings {
+        val safePeriod = if (spatial8dPeriodSec.isFinite()) spatial8dPeriodSec.coerceIn(6.0f, 30.0f) else 14.0f
+        return copy(
+            bandGainsDb = List(10) { idx ->
+                bandGainsDb.getOrElse(idx) { 0f }.coerceIn(-12f, 12f)
+            },
+            bassBoostDb = if (bassBoostDb.isFinite()) bassBoostDb.coerceIn(0f, 12f) else 0f,
+            preampDb = if (preampDb.isFinite()) preampDb.coerceIn(-12f, 12f) else 0f,
+            crossfadeSeconds = crossfadeSeconds.coerceIn(0, 12),
+            playbackSpeed = if (playbackSpeed.isFinite()) playbackSpeed.coerceIn(0.5f, 2.0f) else 1.0f,
+            playbackPitch = if (playbackPitch.isFinite()) playbackPitch.coerceIn(0.5f, 1.5f) else 1.0f,
+            spatial8dIntensity = if (spatial8dIntensity.isFinite()) spatial8dIntensity.coerceIn(0f, 1f) else 0.45f,
+            spatial8dSpeedHz = if (spatial8dSpeedHz.isFinite()) {
+                spatial8dSpeedHz.coerceIn(Spatial8dConfig.MIN_SPEED_HZ, Spatial8dConfig.MAX_SPEED_HZ)
+            } else {
+                1.0f / safePeriod
+            },
+            spatial8dPeriodSec = safePeriod,
+            djTransitionDurationSeconds = djTransitionDurationSeconds.coerceIn(2, 12),
+            limiterCeilingDb = if (limiterCeilingDb.isFinite()) limiterCeilingDb.coerceIn(-6.0f, -0.05f) else -0.3f,
+            stereoWidth = if (stereoWidth.isFinite()) stereoWidth.coerceIn(0.0f, 2.0f) else 1.0f,
+            balance = if (balance.isFinite()) balance.coerceIn(-1.0f, 1.0f) else 0.0f,
+            reverbMix = if (reverbMix.isFinite()) reverbMix.coerceIn(0.0f, 0.65f) else 0.22f,
+            reverbRoomSize = if (reverbRoomSize.isFinite()) reverbRoomSize.coerceIn(0.15f, 0.92f) else 0.55f,
+            reverbDamping = if (reverbDamping.isFinite()) reverbDamping.coerceIn(0.05f, 0.90f) else 0.45f,
+            delayTimeMs = if (delayTimeMs.isFinite()) delayTimeMs.coerceIn(40.0f, 600.0f) else 240.0f,
+            delayFeedback = if (delayFeedback.isFinite()) delayFeedback.coerceIn(0.0f, 0.65f) else 0.30f,
+            delayMix = if (delayMix.isFinite()) delayMix.coerceIn(0.0f, 0.50f) else 0.20f,
+            voiceClarityAmount = if (voiceClarityAmount.isFinite()) voiceClarityAmount.coerceIn(0.0f, 1.0f) else 0.60f,
+            crossfeedAmount = if (crossfeedAmount.isFinite()) crossfeedAmount.coerceIn(0.0f, 1.0f) else 0.45f,
+            loudnessEnhancerDb = if (loudnessEnhancerDb.isFinite()) loudnessEnhancerDb.coerceIn(0.0f, 12.0f) else 4.0f,
+        )
+    }
+
+    fun hasAnyB3EffectActive(): Boolean =
+        spatial8dEnabled ||
+            reverbMode != ReverbMode.OFF ||
+            delayEnabled ||
+            kotlin.math.abs(stereoWidth - 1.0f) > 0.01f ||
+            kotlin.math.abs(balance) > 0.01f ||
+            voiceClarityEnabled ||
+            crossfeedEnabled ||
+            loudnessEnhancerEnabled
 
     fun resetSpatial8d(): DspSettings = copy(
         spatial8dEnabled = false,
-        spatial8dIntensity = Spatial8dConfig.DEFAULT_INTENSITY,
-        spatial8dSpeedHz = Spatial8dConfig.DEFAULT_SPEED_HZ,
+        spatial8dIntensity = 0.45f,
+        spatial8dSpeedHz = 1.0f / 14.0f,
+        spatial8dPeriodSec = 14.0f,
+        spatial8dDirection = Spatial8dDirection.CLOCKWISE,
     )
 
     fun resetDjMode(): DspSettings = copy(
@@ -148,7 +245,7 @@ data class DspSettings(
 }
 
 enum class AudioEngineRoute(val displayLabel: String) {
-    EXOPLAYER_STREAM("ExoPlayer · System EQ"),
+    EXOPLAYER_STREAM("ExoPlayer · Cadence DSP"),
     EXOPLAYER_LOCAL_FALLBACK("ExoPlayer · Local Preview"),
     RUST_SYMPHONIA_OBOE("Rust Symphonia → Oboe"),
 }
@@ -253,13 +350,15 @@ object QualityBadgeFormatter {
         viaRustOboe: Boolean,
         isBluetoothOutput: Boolean = false,
         transitionLabel: String? = null,
+        isProcessed: Boolean = false,
     ): String {
         val cleanCodec = codec.uppercase().ifBlank { "PCM" }
         val srcKhz = formatKhz(sourceSampleRateHz)
         val spec = if (bitsPerSample > 0) "$bitsPerSample/$srcKhz" else "${srcKhz}k"
 
-        // Bit-perfect USB DAC output is strictly gated to Android 14+ (API 34+) and never over Bluetooth.
-        val base = if (!isBluetoothOutput && apiLevel >= 34 && isLossless && isBitPerfectUsbActive && sourceSampleRateHz == outputSampleRateHz) {
+        // Bit-perfect USB DAC output is strictly gated to Android 14+ (API 34+),
+        // never over Bluetooth, and mutually exclusive with active DSP processing.
+        val base = if (!isProcessed && !isBluetoothOutput && apiLevel >= 34 && isLossless && isBitPerfectUsbActive && sourceSampleRateHz == outputSampleRateHz) {
             "$cleanCodec $spec · Bit-Perfect"
         } else if (outputSampleRateHz > 0 && sourceSampleRateHz != outputSampleRateHz) {
             val outKhz = formatKhz(outputSampleRateHz)
@@ -270,7 +369,8 @@ object QualityBadgeFormatter {
             "$cleanCodec ${srcKhz}k · Resampled"
         }
 
-        val withTransition = if (!transitionLabel.isNullOrBlank()) "$base · $transitionLabel" else base
+        val withProcessed = if (isProcessed) "$base · Processed" else base
+        val withTransition = if (!transitionLabel.isNullOrBlank()) "$withProcessed · $transitionLabel" else withProcessed
         return if (isBluetoothOutput) "$withTransition · Bluetooth (re-encoded)" else withTransition
     }
 
@@ -283,6 +383,7 @@ object QualityBadgeFormatter {
         transition: TransitionKind,
         isBluetoothOutput: Boolean,
         isTranscoded: Boolean = false,
+        isProcessed: Boolean = false,
     ): String {
         val cleanCodec = when {
             codec.equals("opus", ignoreCase = true) -> "Opus"
@@ -300,7 +401,17 @@ object QualityBadgeFormatter {
         }
         val head = if (detail.isNotEmpty()) "$cleanCodec $detail" else cleanCodec
         val state = if (isTranscoded) TransitionKind.TRANSCODED.label else transition.label
-        val core = "$head · $pathLabel · $state"
+        val sanitizedPath = if (isProcessed) {
+            pathLabel.replace("Bit-Perfect", "Processed", ignoreCase = true)
+        } else {
+            pathLabel
+        }
+        val processedSuffix = if (isProcessed && !sanitizedPath.contains("Processed", ignoreCase = true)) {
+            " · Processed"
+        } else {
+            ""
+        }
+        val core = "$head · $sanitizedPath$processedSuffix · $state"
         return if (isBluetoothOutput) "$core · Bluetooth (re-encoded)" else core
     }
 

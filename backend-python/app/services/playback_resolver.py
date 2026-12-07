@@ -562,6 +562,42 @@ class LicensedCatalogPlaybackAdapter:
                     error_message="Provider returned an already-expired playback descriptor.",
                 )
 
+        duration_val = selected_descriptor.get("duration_seconds", body.get("duration_seconds"))
+        duration_seconds = int(duration_val) if isinstance(duration_val, (int, float)) and duration_val > 0 else None
+        content_len_val = selected_descriptor.get("content_length_bytes", body.get("content_length_bytes"))
+        content_length_bytes = (
+            int(content_len_val)
+            if isinstance(content_len_val, (int, float)) and content_len_val > 0
+            else None
+        )
+        bitrate_val = selected_descriptor.get("bitrate_kbps")
+        bitrate_kbps = int(bitrate_val) if bitrate_val else None
+
+        if not self._descriptor_meets_duration_threshold(
+            metadata_duration_seconds=req.metadata_duration_seconds,
+            duration_seconds=duration_seconds,
+            content_length_bytes=content_length_bytes,
+            bitrate_kbps=bitrate_kbps,
+        ):
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                duration_seconds=duration_seconds,
+                content_length_bytes=content_length_bytes,
+                bitrate_kbps=bitrate_kbps,
+                offline_permitted=False,
+                error_code="preview_only",
+                error_message=(
+                    "Provider only supplied a preview or truncated stream shorter than 90% "
+                    "of the expected track duration."
+                ),
+            )
+
         mime_type = str(selected_descriptor.get("mime_type") or "").strip() or None
         codec = normalize_codec_name(
             mime_type,
@@ -569,8 +605,6 @@ class LicensedCatalogPlaybackAdapter:
         )
         sample_rate_val = selected_descriptor.get("sample_rate_hz")
         sample_rate_hz = int(sample_rate_val) if sample_rate_val else None
-        bitrate_val = selected_descriptor.get("bitrate_kbps")
-        bitrate_kbps = int(bitrate_val) if bitrate_val else None
         loudness_val = selected_descriptor.get("loudness_db", body.get("loudness_db"))
         loudness_db = float(loudness_val) if isinstance(loudness_val, (int, float)) else None
         offline_permitted = bool(
@@ -600,6 +634,8 @@ class LicensedCatalogPlaybackAdapter:
             codec=codec,
             sample_rate_hz=sample_rate_hz,
             bitrate_kbps=bitrate_kbps,
+            duration_seconds=duration_seconds,
+            content_length_bytes=content_length_bytes,
             loudness_db=loudness_db,
             quality=req.quality,
             expires_at_epoch_ms=expires_at_ms,
@@ -609,6 +645,29 @@ class LicensedCatalogPlaybackAdapter:
             transcode_source_codec=transcode_source_codec,
             accepted_codecs=list(req.accept_codecs),
         )
+
+    @staticmethod
+    def _descriptor_meets_duration_threshold(
+        *,
+        metadata_duration_seconds: int | None,
+        duration_seconds: int | None,
+        content_length_bytes: int | None,
+        bitrate_kbps: int | None,
+        min_ratio: float = 0.90,
+    ) -> bool:
+        if metadata_duration_seconds is None or metadata_duration_seconds < 15:
+            return True
+        if duration_seconds is not None and duration_seconds > 0:
+            return (duration_seconds / metadata_duration_seconds) >= min_ratio
+        if (
+            content_length_bytes is not None
+            and content_length_bytes > 0
+            and bitrate_kbps is not None
+            and bitrate_kbps > 0
+        ):
+            estimated_seconds = (content_length_bytes * 8.0) / (bitrate_kbps * 1000.0)
+            return (estimated_seconds / metadata_duration_seconds) >= min_ratio
+        return True
 
     @staticmethod
     def _select_format_descriptor(
@@ -625,6 +684,30 @@ class LicensedCatalogPlaybackAdapter:
         candidates = [fmt for fmt in raw_formats if isinstance(fmt, dict)]
         if not candidates:
             return body
+
+        # Prefer full-length candidates (>= 90% of metadata duration) over 30s previews.
+        full_length_candidates = [
+            fmt
+            for fmt in candidates
+            if LicensedCatalogPlaybackAdapter._descriptor_meets_duration_threshold(
+                metadata_duration_seconds=req.metadata_duration_seconds,
+                duration_seconds=(
+                    int(fmt["duration_seconds"])
+                    if isinstance(fmt.get("duration_seconds"), (int, float))
+                    and fmt["duration_seconds"] > 0
+                    else None
+                ),
+                content_length_bytes=(
+                    int(fmt["content_length_bytes"])
+                    if isinstance(fmt.get("content_length_bytes"), (int, float))
+                    and fmt["content_length_bytes"] > 0
+                    else None
+                ),
+                bitrate_kbps=int(fmt["bitrate_kbps"]) if fmt.get("bitrate_kbps") else None,
+            )
+        ]
+        if full_length_candidates:
+            candidates = full_length_candidates
 
         native_candidates = [fmt for fmt in candidates if not bool(fmt.get("is_transcoded", False))]
         pool = native_candidates if native_candidates else candidates

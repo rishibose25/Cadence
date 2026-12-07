@@ -27,12 +27,30 @@ object BackendClientFactory {
         sensitiveQueryRegex.replace(raw) { match -> "${match.groupValues[1]}[REDACTED]" }
 
     /**
-     * Single shared OkHttpClient pooled across Retrofit catalog requests and
-     * Media3 OkHttpDataSource streaming requests.
+     * Single shared OkHttpClient pooled across Retrofit catalog requests.
      */
     val sharedOkHttpClient: OkHttpClient by lazy {
         createOkHttpClient(isDebug = BuildConfig.DEBUG)
     }
+
+    /**
+     * Dedicated OkHttpClient for Media3 audio streaming and 3-hour podcasts:
+     * enforces connect + per-read idle timeouts only (callTimeout = 0 / disabled) so long
+     * continuous streams are never terminated by a total transfer deadline.
+     */
+    val streamingOkHttpClient: OkHttpClient by lazy {
+        createStreamingOkHttpClient()
+    }
+
+    fun createStreamingOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(true)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
 
     fun createOkHttpClient(isDebug: Boolean = BuildConfig.DEBUG): OkHttpClient {
         val builder = OkHttpClient.Builder()

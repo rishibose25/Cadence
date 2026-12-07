@@ -39,8 +39,8 @@ object CadenceDiagnosticsLog {
     private val sensitivePatterns = listOf(
         Regex("(?i)Bearer\\s+[A-Za-z0-9\\-._~+/]+=*") to "Bearer [REDACTED]",
         Regex("\\bAIza[0-9A-Za-z_\\-]{20,}\\b") to "[REDACTED_API_KEY]",
-        Regex("(?i)(api_sig|sk|api_secret|password|token|authorization|cookie|set-cookie|sapisid|psid|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-api-key|key-pair-id|policy)\\s*[=:]\\s*(?:(?:Bearer|Basic)\\s+)?[^\\s,&;\"]+") to "$1=[REDACTED]",
-        Regex("(?i)(sig|signature|lsig|s|n|ip|ipbits|ei|pot|po_token|expire|expires|auth|key)\\s*[=]\\s*[^\\s,&;\"]+") to "$1=[REDACTED]",
+        Regex("(?i)\\b(api_sig|sk|api_secret|password|token|authorization|cookie|set-cookie|sapisid|psid|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-api-key|key-pair-id|policy)\\s*[=:]\\s*(?:(?:Bearer|Basic)\\s+)?[^\\s,&;\"]+") to "$1=[REDACTED]",
+        Regex("(?i)\\b(sig|signature|lsig|s|n|ip|ipbits|ei|pot|po_token|expire|expires|auth|key)\\s*[=]\\s*[^\\s,&;\"]+") to "$1=[REDACTED]",
     )
 
     private val isoFormatter: DateTimeFormatter =

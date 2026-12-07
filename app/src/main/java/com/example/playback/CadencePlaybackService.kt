@@ -2,8 +2,10 @@ package com.example.playback
 
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -12,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -55,6 +58,7 @@ import com.example.data.local.PreferencesRepository
 import com.example.data.local.db.CadenceDatabase
 import com.example.data.remote.BackendClientFactory
 import com.example.diagnostics.CadenceDiagnosticsLog
+import com.example.diagnostics.PlaybackTrace
 import com.example.ui.model.RepeatMode
 import com.example.ui.model.SleepTimerMode
 import com.example.ui.model.SleepTimerState
@@ -101,6 +105,7 @@ class CadencePlaybackService : MediaLibraryService() {
     private var mediaLibrarySession: MediaLibrarySession? = null
 
     private val backoffPolicy = BackoffPolicy()
+    private val prematureEndGuard = PrematureEndGuard(backoffPolicy = backoffPolicy)
     private val djStateMachine = DjTransitionStateMachine()
     private var recoveryJob: Job? = null
     private var crossfadeMonitorJob: Job? = null
@@ -109,18 +114,52 @@ class CadencePlaybackService : MediaLibraryService() {
     private var sleepEndOfTrackActive = false
     private var activeRetryTrackId: String? = null
     private var retryAttemptsForTrack = 0
+    @Volatile
     private var currentTrackNeedsWifiLock = false
     private var hasCompletedInitialRestore = false
     private var audioManager: AudioManager? = null
     private var likedTrackIds: Set<String> = emptySet()
     private var cachedAutoCatalog: AndroidAutoCatalogData = AndroidAutoCatalogData()
     private var cachedDbPlaylists: List<UiPlaylist> = FakeCatalogRepository.playlists
+    @Volatile
     private var cachedDbTracks: List<UiTrack> = FakeCatalogRepository.tracks
+    private val metadataDurationMsByTrackId: MutableMap<String, Long> =
+        java.util.concurrent.ConcurrentHashMap<String, Long>().apply {
+            FakeCatalogRepository.tracks.forEach { track ->
+                if (track.durationSeconds > 0) {
+                    put(track.id, track.durationSeconds.toLong() * 1_000L)
+                }
+            }
+            FakeCatalogRepository.podcastEpisodes.forEach { episode ->
+                if (episode.durationSeconds > 0) {
+                    put(episode.id, episode.durationSeconds.toLong() * 1_000L)
+                }
+            }
+        }
     private var lastAppliedLockCoverSetting: Boolean? = null
     private var lastAppliedOutputDeviceId: Int? = Int.MIN_VALUE
     @Volatile
     private var lastResolvedCodec: String? = null
+    @Volatile
+    private var lastResolverNameByTrackId: MutableMap<String, String> = java.util.concurrent.ConcurrentHashMap()
+    @Volatile
+    private var excludedResolversByTrackId: MutableMap<String, Set<String>> = java.util.concurrent.ConcurrentHashMap()
+    @Volatile
+    private var forceRefreshTrackIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private var lastPreloadedTrackId: String? = null
+    @Volatile
+    private var screenReceiverRegistered = false
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_SCREEN_OFF) {
+                traceServiceLifecycle(
+                    event = if (action == Intent.ACTION_SCREEN_ON) "screen_on" else "screen_off",
+                )
+            }
+        }
+    }
 
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
@@ -151,9 +190,12 @@ class CadencePlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         CadenceDiagnosticsLog.init(applicationContext)
+        PlaybackTrace.init(applicationContext)
         CadenceDiagnosticsLog.info("Service", "CadencePlaybackService starting")
         streamResolver = StreamResolver(applicationContext)
         lockManager = PlaybackLockManager(applicationContext)
+        registerScreenStateReceiver()
+        traceServiceLifecycle("service_create")
         dspProcessor = CadenceDspAudioProcessor()
         systemEqController = SystemEqualizerController()
         libraryRepo = LibraryPersistenceRepository(CadenceDatabase.getInstance(applicationContext))
@@ -214,20 +256,26 @@ class CadencePlaybackService : MediaLibraryService() {
             },
         )
 
-        val httpFactory = OkHttpDataSource.Factory(BackendClientFactory.sharedOkHttpClient)
+        val rawHttpFactory = OkHttpDataSource.Factory(BackendClientFactory.streamingOkHttpClient)
             .setUserAgent("CadenceAndroid/0.1.0")
+        val httpFactory = TracingHttpDataSource.Factory(rawHttpFactory)
         val upstreamFactory = DefaultDataSource.Factory(this, httpFactory)
 
         val resolvingFactory = ResolvingDataSource.Factory(upstreamFactory) { dataSpec: DataSpec ->
             val trackId = streamResolver.extractTrackId(dataSpec.uri)
                 ?: return@Factory dataSpec
-            val forceRefresh = dataSpec.httpRequestHeaders["X-Cadence-Force-Refresh"] == "1"
+            val forceRefresh = dataSpec.httpRequestHeaders["X-Cadence-Force-Refresh"] == "1" ||
+                forceRefreshTrackIds.remove(trackId)
+            val excludedResolvers = excludedResolversByTrackId[trackId].orEmpty()
+            val knownDurationMs = lookupMetadataDurationMs(trackId)
             val resolved = try {
                 runBlocking(Dispatchers.IO) {
                     streamResolver.resolve(
                         trackId = trackId,
                         forceRefresh = forceRefresh,
                         preferredCodec = lastResolvedCodec,
+                        metadataDurationMs = knownDurationMs,
+                        excludedResolvers = excludedResolvers,
                     )
                 }
             } catch (mre: MediaResolutionException) {
@@ -238,6 +286,7 @@ class CadencePlaybackService : MediaLibraryService() {
                 throw IOException("Stream resolution failed for $trackId: ${t.message}", t)
             }
             resolved.codec?.let { lastResolvedCodec = it }
+            lastResolverNameByTrackId[trackId] = resolved.resolverName
             currentTrackNeedsWifiLock = resolved.engineRoute == AudioEngineRoute.EXOPLAYER_STREAM
             dspProcessor.setTrackLoudnessChain(
                 replayGainDb = null,
@@ -245,8 +294,11 @@ class CadencePlaybackService : MediaLibraryService() {
                 r128FallbackDb = null,
             )
             PlaybackStateBridge.reportResolvedStream(trackId, resolved)
+            val mergedHeaders = LinkedHashMap(dataSpec.httpRequestHeaders)
+            mergedHeaders.putIfAbsent(CacheManager.HEADER_CACHE_KEY, trackId)
             dataSpec.buildUpon()
                 .setUri(resolved.uri)
+                .setHttpRequestHeaders(mergedHeaders)
                 .build()
         }
 
@@ -294,8 +346,8 @@ class CadencePlaybackService : MediaLibraryService() {
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                10_000,
-                30_000,
+                15_000,
+                60_000,
                 1_500,
                 3_000,
             )
@@ -319,6 +371,7 @@ class CadencePlaybackService : MediaLibraryService() {
             PlaybackPreferencesStore.state.collectLatest { prefs ->
                 val dsp = prefs.dsp.clamped()
                 applyDspToActivePath(dsp)
+                updateNotificationCustomLayout()
 
                 if (lastAppliedLockCoverSetting != prefs.lockScreenCoverEnabled) {
                     lastAppliedLockCoverSetting = prefs.lockScreenCoverEnabled
@@ -356,7 +409,13 @@ class CadencePlaybackService : MediaLibraryService() {
 
         serviceScope.launch {
             libraryRepo.tracksFlow.collectLatest { dbTracks ->
-                cachedDbTracks = (dbTracks + FakeCatalogRepository.tracks).distinctBy { it.id }
+                val merged = (dbTracks + FakeCatalogRepository.tracks).distinctBy { it.id }
+                merged.forEach { track ->
+                    if (track.durationSeconds > 0) {
+                        metadataDurationMsByTrackId[track.id] = track.durationSeconds.toLong() * 1_000L
+                    }
+                }
+                cachedDbTracks = merged
                 rebuildAutoCatalog()
             }
         }
@@ -444,6 +503,11 @@ class CadencePlaybackService : MediaLibraryService() {
             serviceScope.launch(Dispatchers.Main.immediate) {
                 hasCompletedInitialRestore = true
                 if (restored != null && exoPlayer.mediaItemCount == 0 && restored.queue.isNotEmpty()) {
+                    restored.queue.forEach { track ->
+                        if (track.durationSeconds > 0) {
+                            metadataDurationMsByTrackId[track.id] = track.durationSeconds.toLong() * 1_000L
+                        }
+                    }
                     val items = restored.queue.map { track ->
                         MediaItemMapper.toMediaItem(track, streamResolver.buildVirtualUri(track.id))
                     }
@@ -487,6 +551,10 @@ class CadencePlaybackService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val keepPlaying = PlaybackPreferencesStore.state.value.keepPlayingOnTaskRemoved
+        traceServiceLifecycle(
+            event = "task_removed",
+            extra = mapOf("keep_playing_setting" to keepPlaying.toString()),
+        )
         val currentPlayer = mediaLibrarySession?.player
         if (!keepPlaying) {
             unifiedPlayer.pause()
@@ -504,19 +572,28 @@ class CadencePlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        traceServiceLifecycle("service_destroy")
+        unregisterScreenStateReceiver()
         CadenceDiagnosticsLog.info("Service", "CadencePlaybackService destroying")
         runCatching { networkMonitor.stop() }
         runCatching { audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback) }
-        runBlocking(Dispatchers.IO) {
-            runCatching {
-                val snap = collectQueueSnapshot(wasPlaying = false)
-                libraryRepo.persistQueue(
-                    tracks = snap.first,
-                    currentIndex = snap.second,
-                    positionMs = snap.third,
-                    repeatMode = currentRepeatMode(),
-                    wasPlaying = false,
-                )
+        val destroySnapshot = if (::exoPlayer.isInitialized && ::unifiedPlayer.isInitialized) {
+            runCatching { collectQueueSnapshot(wasPlaying = false) to currentRepeatMode() }.getOrNull()
+        } else {
+            null
+        }
+        if (destroySnapshot != null) {
+            runBlocking(Dispatchers.IO) {
+                runCatching {
+                    val (snap, repeatMode) = destroySnapshot
+                    libraryRepo.persistQueue(
+                        tracks = snap.first,
+                        currentIndex = snap.second,
+                        positionMs = snap.third,
+                        repeatMode = repeatMode,
+                        wasPlaying = false,
+                    )
+                }
             }
         }
         recoveryJob?.cancel()
@@ -528,6 +605,7 @@ class CadencePlaybackService : MediaLibraryService() {
         rustCoordinator.stop()
         lockManager.releaseAll()
         systemEqController.release()
+        dspProcessor.releaseNativeResources()
         serviceScope.cancel()
         mediaLibrarySession?.run {
             exoPlayer.removeListener(playerListener)
@@ -547,6 +625,19 @@ class CadencePlaybackService : MediaLibraryService() {
         PlaybackStateBridge.reportAudioOutputDevices(devices, preferredId)
         PlaybackStateBridge.reportCapabilitiesSummary(caps.outputPathSummary())
         PlaybackStateBridge.reportBluetoothOutputActive(caps.isBluetoothOutputActive)
+
+        val preferredDevice = AudioOutputCapabilities.findOutputDeviceById(applicationContext, preferredId)
+        val route = if (preferredDevice != null) {
+            AudioOutputProfileRoute.fromDeviceType(preferredDevice.type)
+        } else {
+            AudioOutputProfileRoute.fromCapabilities(caps)
+        }
+        val currentProfiles = PlaybackPreferencesStore.state.value.effectsProfiles
+        PlaybackPreferencesStore.applyPlaybackContext(
+            contentKind = currentProfiles.activeContentKind,
+            outputRoute = route,
+            podcastShowId = currentProfiles.activeShowId,
+        )
     }
 
     private fun applyPreferredAudioOutputDevice(deviceId: Int?) {
@@ -596,7 +687,16 @@ class CadencePlaybackService : MediaLibraryService() {
             .setIconResId(repeatIcon)
             .build()
 
-        return listOf(likeButton, repeatButton)
+        val effectsOn = PlaybackPreferencesStore.state.value.dsp.effectsEnabled
+        val effectsButton = CommandButton.Builder()
+            .setSessionCommand(SessionCommand(CMD_TOGGLE_EFFECTS, Bundle.EMPTY))
+            .setDisplayName(
+                getString(if (effectsOn) R.string.notif_action_effects_on else R.string.notif_action_effects_off),
+            )
+            .setIconResId(R.drawable.ic_notif_effects_eq)
+            .build()
+
+        return listOf(likeButton, repeatButton, effectsButton)
     }
 
     private fun updateNotificationCustomLayout() {
@@ -655,6 +755,11 @@ class CadencePlaybackService : MediaLibraryService() {
         persistenceTickerJob = serviceScope.launch {
             while (unifiedPlayer.isPlaying) {
                 delay(2_000L)
+                val activeId = exoPlayer.currentMediaItem?.mediaId
+                val currentPos = unifiedPlayer.currentPosition.coerceAtLeast(0L)
+                if (activeId != null) {
+                    prematureEndGuard.onPlaybackProgress(activeId, currentPos)
+                }
                 persistSnapshotNow(wasPlaying = true)
             }
         }
@@ -768,6 +873,11 @@ class CadencePlaybackService : MediaLibraryService() {
         if (abs(dsp.playbackSpeed - 1.0f) > 0.01f || abs(dsp.playbackPitch - 1.0f) > 0.01f) {
             return false
         }
+        // When user explicitly selects Android System Equalizer, route via ExoPlayer so
+        // system AudioEffect attaches uniformly without double-processing.
+        if (dsp.useSystemEqualizer) {
+            return false
+        }
         if (MediaItemMapper.isPodcastMediaItem(item)) {
             return false
         }
@@ -808,45 +918,106 @@ class CadencePlaybackService : MediaLibraryService() {
         if (result.isSuccess) {
             // Suspend system EQ while Rust/Oboe owns the path so EQ is never applied twice.
             systemEqController.suspendForExternalDsp(currentDsp.eqPreset)
-            reportCurrentEqStatus(currentDsp)
+            applyDspToActivePath(currentDsp)
         }
         return result.isSuccess
+    }
+
+    private fun applyExoPlayerAudioOffloadPolicy(disableOffload: Boolean) {
+        if (!::exoPlayer.isInitialized) return
+        val desiredMode = if (disableOffload) {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+        } else {
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+        }
+        val currentParams = exoPlayer.trackSelectionParameters
+        if (currentParams.audioOffloadPreferences.audioOffloadMode != desiredMode) {
+            val offloadPrefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                .setAudioOffloadMode(desiredMode)
+                .build()
+            exoPlayer.trackSelectionParameters = currentParams.buildUpon()
+                .setAudioOffloadPreferences(offloadPrefs)
+                .build()
+        }
     }
 
     private fun applyDspToActivePath(dsp: DspSettings) {
         val clamped = dsp.clamped()
         val currentTrackId = if (::exoPlayer.isInitialized) exoPlayer.currentMediaItem?.mediaId else null
         val effectsAllowed = AudioEffectsPolicy.areAudioEffectsAllowed(currentTrackId)
-        dspProcessor.setAudioEffectsBypassed(!effectsAllowed)
+
+        // If user switches to Android System Equalizer while Rust/Oboe is active, hand off to
+        // ExoPlayer cleanly so System Equalizer applies without double-processing.
+        if (clamped.useSystemEqualizer && rustCoordinator.isNativeActive) {
+            val resumePos = rustCoordinator.status.value.positionMs.coerceAtLeast(0L)
+            val shouldResume = rustCoordinator.status.value.isPlaying
+            rustCoordinator.stop()
+            exoPlayer.volume = 1f
+            exoPlayer.seekTo(resumePos)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = shouldResume
+        }
+
+        val decision = AudioProcessingPolicy.evaluate(
+            settings = clamped,
+            effectsAllowedForTrack = effectsAllowed,
+            isRustOboeActive = rustCoordinator.isNativeActive,
+        )
+
+        // Disable hardware audio offload whenever any effect is active so audio routes through
+        // CadenceDspAudioProcessor (never bypassing to offload HAL).
+        applyExoPlayerAudioOffloadPolicy(disableOffload = decision.disableAudioOffload)
+
         if (!effectsAllowed) {
             cancelActiveDjTransition()
-            systemEqController.applySettings(clamped.copy(eqEnabled = false))
-            reportCurrentEqStatus(clamped.copy(eqEnabled = false))
+            dspProcessor.setAudioEffectsBypassed(true)
+            systemEqController.suspendForExternalDsp(clamped.eqPreset)
+            PlaybackStateBridge.reportAudioProcessingState(false, decision.activeEngineOwner)
+            reportCurrentEqStatus(clamped.copy(eqEnabled = false), decision)
             return
         }
+
         if (rustCoordinator.isNativeActive) {
-            // Rust biquad EQ owns the active path; disable system EQ to avoid double-EQ.
+            // Rust Oboe callback owns cadence_dsp; bypass ExoPlayer processor & System EQ.
             systemEqController.suspendForExternalDsp(clamped.eqPreset)
+            dspProcessor.setAudioEffectsBypassed(true)
             rustCoordinator.updateDsp(clamped)
-            dspProcessor.updateDspSettings(clamped.copy(eqEnabled = false, spatial8dEnabled = false))
+        } else if (clamped.useSystemEqualizer) {
+            // Optional mutually-exclusive System Equalizer mode: bypass Cadence DSP completely.
+            dspProcessor.setAudioEffectsBypassed(true)
+            if (exoPlayer.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+                systemEqController.attachToSession(exoPlayer.audioSessionId, clamped)
+            } else {
+                systemEqController.applySettings(clamped)
+            }
+            rustCoordinator.updateDsp(clamped)
         } else {
-            // ExoPlayer path: CadenceDspAudioProcessor applies preamp/loudness/8D/limiter (no band EQ),
-            // while SystemEqualizerController maps the 10-band curve to Android AudioEffect EQ.
+            // Default unified Cadence DSP mode: ExoPlayer CadenceDspAudioProcessor (JNI/JVM)
+            // owns all 10-band EQ + auto-headroom + limiter + 8D; suspend System EQ to prevent double-EQ.
+            systemEqController.suspendForExternalDsp(clamped.eqPreset)
+            dspProcessor.setAudioEffectsBypassed(false)
             dspProcessor.updateDspSettings(clamped)
-            systemEqController.applySettings(clamped)
             rustCoordinator.updateDsp(clamped)
         }
-        reportCurrentEqStatus(clamped)
+
+        val backendLabel = when {
+            rustCoordinator.isNativeActive -> "Rust DSP (Oboe)"
+            clamped.useSystemEqualizer -> "System Equalizer"
+            else -> dspProcessor.activeBackendName
+        }
+        PlaybackStateBridge.reportAudioProcessingState(decision.isProcessed, backendLabel)
+        reportCurrentEqStatus(clamped, decision)
     }
 
-    private fun reportCurrentEqStatus(dsp: DspSettings) {
+    private fun reportCurrentEqStatus(dsp: DspSettings, decision: AudioProcessingDecision? = null) {
         val clamped = dsp.clamped()
-        val summary = if (!clamped.eqEnabled) {
-            "Equalizer Disabled"
-        } else if (rustCoordinator.isNativeActive) {
-            "Rust Biquad EQ Active (${clamped.eqPreset.label} · 10 bands)"
-        } else {
-            systemEqController.currentStatus.summaryLabel()
+        val summary = when {
+            clamped.useSystemEqualizer -> systemEqController.currentStatus.summaryLabel()
+            !clamped.eqEnabled && !clamped.effectsEnabled && clamped.bassBoostDb <= 0.05f -> "Effects Bypassed"
+            rustCoordinator.isNativeActive ->
+                "Rust DSP Active (${clamped.eqPreset.label} · 10 bands · Oboe)"
+            else ->
+                "${dspProcessor.activeBackendName} (${clamped.eqPreset.label} · 10 bands)"
         }
         PlaybackStateBridge.reportEqStatusSummary(summary)
     }
@@ -879,6 +1050,7 @@ class CadencePlaybackService : MediaLibraryService() {
         }
 
         override fun pause() {
+            prematureEndGuard.onUserAction()
             networkMonitor.clearNetworkPauseFlag()
             djStateMachine.onPause()
             dspProcessor.setCrossfadeEnvelopeGain(1f)
@@ -894,6 +1066,7 @@ class CadencePlaybackService : MediaLibraryService() {
         }
 
         override fun stop() {
+            prematureEndGuard.onUserAction()
             networkMonitor.clearNetworkPauseFlag()
             cancelActiveDjTransition()
             if (rustCoordinator.isNativeActive) {
@@ -906,8 +1079,10 @@ class CadencePlaybackService : MediaLibraryService() {
         }
 
         override fun seekTo(positionMs: Long) {
+            prematureEndGuard.onUserAction()
             djStateMachine.onUserSeek()
             dspProcessor.setCrossfadeEnvelopeGain(1f)
+            dspProcessor.flushDspState()
             if (rustCoordinator.isNativeActive) {
                 rustCoordinator.seekTo(positionMs)
             } else {
@@ -918,12 +1093,14 @@ class CadencePlaybackService : MediaLibraryService() {
         }
 
         override fun seekToNextMediaItem() {
+            prematureEndGuard.onUserAction()
             djStateMachine.onUserSkip()
             dspProcessor.setCrossfadeEnvelopeGain(1f)
             super.seekToNextMediaItem()
         }
 
         override fun seekToPreviousMediaItem() {
+            prematureEndGuard.onUserAction()
             djStateMachine.onUserSkip()
             dspProcessor.setCrossfadeEnvelopeGain(1f)
             super.seekToPreviousMediaItem()
@@ -968,23 +1145,73 @@ class CadencePlaybackService : MediaLibraryService() {
     private val playerListener = object : Player.Listener {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
             val dsp = PlaybackPreferencesStore.state.value.dsp.clamped()
-            if (rustCoordinator.isNativeActive) {
-                systemEqController.attachToSession(
-                    audioSessionId = audioSessionId,
-                    settings = dsp.copy(eqEnabled = false),
-                )
-            } else {
+            if (dsp.useSystemEqualizer && !rustCoordinator.isNativeActive) {
                 systemEqController.attachToSession(
                     audioSessionId = audioSessionId,
                     settings = dsp,
                 )
+            } else {
+                // Default Cadence DSP owns EQ; keep System Equalizer explicitly bypassed.
+                systemEqController.suspendForExternalDsp(dsp.eqPreset)
             }
             reportCurrentEqStatus(dsp)
         }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            val currentItem = exoPlayer.currentMediaItem
+            val durationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it >= 0L }
+            PlaybackTrace.recordPlayer(
+                event = "timeline_changed",
+                trackId = currentItem?.mediaId,
+                playbackState = playbackStateLabel(exoPlayer.playbackState),
+                timelineDurationMs = durationMs,
+                metadataDurationMs = currentItem?.mediaId?.let(::lookupMetadataDurationMs),
+                positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                extra = mapOf(
+                    "reason" to timelineChangeReasonLabel(reason),
+                    "window_count" to timeline.windowCount.toString(),
+                ),
+            )
             if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                 persistQueueAndSessionNow(wasPlaying = unifiedPlayer.isPlaying)
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            val currentItem = exoPlayer.currentMediaItem
+            PlaybackTrace.recordPlayer(
+                event = "position_discontinuity",
+                trackId = currentItem?.mediaId,
+                playbackState = playbackStateLabel(exoPlayer.playbackState),
+                timelineDurationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it >= 0L },
+                metadataDurationMs = currentItem?.mediaId?.let(::lookupMetadataDurationMs),
+                discontinuityReason = discontinuityReasonLabel(reason),
+                oldPositionMs = oldPosition.positionMs,
+                newPositionMs = newPosition.positionMs,
+                extra = mapOf(
+                    "old_index" to oldPosition.mediaItemIndex.toString(),
+                    "new_index" to newPosition.mediaItemIndex.toString(),
+                ),
+            )
+            // Guard against silent premature auto-skip when ExoPlayer hits an early EOF in a multi-item queue.
+            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION &&
+                oldPosition.mediaItemIndex != newPosition.mediaItemIndex &&
+                oldPosition.mediaItemIndex in 0 until exoPlayer.mediaItemCount
+            ) {
+                val previousItem = exoPlayer.getMediaItemAt(oldPosition.mediaItemIndex)
+                val previousTrackId = previousItem.mediaId
+                val previousKnownDurationMs = lookupMetadataDurationMs(previousTrackId)
+                handlePotentialPrematureEnd(
+                    trackId = previousTrackId,
+                    resumeIndex = oldPosition.mediaItemIndex,
+                    positionMs = oldPosition.positionMs.coerceAtLeast(0L),
+                    knownDurationMs = previousKnownDurationMs,
+                    triggerEvent = "auto_transition",
+                )
             }
         }
 
@@ -996,11 +1223,32 @@ class CadencePlaybackService : MediaLibraryService() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             djStateMachine.onTrackChanged()
             dspProcessor.setCrossfadeEnvelopeGain(1f)
+            dspProcessor.flushDspState()
             val id = mediaItem?.mediaId
-            dspProcessor.setAudioEffectsBypassed(!AudioEffectsPolicy.areAudioEffectsAllowed(id))
+            mediaItem?.let { item ->
+                val uiTrack = MediaItemMapper.toUiTrack(item)
+                if (uiTrack.durationSeconds > 0) {
+                    metadataDurationMsByTrackId[uiTrack.id] = uiTrack.durationSeconds.toLong() * 1_000L
+                }
+                val kind = if (uiTrack.isPodcastEpisode) {
+                    AudioProfileContentKind.PODCAST
+                } else {
+                    AudioProfileContentKind.MUSIC
+                }
+                val showId = if (uiTrack.isPodcastEpisode) uiTrack.albumId.takeIf { it.isNotBlank() } else null
+                val currentRoute = PlaybackPreferencesStore.state.value.effectsProfiles.activeOutputRoute
+                PlaybackPreferencesStore.applyPlaybackContext(
+                    contentKind = kind,
+                    outputRoute = currentRoute,
+                    podcastShowId = showId,
+                )
+            }
+            applyDspToActivePath(PlaybackPreferencesStore.state.value.dsp)
             if (id != activeRetryTrackId) {
                 activeRetryTrackId = id
                 retryAttemptsForTrack = 0
+                prematureEndGuard.onTrackChanged(id)
+                id?.let { excludedResolversByTrackId.remove(it) }
             }
             PlaybackStateBridge.clearError()
             updateNotificationCustomLayout()
@@ -1043,17 +1291,28 @@ class CadencePlaybackService : MediaLibraryService() {
                 lockManager.acquireForActivePlayback(needsNetworkWifiLock = currentTrackNeedsWifiLock)
                 if (exoPlayer.audioSessionId != C.AUDIO_SESSION_ID_UNSET && !rustCoordinator.isNativeActive) {
                     val dsp = PlaybackPreferencesStore.state.value.dsp.clamped()
-                    systemEqController.attachToSession(
-                        audioSessionId = exoPlayer.audioSessionId,
-                        settings = dsp,
-                    )
+                    if (dsp.useSystemEqualizer) {
+                        systemEqController.attachToSession(
+                            audioSessionId = exoPlayer.audioSessionId,
+                            settings = dsp,
+                        )
+                    } else {
+                        systemEqController.suspendForExternalDsp(dsp.eqPreset)
+                    }
                     reportCurrentEqStatus(dsp)
                 }
             } else {
-                if (!rustCoordinator.isNativeActive) {
+                // Keep WakeLock/WifiLock held during screen-off rebuffering while playWhenReady is true;
+                // release immediately on user pause, stop, idle, or ended states.
+                val bufferingInBackground = exoPlayer.playWhenReady &&
+                    exoPlayer.playbackState == Player.STATE_BUFFERING
+                if (!rustCoordinator.isNativeActive && !bufferingInBackground) {
                     lockManager.releaseAll()
                 }
             }
+            traceServiceLifecycle(
+                event = if (isPlaying) "playing_started" else "playing_stopped",
+            )
             startOrSyncCrossfadeMonitor(isPlaying)
             updatePositionPersistenceTicker(isPlaying)
             persistSnapshotNow(wasPlaying = isPlaying)
@@ -1061,6 +1320,44 @@ class CadencePlaybackService : MediaLibraryService() {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            val currentItem = exoPlayer.currentMediaItem
+            val trackId = currentItem?.mediaId
+            val timelineDurationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it >= 0L }
+            val metadataDurationMs = trackId?.let(::lookupMetadataDurationMs)
+            val positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val referenceDurationMs = maxOf(timelineDurationMs ?: 0L, metadataDurationMs ?: 0L)
+                .takeIf { it > 0L }
+            val remainingMs = referenceDurationMs?.let { (it - positionMs).coerceAtLeast(0L) }
+            PlaybackTrace.recordPlayer(
+                event = "state_changed",
+                trackId = trackId,
+                playbackState = playbackStateLabel(playbackState),
+                timelineDurationMs = timelineDurationMs,
+                metadataDurationMs = metadataDurationMs,
+                positionMs = positionMs,
+                remainingMs = remainingMs,
+                extra = mapOf(
+                    "play_when_ready" to exoPlayer.playWhenReady.toString(),
+                    "is_playing" to exoPlayer.isPlaying.toString(),
+                ),
+            )
+            if (playbackState == Player.STATE_BUFFERING && exoPlayer.playWhenReady && !rustCoordinator.isNativeActive) {
+                lockManager.acquireForActivePlayback(needsNetworkWifiLock = currentTrackNeedsWifiLock)
+            }
+            if (playbackState == Player.STATE_ENDED && trackId != null && !sleepEndOfTrackActive) {
+                val handledPremature = handlePotentialPrematureEnd(
+                    trackId = trackId,
+                    resumeIndex = exoPlayer.currentMediaItemIndex,
+                    positionMs = positionMs,
+                    knownDurationMs = referenceDurationMs,
+                    triggerEvent = "state_ended",
+                )
+                if (handledPremature) {
+                    traceServiceLifecycle(event = "state_ended_premature_recovery")
+                    syncWidgetState()
+                    return
+                }
+            }
             if (playbackState == Player.STATE_ENDED && sleepEndOfTrackActive) {
                 sleepEndOfTrackActive = false
                 PlaybackStateBridge.reportSleepTimer(SleepTimerState())
@@ -1071,12 +1368,26 @@ class CadencePlaybackService : MediaLibraryService() {
                     lockManager.releaseAll()
                 }
             }
+            traceServiceLifecycle(
+                event = "state_${playbackStateLabel(playbackState).lowercase()}",
+            )
             syncWidgetState()
         }
 
         override fun onPlayerError(error: PlaybackException) {
             val redactedMsg = BackendClientFactory.redactSensitiveUrl(error.message ?: "")
             CadenceDiagnosticsLog.error("Player", "Playback error ${error.errorCodeName}: $redactedMsg")
+            val errTrackId = exoPlayer.currentMediaItem?.mediaId
+            PlaybackTrace.recordPlayer(
+                event = "player_error",
+                trackId = errTrackId,
+                playbackState = playbackStateLabel(exoPlayer.playbackState),
+                timelineDurationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it >= 0L },
+                metadataDurationMs = errTrackId?.let(::lookupMetadataDurationMs),
+                positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                errorCode = error.errorCodeName,
+                errorMessage = "${error.cause?.javaClass?.simpleName ?: "PlaybackException"}: $redactedMsg",
+            )
             lockManager.releaseAll()
             persistSnapshotNow(wasPlaying = false)
             syncWidgetState(forcePlaying = false)
@@ -1120,6 +1431,157 @@ class CadencePlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun handlePotentialPrematureEnd(
+        trackId: String,
+        resumeIndex: Int,
+        positionMs: Long,
+        knownDurationMs: Long?,
+        triggerEvent: String,
+    ): Boolean {
+        val isSample = trackId.startsWith("sample:") || trackId.startsWith("sample_pod:")
+        val currentResolver = lastResolverNameByTrackId[trackId]
+        val hasAlternative = streamResolver.hasAlternativeResolver(trackId, currentResolver)
+        val decision = prematureEndGuard.evaluateEndedOrStopped(
+            trackId = trackId,
+            positionMs = positionMs,
+            knownDurationMs = knownDurationMs,
+            userInitiated = false,
+            hasFallbackResolver = hasAlternative,
+            isSampleFixture = isSample,
+        )
+        return when (decision) {
+            PrematureEndDecision.NormalEnd -> false
+
+            is PrematureEndDecision.RetrySameResolver -> {
+                val remainingMs = knownDurationMs?.let { (it - positionMs).coerceAtLeast(0L) }
+                PlaybackTrace.recordPlayer(
+                    event = "premature_end_retry",
+                    trackId = trackId,
+                    playbackState = playbackStateLabel(exoPlayer.playbackState),
+                    metadataDurationMs = knownDurationMs,
+                    positionMs = positionMs,
+                    remainingMs = remainingMs,
+                    extra = mapOf(
+                        "trigger" to triggerEvent,
+                        "attempt" to decision.attemptNumber.toString(),
+                        "delay_ms" to decision.delayMs.toString(),
+                        "clear_cache" to decision.clearCacheEntry.toString(),
+                        "resolver" to (currentResolver ?: "unknown"),
+                    ),
+                )
+                CadenceDiagnosticsLog.warn(
+                    "Player",
+                    "PrematureEnd detected on $trackId at ${positionMs}ms/${knownDurationMs ?: -1}ms; retry #${decision.attemptNumber} in ${decision.delayMs}ms",
+                )
+                PlaybackStateBridge.reportRetryAttempt(trackId, decision.attemptNumber)
+                schedulePrematureEndRecovery(
+                    trackId = trackId,
+                    resumeIndex = resumeIndex,
+                    resumePositionMs = decision.resumePositionMs,
+                    delayMs = decision.delayMs,
+                    clearCacheEntry = decision.clearCacheEntry,
+                    excludeCurrentResolver = false,
+                )
+                true
+            }
+
+            is PrematureEndDecision.FallbackNextResolver -> {
+                val remainingMs = knownDurationMs?.let { (it - positionMs).coerceAtLeast(0L) }
+                PlaybackTrace.recordPlayer(
+                    event = "premature_end_fallback",
+                    trackId = trackId,
+                    playbackState = playbackStateLabel(exoPlayer.playbackState),
+                    metadataDurationMs = knownDurationMs,
+                    positionMs = positionMs,
+                    remainingMs = remainingMs,
+                    extra = mapOf(
+                        "trigger" to triggerEvent,
+                        "excluded_resolver" to (currentResolver ?: "unknown"),
+                        "delay_ms" to decision.delayMs.toString(),
+                    ),
+                )
+                CadenceDiagnosticsLog.warn(
+                    "Player",
+                    "PrematureEnd retries exhausted on $trackId; falling back past resolver=${currentResolver ?: "unknown"}",
+                )
+                schedulePrematureEndRecovery(
+                    trackId = trackId,
+                    resumeIndex = resumeIndex,
+                    resumePositionMs = decision.resumePositionMs,
+                    delayMs = decision.delayMs,
+                    clearCacheEntry = decision.clearCacheEntry,
+                    excludeCurrentResolver = true,
+                )
+                true
+            }
+
+            is PrematureEndDecision.GiveUpWithError -> {
+                val remainingMs = (decision.knownDurationMs - decision.positionMs).coerceAtLeast(0L)
+                PlaybackTrace.recordPlayer(
+                    event = "premature_end_exhausted",
+                    trackId = trackId,
+                    playbackState = playbackStateLabel(exoPlayer.playbackState),
+                    metadataDurationMs = decision.knownDurationMs,
+                    positionMs = decision.positionMs,
+                    remainingMs = remainingMs,
+                    errorCode = "premature_end",
+                    errorMessage = decision.userMessage,
+                    extra = mapOf(
+                        "trigger" to triggerEvent,
+                        "attempts_used" to decision.attemptsUsed.toString(),
+                        "resolver" to (currentResolver ?: "unknown"),
+                    ),
+                )
+                CadenceDiagnosticsLog.error("Player", decision.userMessage)
+                exoPlayer.playWhenReady = false
+                lockManager.releaseAll()
+                PlaybackStateBridge.reportError(
+                    PlaybackError.PrematureEnd(
+                        trackId = trackId,
+                        positionMs = decision.positionMs,
+                        expectedDurationMs = decision.knownDurationMs,
+                        attemptsUsed = decision.attemptsUsed,
+                        userMessage = decision.userMessage,
+                    ),
+                )
+                true
+            }
+        }
+    }
+
+    private fun schedulePrematureEndRecovery(
+        trackId: String,
+        resumeIndex: Int,
+        resumePositionMs: Long,
+        delayMs: Long,
+        clearCacheEntry: Boolean,
+        excludeCurrentResolver: Boolean,
+    ) {
+        recoveryJob?.cancel()
+        recoveryJob = serviceScope.launch {
+            delay(delayMs)
+            if (clearCacheEntry) {
+                CacheManager.evictResource(cacheKey = trackId, trackId = trackId, reason = "premature_end_recovery")
+            }
+            if (excludeCurrentResolver) {
+                val prevResolver = lastResolverNameByTrackId[trackId]
+                if (!prevResolver.isNullOrBlank()) {
+                    val updated = excludedResolversByTrackId[trackId].orEmpty() + prevResolver
+                    excludedResolversByTrackId[trackId] = updated
+                }
+            }
+            forceRefreshTrackIds.add(trackId)
+            streamResolver.invalidate(trackId)
+            if (resumeIndex in 0 until exoPlayer.mediaItemCount &&
+                exoPlayer.getMediaItemAt(resumeIndex).mediaId == trackId
+            ) {
+                exoPlayer.seekTo(resumeIndex, resumePositionMs)
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            }
+        }
+    }
+
     private fun scheduleStreamRecovery(
         trackId: String,
         resumeIndex: Int,
@@ -1136,6 +1598,8 @@ class CadencePlaybackService : MediaLibraryService() {
         recoveryJob?.cancel()
         recoveryJob = serviceScope.launch {
             delay(backoffPolicy.delayForAttempt(attempt))
+            CacheManager.evictIfIncomplete(cacheKey = trackId, trackId = trackId, reason = "stream_recovery")
+            forceRefreshTrackIds.add(trackId)
             streamResolver.invalidate(trackId)
             val currentIndex = exoPlayer.currentMediaItemIndex
             if (currentIndex == resumeIndex && exoPlayer.currentMediaItem?.mediaId == trackId) {
@@ -1193,12 +1657,14 @@ class CadencePlaybackService : MediaLibraryService() {
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
                 .buildUpon()
                 .add(SessionCommand(CMD_RETRY_CURRENT_TRACK, Bundle.EMPTY))
+                .add(SessionCommand(CMD_CLEAR_CACHE_AND_RETRY, Bundle.EMPTY))
                 .add(SessionCommand(CMD_SET_SLEEP_TIMER, Bundle.EMPTY))
                 .add(SessionCommand(CMD_CANCEL_SLEEP_TIMER, Bundle.EMPTY))
                 .add(SessionCommand(CMD_TOGGLE_LIKE, Bundle.EMPTY))
                 .add(SessionCommand(CMD_CYCLE_REPEAT, Bundle.EMPTY))
                 .add(SessionCommand(CMD_SET_PREFERRED_OUTPUT_DEVICE, Bundle.EMPTY))
                 .add(SessionCommand(CMD_START_PLAYING_ON_LAUNCH, Bundle.EMPTY))
+                .add(SessionCommand(CMD_TOGGLE_EFFECTS, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -1216,7 +1682,37 @@ class CadencePlaybackService : MediaLibraryService() {
                     val item = exoPlayer.currentMediaItem
                     if (item != null) {
                         retryAttemptsForTrack = 0
+                        prematureEndGuard.resetForTrack(item.mediaId)
+                        excludedResolversByTrackId.remove(item.mediaId)
                         PlaybackStateBridge.clearError()
+                        CacheManager.evictIfIncomplete(
+                            cacheKey = item.mediaId,
+                            trackId = item.mediaId,
+                            reason = "retry_current_track",
+                        )
+                        forceRefreshTrackIds.add(item.mediaId)
+                        streamResolver.invalidate(item.mediaId)
+                        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        exoPlayer.seekTo(exoPlayer.currentMediaItemIndex, pos)
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = true
+                    }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                CMD_CLEAR_CACHE_AND_RETRY -> {
+                    val item = exoPlayer.currentMediaItem
+                    if (item != null) {
+                        retryAttemptsForTrack = 0
+                        prematureEndGuard.resetForTrack(item.mediaId)
+                        excludedResolversByTrackId.remove(item.mediaId)
+                        PlaybackStateBridge.clearError()
+                        CacheManager.evictResource(
+                            cacheKey = item.mediaId,
+                            trackId = item.mediaId,
+                            reason = "user_clear_cache_and_retry",
+                        )
+                        forceRefreshTrackIds.add(item.mediaId)
                         streamResolver.invalidate(item.mediaId)
                         val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                         exoPlayer.seekTo(exoPlayer.currentMediaItemIndex, pos)
@@ -1289,6 +1785,18 @@ class CadencePlaybackService : MediaLibraryService() {
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
 
+                CMD_TOGGLE_EFFECTS -> {
+                    val nowEnabled = PlaybackPreferencesStore.toggleEffectsMasterBypass()
+                    val updatedDsp = PlaybackPreferencesStore.state.value.dsp
+                    applyDspToActivePath(updatedDsp)
+                    serviceScope.launch(Dispatchers.IO) {
+                        PreferencesRepository(applicationContext).saveDspSettings(updatedDsp)
+                    }
+                    updateNotificationCustomLayout()
+                    CadenceDiagnosticsLog.info("DSP", "MediaSession custom action toggled effects=$nowEnabled")
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
                 else -> super.onCustomCommand(session, controller, customCommand, args)
             }
         }
@@ -1305,6 +1813,12 @@ class CadencePlaybackService : MediaLibraryService() {
                 virtualUriBuilder = { id -> streamResolver.buildVirtualUri(id) },
                 includeLockScreenCover = showCover,
             )
+            resolved.forEach { item ->
+                val secs = MediaItemMapper.toUiTrack(item).durationSeconds
+                if (secs > 0) {
+                    metadataDurationMsByTrackId[item.mediaId] = secs.toLong() * 1_000L
+                }
+            }
             return Futures.immediateFuture(resolved)
         }
 
@@ -1438,12 +1952,105 @@ class CadencePlaybackService : MediaLibraryService() {
         CadenceWidgetProvider.requestUpdate(applicationContext)
     }
 
-    private class RoutingCacheDataSource(
+    internal fun lookupMetadataDurationMs(trackId: String): Long? {
+        if (::exoPlayer.isInitialized && Looper.myLooper() == exoPlayer.applicationLooper) {
+            val current = exoPlayer.currentMediaItem
+            if (current?.mediaId == trackId) {
+                val secs = MediaItemMapper.toUiTrack(current).durationSeconds
+                if (secs > 0) {
+                    val durationMs = secs.toLong() * 1_000L
+                    metadataDurationMsByTrackId[trackId] = durationMs
+                    return durationMs
+                }
+            }
+        }
+        metadataDurationMsByTrackId[trackId]?.takeIf { it > 0L }?.let { return it }
+        val cachedTrack = cachedDbTracks.firstOrNull { it.id == trackId }
+        return cachedTrack?.durationSeconds?.takeIf { it > 0 }?.toLong()?.times(1_000L)
+    }
+
+    private fun registerScreenStateReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(screenStateReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        if (!screenReceiverRegistered) return
+        runCatching { unregisterReceiver(screenStateReceiver) }
+        screenReceiverRegistered = false
+    }
+
+    private fun traceServiceLifecycle(
+        event: String,
+        extra: Map<String, String> = emptyMap(),
+    ) {
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val screenInteractive = runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
+        val onPlayerThread = ::exoPlayer.isInitialized && Looper.myLooper() == exoPlayer.applicationLooper
+        val trackId = if (onPlayerThread) exoPlayer.currentMediaItem?.mediaId else null
+        val foregroundActive = if (onPlayerThread && ::unifiedPlayer.isInitialized) {
+            unifiedPlayer.isPlaying || unifiedPlayer.playWhenReady
+        } else {
+            false
+        }
+        PlaybackTrace.recordService(
+            event = event,
+            trackId = trackId,
+            screenInteractive = screenInteractive,
+            wakeLockHeld = if (::lockManager.isInitialized) lockManager.isWakeLockHeld() else false,
+            wifiLockHeld = if (::lockManager.isInitialized) lockManager.isWifiLockHeld() else false,
+            foregroundActive = foregroundActive,
+            extra = extra,
+        )
+    }
+
+    private fun playbackStateLabel(state: Int): String = when (state) {
+        Player.STATE_IDLE -> "IDLE"
+        Player.STATE_BUFFERING -> "BUFFERING"
+        Player.STATE_READY -> "READY"
+        Player.STATE_ENDED -> "ENDED"
+        else -> "STATE_$state"
+    }
+
+    private fun timelineChangeReasonLabel(reason: Int): String = when (reason) {
+        Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED -> "PLAYLIST_CHANGED"
+        Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE -> "SOURCE_UPDATE"
+        else -> "REASON_$reason"
+    }
+
+    private fun discontinuityReasonLabel(reason: Int): String = when (reason) {
+        Player.DISCONTINUITY_REASON_AUTO_TRANSITION -> "AUTO_TRANSITION"
+        Player.DISCONTINUITY_REASON_SEEK -> "SEEK"
+        Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT -> "SEEK_ADJUSTMENT"
+        Player.DISCONTINUITY_REASON_SKIP -> "SKIP"
+        Player.DISCONTINUITY_REASON_REMOVE -> "REMOVE"
+        Player.DISCONTINUITY_REASON_INTERNAL -> "INTERNAL"
+        else -> "REASON_$reason"
+    }
+
+    internal class RoutingCacheDataSource(
         private val streamResolver: StreamResolver,
         private val uncachedSource: DataSource,
         private val cachedSource: DataSource,
     ) : DataSource {
         private var activeSource: DataSource? = null
+        private var activeCacheKey: String? = null
+        private var activeTrackId: String? = null
+        private var activeUsedCache: Boolean = false
+        private var bytesServed: Long = 0L
+        private var sawEof: Boolean = false
 
         override fun addTransferListener(transferListener: TransferListener) {
             uncachedSource.addTransferListener(transferListener)
@@ -1454,20 +2061,60 @@ class CadencePlaybackService : MediaLibraryService() {
             val trackId = streamResolver.extractTrackId(dataSpec.uri)
             val isLocalOrOffline = trackId != null && (
                 trackId.startsWith("sample:") ||
+                    trackId.startsWith("sample_pod:") ||
                     trackId.startsWith("local:") ||
                     streamResolver.hasCompletedOfflineFile(trackId)
                 )
-            val chosen = if (isLocalOrOffline || dataSpec.uri.scheme == "file") {
-                uncachedSource
+            val useCache = !(isLocalOrOffline || dataSpec.uri.scheme == "file")
+            val chosen = if (useCache) cachedSource else uncachedSource
+            val cacheKey = dataSpec.httpRequestHeaders[CacheManager.HEADER_CACHE_KEY]
+                ?: trackId
+                ?: dataSpec.key
+            val specForOpen = if (useCache && trackId != null && !dataSpec.httpRequestHeaders.containsKey(CacheManager.HEADER_CACHE_KEY)) {
+                val headers = LinkedHashMap(dataSpec.httpRequestHeaders)
+                headers[CacheManager.HEADER_CACHE_KEY] = trackId
+                dataSpec.buildUpon().setHttpRequestHeaders(headers).build()
             } else {
-                cachedSource
+                dataSpec
             }
             activeSource = chosen
-            return chosen.open(dataSpec)
+            activeCacheKey = cacheKey
+            activeTrackId = trackId
+            activeUsedCache = useCache
+            bytesServed = 0L
+            sawEof = false
+
+            if (useCache && !cacheKey.isNullOrBlank()) {
+                // Never serve a stale partial/truncated cache entry on a fresh start (position == 0).
+                if (dataSpec.position == 0L) {
+                    CacheManager.evictIfIncomplete(
+                        cacheKey = cacheKey,
+                        trackId = trackId,
+                        reason = "evict_stale_partial_before_open",
+                    )
+                }
+                val pre = CacheManager.inspectCacheEntry(cacheKey)
+                PlaybackTrace.recordCache(
+                    event = "cache_open",
+                    trackId = trackId,
+                    cacheKey = cacheKey,
+                    spanCount = pre.spanCount,
+                    cachedBytes = pre.cachedBytes,
+                    expectedContentLengthBytes = pre.expectedContentLengthBytes,
+                    complete = pre.complete,
+                )
+            }
+            return chosen.open(specForOpen)
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-            return activeSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+            val readCount = activeSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+            if (readCount == C.RESULT_END_OF_INPUT) {
+                sawEof = true
+            } else if (readCount > 0) {
+                bytesServed += readCount.toLong()
+            }
+            return readCount
         }
 
         override fun getUri(): Uri? = activeSource?.uri
@@ -1479,7 +2126,32 @@ class CadencePlaybackService : MediaLibraryService() {
             try {
                 activeSource?.close()
             } finally {
+                if (activeUsedCache && !activeCacheKey.isNullOrBlank()) {
+                    val post = if (sawEof) {
+                        CacheManager.commitOrEvictOnEof(
+                            cacheKey = activeCacheKey!!,
+                            trackId = activeTrackId,
+                        )
+                    } else {
+                        CacheManager.inspectCacheEntry(activeCacheKey!!)
+                    }
+                    PlaybackTrace.recordCache(
+                        event = "cache_close",
+                        trackId = activeTrackId,
+                        cacheKey = activeCacheKey,
+                        spanCount = post.spanCount,
+                        cachedBytes = post.cachedBytes,
+                        expectedContentLengthBytes = post.expectedContentLengthBytes,
+                        complete = post.complete,
+                        bytesServed = bytesServed,
+                    )
+                }
                 activeSource = null
+                activeCacheKey = null
+                activeTrackId = null
+                activeUsedCache = false
+                bytesServed = 0L
+                sawEof = false
             }
         }
     }
@@ -1491,12 +2163,14 @@ class CadencePlaybackService : MediaLibraryService() {
         const val ROOT_ID = "cadence_root"
         const val NODE_QUICK_PICKS = "cadence_quick_picks"
         const val CMD_RETRY_CURRENT_TRACK = "com.example.cadence.CMD_RETRY_CURRENT_TRACK"
+        const val CMD_CLEAR_CACHE_AND_RETRY = "com.example.cadence.CMD_CLEAR_CACHE_AND_RETRY"
         const val CMD_SET_SLEEP_TIMER = "com.example.cadence.CMD_SET_SLEEP_TIMER"
         const val CMD_CANCEL_SLEEP_TIMER = "com.example.cadence.CMD_CANCEL_SLEEP_TIMER"
         const val CMD_TOGGLE_LIKE = "com.example.cadence.CMD_TOGGLE_LIKE"
         const val CMD_CYCLE_REPEAT = "com.example.cadence.CMD_CYCLE_REPEAT"
         const val CMD_SET_PREFERRED_OUTPUT_DEVICE = "com.example.cadence.CMD_SET_PREFERRED_OUTPUT_DEVICE"
         const val CMD_START_PLAYING_ON_LAUNCH = "com.example.cadence.CMD_START_PLAYING_ON_LAUNCH"
+        const val CMD_TOGGLE_EFFECTS = "com.example.cadence.CMD_TOGGLE_EFFECTS"
         const val EXTRA_TIMER_MINUTES = "timer_minutes"
         const val EXTRA_TIMER_END_OF_TRACK = "timer_end_of_track"
         const val EXTRA_OUTPUT_DEVICE_ID = "output_device_id"

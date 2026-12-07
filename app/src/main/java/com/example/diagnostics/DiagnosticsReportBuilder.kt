@@ -7,6 +7,8 @@ import android.os.Build
 import com.example.BuildConfig
 import com.example.core.ffi.NativeBridgeResult
 import com.example.core.ffi.RustCoreBridge
+import com.example.data.contract.DataApiHealthDto
+import com.example.data.contract.HealthResponseDto
 import com.example.playback.AudioEngineRoute
 import com.example.playback.AudioOutputCapabilities
 import com.example.playback.AudioOutputCapabilitiesSnapshot
@@ -20,6 +22,94 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+
+@Serializable
+data class DataApiDiagnosticsInfo(
+    @SerialName("backend_reachable")
+    val backendReachable: Boolean,
+    val enabled: Boolean = false,
+    val configured: Boolean = false,
+    @SerialName("provider_status")
+    val providerStatus: String = "unreachable",
+    @SerialName("circuit_state")
+    val circuitState: String = "unknown",
+    @SerialName("search_primary")
+    val searchPrimary: String = "innertube",
+    @SerialName("window_date_pt")
+    val windowDatePt: String? = null,
+    @SerialName("resets_at_utc")
+    val resetsAtUtc: String? = null,
+    @SerialName("general_used")
+    val generalUsed: Int = 0,
+    @SerialName("general_limit")
+    val generalLimit: Int = 10000,
+    @SerialName("podcast_job_reserved")
+    val podcastJobReserved: Int = 1500,
+    @SerialName("search_used")
+    val searchUsed: Int = 0,
+    @SerialName("search_limit")
+    val searchLimit: Int = 100,
+    @SerialName("search_user_reserved")
+    val searchUserReserved: Int = 80,
+    @SerialName("last_error")
+    val lastError: String? = null,
+    @SerialName("last_error_code")
+    val lastErrorCode: String? = null,
+    @SerialName("last_error_at")
+    val lastErrorAt: String? = null,
+    @SerialName("metadata_oldest_age_seconds")
+    val metadataOldestAgeSeconds: Long? = null,
+    @SerialName("metadata_newest_age_seconds")
+    val metadataNewestAgeSeconds: Long? = null,
+    @SerialName("cached_entries_count")
+    val cachedEntriesCount: Int = 0,
+) {
+    companion object {
+        fun fromHealth(health: HealthResponseDto): DataApiDiagnosticsInfo {
+            val api: DataApiHealthDto? = health.dataApi
+            if (api == null) {
+                return DataApiDiagnosticsInfo(
+                    backendReachable = true,
+                    enabled = false,
+                    configured = false,
+                    providerStatus = "unconfigured",
+                    circuitState = "closed",
+                )
+            }
+            return DataApiDiagnosticsInfo(
+                backendReachable = true,
+                enabled = api.enabled,
+                configured = api.configured,
+                providerStatus = api.providerStatus,
+                circuitState = api.circuitState,
+                searchPrimary = api.searchPrimary,
+                windowDatePt = api.quotaEstimate.windowDatePt,
+                resetsAtUtc = api.quotaEstimate.resetsAtUtc,
+                generalUsed = api.quotaEstimate.generalUsed,
+                generalLimit = api.quotaEstimate.generalLimit,
+                podcastJobReserved = api.quotaEstimate.podcastJobReserved,
+                searchUsed = api.quotaEstimate.searchUsed,
+                searchLimit = api.quotaEstimate.searchLimit,
+                searchUserReserved = api.quotaEstimate.searchUserReserved,
+                lastError = api.lastError?.let { CadenceDiagnosticsLog.redactSensitive(it) },
+                lastErrorCode = api.lastErrorCode,
+                lastErrorAt = api.lastErrorAt,
+                metadataOldestAgeSeconds = api.metadataOldestAgeSeconds,
+                metadataNewestAgeSeconds = api.metadataNewestAgeSeconds,
+                cachedEntriesCount = api.cachedEntriesCount,
+            )
+        }
+
+        fun unreachable(errorMessage: String?): DataApiDiagnosticsInfo = DataApiDiagnosticsInfo(
+            backendReachable = false,
+            enabled = false,
+            configured = false,
+            providerStatus = "unreachable",
+            circuitState = "unknown",
+            lastError = errorMessage?.let { CadenceDiagnosticsLog.redactSensitive(it) },
+        )
+    }
+}
 
 @Serializable
 data class AudioCodecDiagnostic(
@@ -100,6 +190,10 @@ data class DiagnosticsSnapshot(
     val audioDecoders: List<AudioCodecDiagnostic>,
     @SerialName("recent_logs")
     val recentLogs: List<String>,
+    @SerialName("playback_trace_events")
+    val playbackTraceEvents: List<PlaybackTraceEvent> = emptyList(),
+    @SerialName("data_api_status")
+    val dataApiStatus: DataApiDiagnosticsInfo? = null,
 )
 
 object DiagnosticsReportBuilder {
@@ -151,6 +245,7 @@ object DiagnosticsReportBuilder {
     fun collect(
         context: Context,
         extractorRulesVersion: Int,
+        dataApiStatus: DataApiDiagnosticsInfo? = null,
     ): DiagnosticsSnapshot {
         val appContext = context.applicationContext
         val caps: AudioOutputCapabilitiesSnapshot = AudioOutputCapabilities.inspect(appContext)
@@ -209,7 +304,19 @@ object DiagnosticsReportBuilder {
             rustInFlightDedupSupported = true,
             audioDecoders = inspectAudioDecoders(),
             recentLogs = logs,
+            playbackTraceEvents = PlaybackTrace.snapshot(),
+            dataApiStatus = dataApiStatus,
         )
+    }
+
+    fun formatAgeSeconds(seconds: Long?): String {
+        if (seconds == null) return "none"
+        return when {
+            seconds < 60L -> "${seconds}s"
+            seconds < 3600L -> "${seconds / 60L}m ${seconds % 60L}s"
+            seconds < 86400L -> "${seconds / 3600L}h ${(seconds % 3600L) / 60L}m"
+            else -> "${seconds / 86400L}d ${(seconds % 86400L) / 3600L}h"
+        }
     }
 
     fun serializeBundleJson(snapshot: DiagnosticsSnapshot): String {

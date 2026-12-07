@@ -14,7 +14,10 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
+cadence_crossfade = { package = "crossfade", path = "../crossfade" }
+dsp = { path = "../dsp" }
 extractor = { path = "../extractor" }
+jni.workspace = true
 rubato.workspace = true
 serde.workspace = true
 serde_json.workspace = true

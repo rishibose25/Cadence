@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/cadence-core",
+    "crates/crossfade",
+    "crates/dsp",
     "crates/extractor",
 ]
 
@@ -20,6 +22,7 @@ uniffi = { version = "0.28.3", features = ["cli"] }
 symphonia = { version = "0.5.4", features = ["all"] }
 rubato = "0.16.1"
 oboe = "0.6.1"
+jni = { version = "0.21.1", default-features = false }
 # Planned for later phases (local db / fuzzy matcher / sandboxed JS):
 # rusqlite = { version = "0.33.0", features = ["bundled"] }
 # strsim = "0.11.1"

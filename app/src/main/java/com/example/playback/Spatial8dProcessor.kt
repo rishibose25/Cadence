@@ -30,9 +30,9 @@ data class Spatial8dConfig(
     )
 
     companion object {
-        const val DEFAULT_INTENSITY = 0.55f
-        const val DEFAULT_SPEED_HZ = 0.18f
-        const val MIN_SPEED_HZ = 0.05f
+        const val DEFAULT_INTENSITY = 0.45f
+        const val DEFAULT_SPEED_HZ = 1.0f / 14.0f
+        const val MIN_SPEED_HZ = 1.0f / 30.0f
         const val MAX_SPEED_HZ = 1.00f
         private const val BYPASS_EPSILON = 0.001f
     }

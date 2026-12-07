@@ -9,10 +9,30 @@ import java.net.UnknownHostException
 sealed interface PlaybackError {
     val userMessage: String
     val canRetry: Boolean
+    val canClearCacheAndRetry: Boolean
+        get() = false
 
     data class StreamExpired(
         override val userMessage: String = "Stream URL expired and could not be refreshed.",
         override val canRetry: Boolean = true,
+        override val canClearCacheAndRetry: Boolean = true,
+    ) : PlaybackError
+
+    data class PreviewOnly(
+        val reportedDurationMs: Long? = null,
+        val expectedDurationMs: Long? = null,
+        override val userMessage: String = "Source only provided a short preview instead of the full audio item.",
+        override val canRetry: Boolean = false,
+    ) : PlaybackError
+
+    data class PrematureEnd(
+        val trackId: String,
+        val positionMs: Long,
+        val expectedDurationMs: Long,
+        val attemptsUsed: Int,
+        override val userMessage: String = "Playback ended unexpectedly before the end of the track.",
+        override val canRetry: Boolean = true,
+        override val canClearCacheAndRetry: Boolean = true,
     ) : PlaybackError
 
     data class NotAuthorized(
@@ -62,6 +82,7 @@ sealed interface PlaybackError {
         val detail: String = "",
         override val userMessage: String = "Audio decoder failed during playback.",
         override val canRetry: Boolean = true,
+        override val canClearCacheAndRetry: Boolean = true,
     ) : PlaybackError
 
     data class ProtectedContent(
@@ -73,6 +94,7 @@ sealed interface PlaybackError {
         val codeName: String,
         override val userMessage: String = "Playback failed ($codeName).",
         override val canRetry: Boolean = true,
+        override val canClearCacheAndRetry: Boolean = true,
     ) : PlaybackError
 }
 
@@ -109,6 +131,12 @@ object PlaybackErrorMapper {
 
     fun fromResolutionState(state: MediaResolutionState): PlaybackError? = when (state) {
         is MediaResolutionState.Ready -> null
+        is MediaResolutionState.PreviewOnly -> PlaybackError.PreviewOnly(
+            reportedDurationMs = state.reportedDurationMs,
+            expectedDurationMs = state.metadataDurationMs,
+            userMessage = state.message,
+            canRetry = false,
+        )
         is MediaResolutionState.NotAuthorized -> PlaybackError.NotAuthorized(
             userMessage = state.message,
             canRetry = false,

@@ -2,6 +2,7 @@ package com.example.widget
 
 import android.content.Context
 import com.example.R
+import com.example.ui.model.ArtworkResResolver
 
 data class WidgetPlaybackState(
     val trackId: String? = null,
@@ -44,14 +45,16 @@ object CadenceWidgetStateStore {
     fun load(context: Context): WidgetPlaybackState {
         val prefs = context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val trackId = prefs.getString(KEY_TRACK_ID, null)
+        val storedRes = prefs.getInt(KEY_ARTWORK_RES, R.drawable.ic_widget_music_note)
         return WidgetPlaybackState(
-            trackId = prefs.getString(KEY_TRACK_ID, null),
+            trackId = trackId,
             title = prefs.getString(KEY_TITLE, "").orEmpty(),
             artist = prefs.getString(KEY_ARTIST, "").orEmpty(),
             albumTitle = prefs.getString(KEY_ALBUM, "").orEmpty(),
             qualityLabel = prefs.getString(KEY_QUALITY, "").orEmpty(),
             isPlaying = prefs.getBoolean(KEY_IS_PLAYING, false),
-            artworkRes = prefs.getInt(KEY_ARTWORK_RES, R.drawable.ic_widget_music_note),
+            artworkRes = ArtworkResResolver.resolveWidgetArtwork(trackId, storedRes),
         )
     }
 

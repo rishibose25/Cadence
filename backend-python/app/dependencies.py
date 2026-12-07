@@ -7,6 +7,7 @@ from app.db.session import BackendStorage
 from app.services.catalog_source import CatalogSource
 from app.services.playback_resolver import PlaybackResolutionPipeline
 from app.services.providers import ProviderCatalogAdapter
+from app.services.youtube_data_api_client import YouTubeDataApiClient
 
 
 def get_catalog_source(settings: Settings = Depends(get_settings)) -> CatalogSource:
@@ -39,3 +40,19 @@ def get_playback_pipeline(
 
 def get_storage(request: Request) -> BackendStorage | None:
     return getattr(request.app.state, "storage", None)
+
+
+def get_data_api_client(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> YouTubeDataApiClient:
+    existing: YouTubeDataApiClient | None = getattr(request.app.state, "data_api_client", None)
+    if existing is not None:
+        return existing
+    storage = get_storage(request)
+    client = YouTubeDataApiClient(
+        settings=settings,
+        redis_client=storage.redis if storage is not None else None,
+    )
+    request.app.state.data_api_client = client
+    return client

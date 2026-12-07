@@ -139,6 +139,7 @@ class PlaybackResolutionRequest(BaseModel):
     accept_codecs: list[str] = Field(default_factory=list)
     allow_transcode: bool = False
     preferred_codec: str | None = None
+    metadata_duration_seconds: int | None = Field(default=None, ge=0)
 
 
 class PlaybackRefreshRequest(BaseModel):
@@ -172,6 +173,8 @@ class PlaybackResolution(BaseModel):
     codec: str | None = None
     sample_rate_hz: int | None = None
     bitrate_kbps: int | None = None
+    duration_seconds: int | None = Field(default=None, ge=0)
+    content_length_bytes: int | None = Field(default=None, ge=0)
     loudness_db: float | None = None
     quality: StreamQuality = StreamQuality.HIGH
     expires_at_epoch_ms: int | None = None
@@ -210,6 +213,32 @@ class StreamResolution(BaseModel):
     schema_version: str = CONTRACT_VERSION
 
 
+class DataApiQuotaEstimate(BaseModel):
+    window_date_pt: str
+    resets_at_utc: str
+    general_used: int = Field(default=0, ge=0)
+    general_limit: int = Field(default=10000, ge=0)
+    podcast_job_reserved: int = Field(default=1500, ge=0)
+    search_used: int = Field(default=0, ge=0)
+    search_limit: int = Field(default=100, ge=0)
+    search_user_reserved: int = Field(default=80, ge=0)
+
+
+class DataApiHealthStatus(BaseModel):
+    enabled: bool
+    configured: bool = False
+    provider_status: Literal["active", "disabled", "degraded_fallback", "unconfigured"] = "unconfigured"
+    circuit_state: Literal["closed", "open_quota_exceeded", "open_key_invalid", "open_forbidden"] = "closed"
+    search_primary: Literal["innertube", "data_api"] = "innertube"
+    quota_estimate: DataApiQuotaEstimate
+    last_error: str | None = None
+    last_error_code: str | None = None
+    last_error_at: str | None = None
+    metadata_oldest_age_seconds: int | None = Field(default=None, ge=0)
+    metadata_newest_age_seconds: int | None = Field(default=None, ge=0)
+    cached_entries_count: int = Field(default=0, ge=0)
+
+
 class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"]
     service: str
@@ -218,6 +247,7 @@ class HealthResponse(BaseModel):
     music_filter_active: bool
     database_configured: bool
     redis_configured: bool
+    data_api: DataApiHealthStatus | None = None
 
 
 class PodcastEpisode(BaseModel):

@@ -15,6 +15,8 @@ data class AuthorizedStreamDescriptor(
     val mimeType: String? = null,
     val bitrateKbps: Int? = null,
     val offlinePermitted: Boolean = false,
+    val durationSeconds: Int? = null,
+    val contentLengthBytes: Long? = null,
 )
 
 /**

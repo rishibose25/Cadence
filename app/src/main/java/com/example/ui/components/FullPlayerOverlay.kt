@@ -160,6 +160,7 @@ fun FullPlayerOverlay(
     onOpenTrackDetail: (String) -> Unit,
     onOpenArtist: (String) -> Unit,
     onRetryPlayback: () -> Unit,
+    onClearCacheAndRetryPlayback: () -> Unit = onRetryPlayback,
     onDismissError: () -> Unit,
     onToggleEq: (Boolean) -> Unit,
     onSelectEqPreset: (EqPreset) -> Unit,
@@ -190,6 +191,8 @@ fun FullPlayerOverlay(
     hasSelectedOutputDevice: Boolean = false,
     onOpenOutputPicker: () -> Unit = {},
     eqStatusSummary: String = "",
+    effectsProfiles: com.example.playback.AudioEffectsProfileState = com.example.playback.AudioEffectsProfileState(),
+    effectsCallbacks: EffectsSheetCallbacks? = null,
     modifier: Modifier = Modifier,
 ) {
     BackHandler {
@@ -341,7 +344,14 @@ fun FullPlayerOverlay(
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.weight(1f),
                         )
-                        if (playbackError.canRetry) {
+                        if (playbackError.canClearCacheAndRetry) {
+                            TextButton(
+                                onClick = onClearCacheAndRetryPlayback,
+                                modifier = Modifier.testTag("full_player_clear_cache_retry_button"),
+                            ) {
+                                Text(stringResource(R.string.action_clear_cache_retry))
+                            }
+                        } else if (playbackError.canRetry) {
                             TextButton(
                                 onClick = onRetryPlayback,
                                 modifier = Modifier.testTag("full_player_retry_button"),
@@ -829,44 +839,56 @@ fun FullPlayerOverlay(
 
         if (isDspSheetOpen) {
             BackHandler { onToggleDspSheet(false) }
+            val resolvedCallbacks = effectsCallbacks ?: EffectsSheetCallbacks(
+                onToggleEq = onToggleEq,
+                onSelectPreset = onSelectEqPreset,
+                onBandGainChange = onEqBandGainChange,
+                onBassBoostChange = onBassBoostChange,
+                onPreampChange = onPreampChange,
+                onToggleGapless = onToggleGapless,
+                onCrossfadeChange = onCrossfadeChange,
+                onToggleLoudnessNorm = onToggleLoudnessNorm,
+                onToggleBitPerfect = onToggleBitPerfectUsb,
+                onToggleAutoplay = onToggleAutoplay,
+                onSpeedChange = onSpeedChange,
+                onPitchChange = onPitchChange,
+                onResetSpeedPitch = onResetSpeedPitch,
+                onToggleSpatial8d = onToggleSpatial8d,
+                onSpatial8dIntensityChange = onSpatial8dIntensityChange,
+                onResetSpatial8d = onResetSpatial8d,
+                onToggleDjMode = onToggleDjMode,
+                onDjDurationChange = onDjDurationChange,
+                onToggleDjBpmAware = onToggleDjBpmAware,
+                onResetDjMode = onResetDjMode,
+                onOpenOutputPicker = {
+                    onToggleDspSheet(false)
+                    onOpenOutputPicker()
+                },
+            )
             ModalBottomSheet(
                 onDismissRequest = { onToggleDspSheet(false) },
                 containerColor = MaterialTheme.colorScheme.surface,
             ) {
-                DspQuickSheetContent(
+                FullPlayerEffectsSheet(
                     dsp = dspSettings,
+                    profiles = effectsProfiles,
                     activeRoute = activeEngineRoute,
                     activeQualityLabel = activeQualityLabel.ifBlank { track.qualityLabel },
                     capabilities = audioCapabilities,
-                    onToggleEq = onToggleEq,
-                    onSelectPreset = onSelectEqPreset,
-                    onBandGainChange = onEqBandGainChange,
-                    onBassBoostChange = onBassBoostChange,
-                    onPreampChange = onPreampChange,
-                    onToggleGapless = onToggleGapless,
-                    onCrossfadeChange = onCrossfadeChange,
-                    onToggleLoudnessNorm = onToggleLoudnessNorm,
-                    onToggleBitPerfect = onToggleBitPerfectUsb,
+                    callbacks = resolvedCallbacks.copy(
+                        onOpenOutputPicker = {
+                            onToggleDspSheet(false)
+                            onOpenOutputPicker()
+                        },
+                    ),
                     autoplayEnabled = autoplayEnabled,
-                    onToggleAutoplay = onToggleAutoplay,
-                    onSpeedChange = onSpeedChange,
-                    onPitchChange = onPitchChange,
-                    onResetSpeedPitch = onResetSpeedPitch,
-                    onToggleSpatial8d = onToggleSpatial8d,
-                    onSpatial8dIntensityChange = onSpatial8dIntensityChange,
-                    onSpatial8dSpeedChange = onSpatial8dSpeedChange,
-                    onResetSpatial8d = onResetSpatial8d,
-                    onToggleDjMode = onToggleDjMode,
-                    onDjDurationChange = onDjDurationChange,
-                    onToggleDjBpmAware = onToggleDjBpmAware,
-                    onResetDjMode = onResetDjMode,
                     effectsDisabled = isMetadataOnly,
+                    isPodcastEpisode = track.isPodcastEpisode,
+                    currentShowId = track.albumId.takeIf { track.isPodcastEpisode && it.isNotBlank() },
+                    currentShowTitle = if (track.isPodcastEpisode) track.albumTitle else "",
                     activeOutputDeviceLabel = activeOutputDeviceLabel,
-                    onOpenOutputPicker = {
-                        onToggleDspSheet(false)
-                        onOpenOutputPicker()
-                    },
                     eqStatusSummary = eqStatusSummary,
+                    reducedMotion = reducedMotion,
                 )
             }
         }

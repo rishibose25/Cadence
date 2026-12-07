@@ -20,6 +20,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+analysis = [
+    # Permissive / LGPL-2.1-dynamic stack compatible with GPL-3.0-or-later and commercial builds.
+    # Avoids AGPL (essentia) and non-commercial pretrained models (madmom).
+    # Verify exact patch versions against PyPI in CI before locking.
+    "numpy>=1.26.4,<3.0",
+    "scipy>=1.13.0,<2.0",
+    "soundfile>=0.12.1,<1.0",
+    "pyloudnorm>=0.1.1,<1.0",
+    "librosa>=0.10.2,<1.0",
+    "jsonschema>=4.23.0,<5.0",
+]
 dev = [
     "pytest==8.3.4",
     "pytest-asyncio==0.25.3",

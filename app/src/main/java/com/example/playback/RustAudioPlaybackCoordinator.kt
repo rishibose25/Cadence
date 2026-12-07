@@ -117,6 +117,16 @@ class RustAudioPlaybackCoordinator(
 
     fun updateDsp(settings: DspSettings) {
         lastDspSettings = settings.clamped()
+        val decision = AudioProcessingPolicy.evaluate(
+            settings = lastDspSettings,
+            effectsAllowedForTrack = true,
+            isRustOboeActive = isNativeActive,
+        )
+        if (decision.isProcessed && activeUsbDevice != null) {
+            // Bit-perfect mode and active DSP processing are strictly mutually exclusive.
+            AudioOutputCapabilities.clearBitPerfectUsbMixer(context, activeUsbDevice)
+            activeUsbDevice = null
+        }
         if (isRustEngineAvailable()) {
             val effective = if (isDuckedByFocus) {
                 lastDspSettings.copy(preampDb = (lastDspSettings.preampDb - 9f).coerceAtLeast(-12f))
@@ -148,8 +158,14 @@ class RustAudioPlaybackCoordinator(
 
         val caps = AudioOutputCapabilities.inspect(context)
         val probeMeta = RustCoreBridge.probeAudioFile(filePath).getOrNull()
+        val policyDecision = AudioProcessingPolicy.evaluate(
+            settings = lastDspSettings,
+            effectsAllowedForTrack = true,
+            isRustOboeActive = true,
+            trackLoudnessOffsetDb = probeMeta?.replayGainDb ?: 0f,
+        )
         val (bitPerfectApplied, usbDevice) = if (
-            dspSettings.bitPerfectUsbRequested &&
+            policyDecision.allowBitPerfectUsb &&
             !caps.isBluetoothOutputActive &&
             probeMeta != null &&
             probeMeta.isLossless
@@ -170,7 +186,7 @@ class RustAudioPlaybackCoordinator(
             caps.hardwareSampleRateHz
         }
 
-        RustCoreBridge.updateDsp(dspSettings)
+        RustCoreBridge.updateDsp(lastDspSettings)
 
         val result = RustCoreBridge.playLocalFile(
             trackId = trackId,

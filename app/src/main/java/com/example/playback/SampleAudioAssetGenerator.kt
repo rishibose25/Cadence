@@ -19,13 +19,24 @@ object SampleAudioAssetGenerator {
     private const val CHANNELS = 2
     private const val DURATION_SECONDS = 12
 
+    private const val EXPECTED_WAV_BYTES = 44L + (SAMPLE_RATE * DURATION_SECONDS * CHANNELS * 2).toLong()
+
+    @Synchronized
     fun ensureSampleAudioUri(context: Context, trackId: String): Uri {
         val dir = File(context.filesDir, "sample_audio").apply { mkdirs() }
         val safeName = trackId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
         val file = File(dir, "$safeName.wav")
-        if (!file.exists() || file.length() < 1024L) {
+        if (!file.exists() || file.length() != EXPECTED_WAV_BYTES) {
             val rootHz = chordRootForTrack(trackId)
-            writeAmbientChordWav(file = file, rootHz = rootHz)
+            val tmpFile = File(dir, "$safeName.wav.tmp")
+            writeAmbientChordWav(file = tmpFile, rootHz = rootHz)
+            if (file.exists()) {
+                file.delete()
+            }
+            if (!tmpFile.renameTo(file)) {
+                tmpFile.copyTo(file, overwrite = true)
+                tmpFile.delete()
+            }
         }
         return Uri.fromFile(file)
     }

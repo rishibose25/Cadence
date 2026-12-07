@@ -230,6 +230,8 @@ data class PlaybackResolutionRequestDto(
     val allowTranscode: Boolean = false,
     @SerialName("preferred_codec")
     val preferredCodec: String? = null,
+    @SerialName("metadata_duration_seconds")
+    val metadataDurationSeconds: Int? = null,
 )
 
 @Serializable
@@ -255,6 +257,10 @@ data class PlaybackResolutionDto(
     val sampleRateHz: Int? = null,
     @SerialName("bitrate_kbps")
     val bitrateKbps: Int? = null,
+    @SerialName("duration_seconds")
+    val durationSeconds: Int? = null,
+    @SerialName("content_length_bytes")
+    val contentLengthBytes: Long? = null,
     @SerialName("loudness_db")
     val loudnessDb: Float? = null,
     val quality: StreamQuality = StreamQuality.HIGH,
@@ -323,6 +329,52 @@ data class StreamResolutionDto(
 )
 
 @Serializable
+data class DataApiQuotaEstimateDto(
+    @SerialName("window_date_pt")
+    val windowDatePt: String,
+    @SerialName("resets_at_utc")
+    val resetsAtUtc: String,
+    @SerialName("general_used")
+    val generalUsed: Int = 0,
+    @SerialName("general_limit")
+    val generalLimit: Int = 10000,
+    @SerialName("podcast_job_reserved")
+    val podcastJobReserved: Int = 1500,
+    @SerialName("search_used")
+    val searchUsed: Int = 0,
+    @SerialName("search_limit")
+    val searchLimit: Int = 100,
+    @SerialName("search_user_reserved")
+    val searchUserReserved: Int = 80,
+)
+
+@Serializable
+data class DataApiHealthDto(
+    val enabled: Boolean,
+    val configured: Boolean = false,
+    @SerialName("provider_status")
+    val providerStatus: String = "unconfigured",
+    @SerialName("circuit_state")
+    val circuitState: String = "closed",
+    @SerialName("search_primary")
+    val searchPrimary: String = "innertube",
+    @SerialName("quota_estimate")
+    val quotaEstimate: DataApiQuotaEstimateDto,
+    @SerialName("last_error")
+    val lastError: String? = null,
+    @SerialName("last_error_code")
+    val lastErrorCode: String? = null,
+    @SerialName("last_error_at")
+    val lastErrorAt: String? = null,
+    @SerialName("metadata_oldest_age_seconds")
+    val metadataOldestAgeSeconds: Long? = null,
+    @SerialName("metadata_newest_age_seconds")
+    val metadataNewestAgeSeconds: Long? = null,
+    @SerialName("cached_entries_count")
+    val cachedEntriesCount: Int = 0,
+)
+
+@Serializable
 data class HealthResponseDto(
     val status: String,
     val service: String,
@@ -335,6 +387,8 @@ data class HealthResponseDto(
     val databaseConfigured: Boolean,
     @SerialName("redis_configured")
     val redisConfigured: Boolean,
+    @SerialName("data_api")
+    val dataApi: DataApiHealthDto? = null,
 )
 
 @Serializable

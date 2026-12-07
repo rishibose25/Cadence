@@ -47,8 +47,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,6 +74,8 @@ import com.example.playback.BatteryOptimizationHelper
 import com.example.playback.BatteryOptimizationStatus
 import com.example.playback.EqPreset
 import com.example.playback.ResolutionStrategy
+import com.example.playback.SpatializerMonitor
+import com.example.playback.StudioCrossfadeSettingsStore
 import com.example.ui.components.AudioOutputRouteCard
 import com.example.ui.components.DjTransitionsCard
 import com.example.ui.components.EqualizerDspCard
@@ -78,6 +83,7 @@ import com.example.ui.components.GaplessAndCrossfadeCard
 import com.example.ui.components.SideTabItem
 import com.example.ui.components.Spatial8dCard
 import com.example.ui.components.SpeedAndPitchCard
+import com.example.ui.components.StudioCrossfadeSettingsCard
 import com.example.ui.components.VerticalSideTabRail
 import com.example.ui.model.AnimatedClipMode
 import com.example.ui.model.ListeningStatsSnapshot
@@ -310,6 +316,28 @@ fun SettingsScreen(
                                 onToggleLoudnessNorm = onToggleLoudnessNorm,
                                 autoplayEnabled = uiState.autoplayEnabled,
                                 onToggleAutoplay = onToggleAutoplay,
+                            )
+                        }
+                        item {
+                            val settingsContext = LocalContext.current
+                            val studioSettings by StudioCrossfadeSettingsStore.state.collectAsState()
+                            val spatialMonitor = remember(settingsContext) {
+                                SpatializerMonitor(settingsContext)
+                            }
+                            val spatialDecision by spatialMonitor.decision.collectAsState()
+                            DisposableEffect(spatialMonitor) {
+                                spatialMonitor.startListening()
+                                onDispose { spatialMonitor.close() }
+                            }
+                            StudioCrossfadeSettingsCard(
+                                settings = studioSettings,
+                                spatialDecision = spatialDecision,
+                                onSettingsChange = { updated ->
+                                    StudioCrossfadeSettingsStore.set(updated)
+                                },
+                                onResetDefaults = {
+                                    StudioCrossfadeSettingsStore.resetDefaults()
+                                },
                             )
                         }
                         item {

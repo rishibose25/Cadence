@@ -1,7 +1,10 @@
+pub mod contracts;
+pub mod crossfade_bridge;
 pub mod decoder;
 pub mod dsp;
 pub mod engine;
 pub mod error;
+pub mod jni_dsp;
 pub mod lyrics;
 pub mod playlist;
 pub mod ringbuf;
@@ -14,6 +17,11 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+pub use contracts::{DataApiHealthStatus, DataApiQuotaEstimate, HealthResponseContract};
+pub use crossfade_bridge::{
+    FfiCrossfadeControl, FfiCrossfadeSettings, FfiCrossfadeTelemetry, FfiSpatialBusConfig,
+    FfiTransitionPlanRequest, FfiTransitionPlanSummary,
+};
 pub use dsp::{
     DjTransitionMode, DjTransitionPlan, EqPreset, RustDspConfig, Spatial8dConfig, TempoEstimate,
 };
@@ -133,6 +141,14 @@ pub fn engine_update_dsp(config: RustDspConfig) -> Result<(), CoreError> {
 }
 
 #[uniffi::export]
+pub fn dsp_compute_auto_headroom_db(config: RustDspConfig, sample_rate_hz: u32) -> f64 {
+    let sr = f64::from(sample_rate_hz.clamp(8_000, 384_000));
+    let snapshot = config.to_cadence_dsp_snapshot(0.0, false);
+    let coeffs = snapshot.design_eq_coeffs(sr);
+    snapshot.compute_auto_headroom_db(&coeffs, sr)
+}
+
+#[uniffi::export]
 pub fn engine_status() -> RustEngineStatusSnapshot {
     global_engine().status_snapshot()
 }
@@ -219,6 +235,40 @@ pub fn rust_plan_dj_transition(
     incoming_tempo: Option<TempoEstimate>,
 ) -> DjTransitionPlan {
     dsp::plan_dj_transition(requested_mode, duration_ms, outgoing_tempo, incoming_tempo)
+}
+
+#[uniffi::export]
+pub fn crossfade_update_settings(settings: FfiCrossfadeSettings) -> Result<(), CoreError> {
+    crossfade_bridge::global_crossfade_controller().update_settings(settings)
+}
+
+#[uniffi::export]
+pub fn crossfade_configure_spatial_bus(config: FfiSpatialBusConfig) -> Result<(), CoreError> {
+    crossfade_bridge::global_crossfade_controller().configure_spatial_bus(config)
+}
+
+#[uniffi::export]
+pub fn crossfade_submit_transition_hints_json(hints_json: String) -> Result<String, CoreError> {
+    crossfade_bridge::global_crossfade_controller().submit_hints_json(&hints_json)
+}
+
+#[uniffi::export]
+pub fn crossfade_plan_and_arm_transition(
+    request: FfiTransitionPlanRequest,
+) -> Result<FfiTransitionPlanSummary, CoreError> {
+    crossfade_bridge::global_crossfade_controller().plan_and_arm_transition(request)
+}
+
+#[uniffi::export]
+pub fn crossfade_send_control(
+    command: FfiCrossfadeControl,
+) -> Result<FfiCrossfadeTelemetry, CoreError> {
+    crossfade_bridge::global_crossfade_controller().send_control(command)
+}
+
+#[uniffi::export]
+pub fn crossfade_telemetry() -> Result<FfiCrossfadeTelemetry, CoreError> {
+    crossfade_bridge::global_crossfade_controller().telemetry()
 }
 
 #[derive(Debug, Deserialize)]
@@ -354,6 +404,71 @@ pub unsafe extern "C" fn cadence_engine_command_json(cmd_json_ptr: *const c_char
     let json = match result {
         Ok(snap) => serialize_or_error(&snap),
         Err(err) => error_json("engine_error", &err.to_string()),
+    };
+    to_raw_c_string(json)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum CrossfadeCAbiCommand {
+    UpdateSettings { settings: FfiCrossfadeSettings },
+    ConfigureSpatialBus { config: FfiSpatialBusConfig },
+    SubmitHints { hints_json: String },
+    PlanAndArm { request: FfiTransitionPlanRequest },
+    Control { command: FfiCrossfadeControl },
+    Telemetry,
+}
+
+/// C-ABI JSON fallback entrypoint for Studio Crossfade control-plane operations.
+/// Caller must release non-null pointers via `cadence_free_c_string`.
+#[no_mangle]
+pub unsafe extern "C" fn cadence_crossfade_command_json(
+    cmd_json_ptr: *const c_char,
+) -> *mut c_char {
+    let raw_cmd = match cstr_to_string(cmd_json_ptr) {
+        Ok(s) => s,
+        Err(err_json) => return to_raw_c_string(err_json),
+    };
+    let parsed: CrossfadeCAbiCommand = match serde_json::from_str(&raw_cmd) {
+        Ok(c) => c,
+        Err(err) => {
+            return to_raw_c_string(error_json("invalid_crossfade_command", &err.to_string()));
+        }
+    };
+
+    let json = match parsed {
+        CrossfadeCAbiCommand::UpdateSettings { settings } => {
+            match crossfade_update_settings(settings).and_then(|_| crossfade_telemetry()) {
+                Ok(t) => serialize_or_error(&t),
+                Err(err) => error_json("crossfade_error", &err.to_string()),
+            }
+        }
+        CrossfadeCAbiCommand::ConfigureSpatialBus { config } => {
+            match crossfade_configure_spatial_bus(config).and_then(|_| crossfade_telemetry()) {
+                Ok(t) => serialize_or_error(&t),
+                Err(err) => error_json("crossfade_error", &err.to_string()),
+            }
+        }
+        CrossfadeCAbiCommand::SubmitHints { hints_json } => {
+            match crossfade_submit_transition_hints_json(hints_json) {
+                Ok(content_id) => serde_json::json!({ "content_id": content_id }).to_string(),
+                Err(err) => error_json("invalid_hints", &err.to_string()),
+            }
+        }
+        CrossfadeCAbiCommand::PlanAndArm { request } => {
+            match crossfade_plan_and_arm_transition(request) {
+                Ok(summary) => serialize_or_error(&summary),
+                Err(err) => error_json("plan_error", &err.to_string()),
+            }
+        }
+        CrossfadeCAbiCommand::Control { command } => match crossfade_send_control(command) {
+            Ok(t) => serialize_or_error(&t),
+            Err(err) => error_json("control_error", &err.to_string()),
+        },
+        CrossfadeCAbiCommand::Telemetry => match crossfade_telemetry() {
+            Ok(t) => serialize_or_error(&t),
+            Err(err) => error_json("telemetry_error", &err.to_string()),
+        },
     };
     to_raw_c_string(json)
 }

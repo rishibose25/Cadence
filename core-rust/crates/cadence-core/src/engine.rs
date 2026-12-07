@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use cadence_dsp::{AtomicDspParamBridge, AudioFormatConfig, DspPipeline};
+
 use crate::decoder::SymphoniaDecoder;
 use crate::dsp::{
-    estimate_loudness_offset_db, format_native_quality_badge, mix_dj_overlap_block,
+    estimate_loudness_offset_db, format_native_quality_badge_with_dsp, mix_dj_overlap_block,
     AtomicDspParams, CadenceResampler, RustDspConfig, Spatial8dConfig, Spatial8dProcessor,
-    StereoBiquadEq,
 };
 use crate::error::CoreError;
 use crate::ringbuf::SpscRingBuffer;
@@ -163,6 +164,7 @@ struct SharedStatus {
     is_exclusive_mode: AtomicBool,
     is_bit_perfect_usb: AtomicBool,
     is_resampled: AtomicBool,
+    is_effects_processed: AtomicBool,
     track_id: Mutex<String>,
     quality_badge: Mutex<String>,
     transition_kind: Mutex<String>,
@@ -180,6 +182,7 @@ impl Default for SharedStatus {
             is_exclusive_mode: AtomicBool::new(false),
             is_bit_perfect_usb: AtomicBool::new(false),
             is_resampled: AtomicBool::new(false),
+            is_effects_processed: AtomicBool::new(false),
             track_id: Mutex::new(String::new()),
             quality_badge: Mutex::new("Ready".to_string()),
             transition_kind: Mutex::new("Gapless".to_string()),
@@ -190,6 +193,9 @@ impl Default for SharedStatus {
 
 pub struct RustAudioEngine {
     dsp_params: Arc<AtomicDspParams>,
+    dsp_bridge: Arc<AtomicDspParamBridge>,
+    dsp_flush_epoch: Arc<AtomicU64>,
+    last_dsp_config: Arc<Mutex<RustDspConfig>>,
     ring_buffer: Arc<SpscRingBuffer>,
     status: Arc<SharedStatus>,
     command_queue: Arc<Mutex<VecDeque<EngineCommand>>>,
@@ -207,12 +213,18 @@ impl Default for RustAudioEngine {
 impl RustAudioEngine {
     pub fn new() -> Self {
         let dsp_params = Arc::new(AtomicDspParams::default());
+        let dsp_bridge = Arc::new(AtomicDspParamBridge::default());
+        let dsp_flush_epoch = Arc::new(AtomicU64::new(0));
+        let last_dsp_config = Arc::new(Mutex::new(RustDspConfig::default()));
         // 2 seconds of stereo f32 @ 96kHz
         let ring_buffer = Arc::new(SpscRingBuffer::with_capacity(96_000 * 2 * 2));
         let status = Arc::new(SharedStatus::default());
         let command_queue = Arc::new(Mutex::new(VecDeque::new()));
 
         let dsp_cloned = Arc::clone(&dsp_params);
+        let bridge_cloned = Arc::clone(&dsp_bridge);
+        let flush_cloned = Arc::clone(&dsp_flush_epoch);
+        let cfg_cloned = Arc::clone(&last_dsp_config);
         let rb_cloned = Arc::clone(&ring_buffer);
         let status_cloned = Arc::clone(&status);
         let cmd_cloned = Arc::clone(&command_queue);
@@ -220,12 +232,23 @@ impl RustAudioEngine {
         let worker_thread = thread::Builder::new()
             .name("cadence-rust-decode".to_string())
             .spawn(move || {
-                decode_worker_loop(dsp_cloned, rb_cloned, status_cloned, cmd_cloned);
+                decode_worker_loop(
+                    dsp_cloned,
+                    bridge_cloned,
+                    flush_cloned,
+                    cfg_cloned,
+                    rb_cloned,
+                    status_cloned,
+                    cmd_cloned,
+                );
             })
             .ok();
 
         Self {
             dsp_params,
+            dsp_bridge,
+            dsp_flush_epoch,
+            last_dsp_config,
             ring_buffer,
             status,
             command_queue,
@@ -242,6 +265,33 @@ impl RustAudioEngine {
             });
         }
         self.dsp_params.apply_config(config);
+        if let Ok(mut guard) = self.last_dsp_config.lock() {
+            *guard = config.clone();
+        }
+        let replay_gain_db = self.dsp_params.replay_gain_mb.load(Ordering::Acquire) as f32 / 100.0;
+        let snapshot = config.to_cadence_dsp_snapshot(replay_gain_db, false);
+        self.dsp_bridge.publish(snapshot);
+
+        let processed = config.has_active_dsp_processing(replay_gain_db);
+        self.status
+            .is_effects_processed
+            .store(processed, Ordering::Release);
+        if processed {
+            // Strict mutual exclusion: effects processing never coexists with Bit-Perfect mode.
+            self.status
+                .is_bit_perfect_usb
+                .store(false, Ordering::Release);
+            if let Ok(mut badge_guard) = self.status.quality_badge.lock() {
+                if badge_guard.contains("Bit-Perfect") {
+                    *badge_guard = badge_guard.replace("Bit-Perfect", "Oboe · Processed");
+                } else if !badge_guard.is_empty()
+                    && *badge_guard != "Ready"
+                    && !badge_guard.contains("Processed")
+                {
+                    *badge_guard = format!("{} · Processed", *badge_guard);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -270,6 +320,8 @@ impl RustAudioEngine {
             let holder = android_sink::OboeStreamHolder::open_and_start(
                 Arc::clone(&self.ring_buffer),
                 Arc::clone(&self.status),
+                Arc::clone(&self.dsp_bridge),
+                Arc::clone(&self.dsp_flush_epoch),
                 requested_rate,
                 request_exclusive,
             )?;
@@ -282,6 +334,10 @@ impl RustAudioEngine {
         #[cfg(not(target_os = "android"))]
         let (actual_rate, actual_exclusive) = (requested_rate, request_exclusive);
 
+        let processed_active = self.status.is_effects_processed.load(Ordering::Acquire);
+        let effective_bit_perfect =
+            is_bit_perfect_usb && !processed_active && actual_rate == meta.sample_rate_hz;
+
         self.status
             .output_sample_rate_hz
             .store(actual_rate, Ordering::Release);
@@ -290,7 +346,7 @@ impl RustAudioEngine {
             .store(actual_exclusive, Ordering::Release);
         self.status
             .is_bit_perfect_usb
-            .store(is_bit_perfect_usb && actual_rate == meta.sample_rate_hz, Ordering::Release);
+            .store(effective_bit_perfect, Ordering::Release);
 
         self.push_command(EngineCommand::Play {
             track_id,
@@ -298,7 +354,7 @@ impl RustAudioEngine {
             start_position_ms,
             output_sample_rate_hz: actual_rate,
             request_exclusive: actual_exclusive,
-            is_bit_perfect_usb: is_bit_perfect_usb && actual_rate == meta.sample_rate_hz,
+            is_bit_perfect_usb: effective_bit_perfect,
         })?;
 
         Ok(self.status_snapshot())
@@ -399,8 +455,26 @@ impl Drop for RustAudioEngine {
     }
 }
 
+fn publish_track_replay_gain_to_bridge(
+    last_dsp_config: &Mutex<RustDspConfig>,
+    dsp_bridge: &AtomicDspParamBridge,
+    status: &SharedStatus,
+    replay_gain_db: Option<f32>,
+) {
+    let rg = replay_gain_db.unwrap_or(0.0);
+    if let Ok(cfg) = last_dsp_config.lock() {
+        let snapshot = cfg.to_cadence_dsp_snapshot(rg, false);
+        dsp_bridge.publish(snapshot);
+        let processed = cfg.has_active_dsp_processing(rg);
+        status.is_effects_processed.store(processed, Ordering::Release);
+    }
+}
+
 fn decode_worker_loop(
     dsp_params: Arc<AtomicDspParams>,
+    dsp_bridge: Arc<AtomicDspParamBridge>,
+    dsp_flush_epoch: Arc<AtomicU64>,
+    last_dsp_config: Arc<Mutex<RustDspConfig>>,
     ring_buffer: Arc<SpscRingBuffer>,
     status: Arc<SharedStatus>,
     command_queue: Arc<Mutex<VecDeque<EngineCommand>>>,
@@ -412,11 +486,13 @@ fn decode_worker_loop(
     let mut bit_perfect_usb_requested = false;
     let mut crossfade_frames_elapsed: u64 = 0;
     let mut crossfade_total_frames: u64 = 0;
-    let mut eq = StereoBiquadEq::new(48_000);
+    #[cfg(not(target_os = "android"))]
+    let mut host_dsp = DspPipeline::new(AudioFormatConfig::new(48_000, 2)).ok();
     let mut spatial8d = Spatial8dProcessor::new(48_000);
     let mut work_block = Vec::<f32>::with_capacity(2048);
     let mut next_block = Vec::<f32>::with_capacity(2048);
     let mut mixed_block = Vec::<f32>::with_capacity(2048);
+    let mut scratch_block = Vec::<f32>::with_capacity(2048);
 
     loop {
         let pending_cmds: Vec<EngineCommand> = if let Ok(mut guard) = command_queue.lock() {
@@ -435,6 +511,11 @@ fn decode_worker_loop(
                     crossfade_active = false;
                     bit_perfect_usb_requested = false;
                     spatial8d.reset();
+                    #[cfg(not(target_os = "android"))]
+                    if let Some(dsp) = host_dsp.as_mut() {
+                        dsp.flush();
+                    }
+                    dsp_flush_epoch.fetch_add(1, Ordering::Release);
                     ring_buffer.clear();
                     status.is_playing.store(false, Ordering::Release);
                     status.is_active.store(false, Ordering::Release);
@@ -446,7 +527,6 @@ fn decode_worker_loop(
                 }
                 EngineCommand::Resume => {
                     if active.is_some() {
-                        eq.trigger_anti_click_fade(8);
                         status.is_playing.store(true, Ordering::Release);
                     }
                 }
@@ -456,7 +536,11 @@ fn decode_worker_loop(
                         ring_buffer.clear();
                         crossfade_active = false;
                         spatial8d.reset();
-                        eq.trigger_anti_click_fade(8);
+                        #[cfg(not(target_os = "android"))]
+                        if let Some(dsp) = host_dsp.as_mut() {
+                            dsp.flush();
+                        }
+                        dsp_flush_epoch.fetch_add(1, Ordering::Release);
                         if let Err(err) = cur.seek(pos_ms, out_rate) {
                             set_last_error(&status, Some(err.to_string()));
                         } else {
@@ -480,9 +564,11 @@ fn decode_worker_loop(
                     is_bit_perfect_usb,
                 } => {
                     ring_buffer.clear();
-                    eq.set_sample_rate(output_sample_rate_hz);
-                    eq.reset_state();
-                    eq.trigger_anti_click_fade(if request_exclusive { 24 } else { 8 });
+                    #[cfg(not(target_os = "android"))]
+                    if let Some(dsp) = host_dsp.as_mut() {
+                        let _ = dsp.reconfigure(AudioFormatConfig::new(output_sample_rate_hz, 2));
+                    }
+                    dsp_flush_epoch.fetch_add(1, Ordering::Release);
                     spatial8d.set_sample_rate(output_sample_rate_hz);
                     spatial8d.reset();
                     crossfade_active = false;
@@ -500,6 +586,12 @@ fn decode_worker_loop(
                                 estimate_loudness_offset_db(&slice)
                             });
                             dsp_params.set_track_replay_gain(rg_or_r128);
+                            publish_track_replay_gain_to_bridge(
+                                &last_dsp_config,
+                                &dsp_bridge,
+                                &status,
+                                rg_or_r128,
+                            );
                             set_transition_kind(
                                 &status,
                                 if request_exclusive { "Exclusive Fade" } else { "Gapless" },
@@ -592,6 +684,13 @@ fn decode_worker_loop(
                         estimate_loudness_offset_db(&slice)
                     });
                     dsp_params.set_track_replay_gain(rg_or_r128);
+                    publish_track_replay_gain_to_bridge(
+                        &last_dsp_config,
+                        &dsp_bridge,
+                        &status,
+                        rg_or_r128,
+                    );
+                    dsp_flush_epoch.fetch_add(1, Ordering::Release);
                     set_transition_kind(&status, "Gapless");
                     update_status_for_active(
                         &status,
@@ -650,6 +749,12 @@ fn decode_worker_loop(
                             estimate_loudness_offset_db(&slice)
                         });
                         dsp_params.set_track_replay_gain(rg_or_r128);
+                        publish_track_replay_gain_to_bridge(
+                            &last_dsp_config,
+                            &dsp_bridge,
+                            &status,
+                            rg_or_r128,
+                        );
                         update_status_for_active(
                             &status,
                             &promoted,
@@ -668,45 +773,33 @@ fn decode_worker_loop(
             &work_block
         };
 
-        mixed_block_to_eq_and_ringbuf(
-            final_block,
-            &dsp_params,
-            &mut eq,
-            &mut spatial8d,
-            bit_perfect_usb_requested,
-            &ring_buffer,
-        );
-    }
-}
+        scratch_block.clear();
+        scratch_block.extend_from_slice(final_block);
 
-fn mixed_block_to_eq_and_ringbuf(
-    samples: &[f32],
-    dsp_params: &AtomicDspParams,
-    eq: &mut StereoBiquadEq,
-    spatial8d: &mut Spatial8dProcessor,
-    bypass_for_bit_perfect: bool,
-    ring_buffer: &SpscRingBuffer,
-) {
-    let mut processed = samples.to_vec();
-    eq.sync_from_atomics(dsp_params);
-    eq.process_interleaved(&mut processed);
+        #[cfg(not(target_os = "android"))]
+        if let Some(dsp) = host_dsp.as_mut() {
+            dsp.sync_from_atomic(&dsp_bridge);
+            dsp.process_f32_interleaved(&mut scratch_block);
+        }
 
-    let spatial_cfg = Spatial8dConfig {
-        enabled: !bypass_for_bit_perfect && dsp_params.spatial_8d_enabled.load(Ordering::Relaxed),
-        intensity: dsp_params.spatial_8d_intensity_milli.load(Ordering::Relaxed) as f32 / 1000.0,
-        speed_hz: dsp_params.spatial_8d_speed_mhz.load(Ordering::Relaxed) as f32 / 1000.0,
-        mono_output: false,
-    };
-    spatial8d.update_config(spatial_cfg);
-    spatial8d.process_interleaved_stereo(&mut processed);
+        let spatial_cfg = Spatial8dConfig {
+            enabled: !bit_perfect_usb_requested
+                && dsp_params.spatial_8d_enabled.load(Ordering::Relaxed),
+            intensity: dsp_params.spatial_8d_intensity_milli.load(Ordering::Relaxed) as f32 / 1000.0,
+            speed_hz: dsp_params.spatial_8d_speed_mhz.load(Ordering::Relaxed) as f32 / 1000.0,
+            mono_output: false,
+        };
+        spatial8d.update_config(spatial_cfg);
+        spatial8d.process_interleaved_stereo(&mut scratch_block);
 
-    let mut offset = 0usize;
-    while offset < processed.len() {
-        let written = ring_buffer.push_slice(&processed[offset..]);
-        if written == 0 {
-            thread::sleep(Duration::from_millis(2));
-        } else {
-            offset += written;
+        let mut offset = 0usize;
+        while offset < scratch_block.len() {
+            let written = ring_buffer.push_slice(&scratch_block[offset..]);
+            if written == 0 {
+                thread::sleep(Duration::from_millis(2));
+            } else {
+                offset += written;
+            }
         }
     }
 }
@@ -717,25 +810,30 @@ fn update_status_for_active(
     output_sample_rate_hz: u32,
     is_bit_perfect_usb: bool,
 ) {
-    let effective_bit_perfect = is_bit_perfect_usb && state.meta.sample_rate_hz == output_sample_rate_hz;
+    let is_processed = status.is_effects_processed.load(Ordering::Acquire);
+    let effective_bit_perfect =
+        is_bit_perfect_usb && !is_processed && state.meta.sample_rate_hz == output_sample_rate_hz;
     if let Ok(mut guard) = status.track_id.lock() {
         *guard = state.track_id.clone();
     }
     status
         .duration_ms
         .store(state.meta.duration_ms, Ordering::Release);
-    status.is_bit_perfect_usb.store(effective_bit_perfect, Ordering::Release);
+    status
+        .is_bit_perfect_usb
+        .store(effective_bit_perfect, Ordering::Release);
     status.is_resampled.store(
         state.meta.sample_rate_hz != output_sample_rate_hz,
         Ordering::Release,
     );
-    let badge = format_native_quality_badge(
+    let badge = format_native_quality_badge_with_dsp(
         &state.meta.codec,
         state.meta.bits_per_sample,
         state.meta.sample_rate_hz,
         output_sample_rate_hz,
         effective_bit_perfect,
         state.meta.is_lossless,
+        is_processed,
     );
     if let Ok(mut guard) = status.quality_badge.lock() {
         *guard = badge;
@@ -756,9 +854,10 @@ fn set_transition_kind(status: &SharedStatus, kind: &str) {
 
 #[cfg(target_os = "android")]
 mod android_sink {
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
 
+    use cadence_dsp::{AtomicDspParamBridge, AudioFormatConfig, DspPipeline};
     use oboe::{
         AudioOutputCallback, AudioOutputStreamSafe, AudioStream, AudioStreamBase,
         AudioStreamBuilder, ContentType, DataCallbackResult, Output, PerformanceMode, SharingMode,
@@ -772,15 +871,20 @@ mod android_sink {
     struct CallbackData {
         ring_buffer: Arc<SpscRingBuffer>,
         status: Arc<SharedStatus>,
+        dsp_bridge: Arc<AtomicDspParamBridge>,
+        dsp_flush_epoch: Arc<AtomicU64>,
+        last_flush_epoch: u64,
+        dsp_pipeline: DspPipeline,
     }
 
     impl AudioOutputCallback for CallbackData {
         type FrameType = (f32, oboe::Stereo);
 
-        /// Strictly lock-free and allocation-free audio callback!
+        /// Strictly lock-free, wait-free, and allocation-free audio callback running
+        /// `cadence_dsp::DspPipeline` directly at hardware buffer latency!
         fn on_audio_ready(
             &mut self,
-            _stream: &mut dyn AudioOutputStreamSafe,
+            stream: &mut dyn AudioOutputStreamSafe,
             frames: &mut [(f32, f32)],
         ) -> DataCallbackResult {
             let playing = self.status.is_playing.load(Ordering::Acquire);
@@ -791,20 +895,37 @@ mod android_sink {
                 return DataCallbackResult::Continue;
             }
 
-            // SAFETY: (f32, f32) is #[repr(C)]-equivalent 2x f32 tightly packed in practice;
-            // to remain 100% UB-free without pointer casting, read into small stack chunks.
+            let actual_sr = stream.get_sample_rate().max(8_000) as u32;
+            if self.dsp_pipeline.sample_rate_hz() != actual_sr {
+                let _ = self
+                    .dsp_pipeline
+                    .reconfigure(AudioFormatConfig::new(actual_sr, 2));
+            }
+
+            let epoch = self.dsp_flush_epoch.load(Ordering::Acquire);
+            if epoch != self.last_flush_epoch {
+                self.last_flush_epoch = epoch;
+                self.dsp_pipeline.flush();
+            }
+
+            // Wait-free atomic parameter poll (zero locks, zero allocations).
+            self.dsp_pipeline.sync_from_atomic(&self.dsp_bridge);
+
+            // Read interleaved stereo PCM into fixed stack chunk, process in-place via
+            // `cadence_dsp::DspPipeline` (bit-exact no-op when bypassed), and write frames.
             let mut chunk = [0.0f32; 512];
             let mut frame_offset = 0usize;
             while frame_offset < frames.len() {
                 let batch_frames = (frames.len() - frame_offset).min(256);
                 let sample_count = batch_frames * 2;
                 let read = self.ring_buffer.pop_slice(&mut chunk[..sample_count]);
-                let read_frames = read / 2;
-                for i in 0..read_frames {
-                    frames[frame_offset + i] = (chunk[i * 2], chunk[i * 2 + 1]);
+                for s in &mut chunk[read..sample_count] {
+                    *s = 0.0;
                 }
-                for i in read_frames..batch_frames {
-                    frames[frame_offset + i] = (0.0, 0.0);
+                self.dsp_pipeline
+                    .process_f32_interleaved(&mut chunk[..sample_count]);
+                for i in 0..batch_frames {
+                    frames[frame_offset + i] = (chunk[i * 2], chunk[i * 2 + 1]);
                 }
                 frame_offset += batch_frames;
             }
@@ -823,6 +944,8 @@ mod android_sink {
         pub fn open_and_start(
             ring_buffer: Arc<SpscRingBuffer>,
             status: Arc<SharedStatus>,
+            dsp_bridge: Arc<AtomicDspParamBridge>,
+            dsp_flush_epoch: Arc<AtomicU64>,
             preferred_sample_rate_hz: u32,
             request_exclusive: bool,
         ) -> Result<Self, CoreError> {
@@ -830,6 +953,24 @@ mod android_sink {
                 SharingMode::Exclusive
             } else {
                 SharingMode::Shared
+            };
+
+            let initial_rate = preferred_sample_rate_hz.clamp(8_000, 384_000);
+            let make_callback = || -> Result<CallbackData, CoreError> {
+                let mut pipeline = DspPipeline::new(AudioFormatConfig::new(initial_rate, 2))
+                    .map_err(|err| CoreError::InvalidDspConfig {
+                        detail: err.to_string(),
+                    })?;
+                pipeline.sync_from_atomic(&dsp_bridge);
+                let current_epoch = dsp_flush_epoch.load(Ordering::Acquire);
+                Ok(CallbackData {
+                    ring_buffer: Arc::clone(&ring_buffer),
+                    status: Arc::clone(&status),
+                    dsp_bridge: Arc::clone(&dsp_bridge),
+                    dsp_flush_epoch: Arc::clone(&dsp_flush_epoch),
+                    last_flush_epoch: current_epoch,
+                    dsp_pipeline: pipeline,
+                })
             };
 
             let build_attempt = AudioStreamBuilder::default()
@@ -840,11 +981,8 @@ mod android_sink {
                 .set_content_type(ContentType::Music)
                 .set_channel_count::<oboe::Stereo>()
                 .set_format::<f32>()
-                .set_sample_rate(preferred_sample_rate_hz as i32)
-                .set_callback(CallbackData {
-                    ring_buffer: Arc::clone(&ring_buffer),
-                    status: Arc::clone(&status),
-                })
+                .set_sample_rate(initial_rate as i32)
+                .set_callback(make_callback()?)
                 .open_stream();
 
             let mut stream = match build_attempt {
@@ -859,10 +997,8 @@ mod android_sink {
                         .set_content_type(ContentType::Music)
                         .set_channel_count::<oboe::Stereo>()
                         .set_format::<f32>()
-                        .set_callback(CallbackData {
-                            ring_buffer,
-                            status,
-                        })
+                        .set_sample_rate(initial_rate as i32)
+                        .set_callback(make_callback()?)
                         .open_stream()
                         .map_err(|err| CoreError::AudioOutputError {
                             detail: format!("Oboe shared stream open failed: {err:?}"),

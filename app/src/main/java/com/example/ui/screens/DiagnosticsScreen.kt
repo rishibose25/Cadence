@@ -182,6 +182,74 @@ fun DiagnosticsScreen(
             }
 
             if (snapshot != null) {
+                snapshot.dataApiStatus?.let { dataApi ->
+                    item {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 680.dp)
+                                .testTag("diagnostics_data_api_card"),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.diagnostics_data_api_card_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    text = stringResource(R.string.diagnostics_data_api_card_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = buildString {
+                                        appendLine(
+                                            "Provider status: ${dataApi.providerStatus} · Enabled: ${dataApi.enabled} · Circuit: ${dataApi.circuitState}",
+                                        )
+                                        appendLine(
+                                            "Search primary: ${dataApi.searchPrimary} · Server key configured: ${dataApi.configured}",
+                                        )
+                                        appendLine(
+                                            "General quota: ${dataApi.generalUsed}/${dataApi.generalLimit} units (podcast reserve: ${dataApi.podcastJobReserved})",
+                                        )
+                                        appendLine(
+                                            "Search bucket: ${dataApi.searchUsed}/${dataApi.searchLimit} calls (user reserve: ${dataApi.searchUserReserved})",
+                                        )
+                                        if (dataApi.windowDatePt != null || dataApi.resetsAtUtc != null) {
+                                            appendLine(
+                                                "Quota window (PT): ${dataApi.windowDatePt ?: "n/a"} · Resets UTC: ${dataApi.resetsAtUtc ?: "n/a"}",
+                                            )
+                                        }
+                                        appendLine(
+                                            "Metadata ages: newest=${
+                                                com.example.diagnostics.DiagnosticsReportBuilder.formatAgeSeconds(
+                                                    dataApi.metadataNewestAgeSeconds,
+                                                )
+                                            } · oldest=${
+                                                com.example.diagnostics.DiagnosticsReportBuilder.formatAgeSeconds(
+                                                    dataApi.metadataOldestAgeSeconds,
+                                                )
+                                            } (${dataApi.cachedEntriesCount} cached)",
+                                        )
+                                        val errLine = dataApi.lastError?.let { msg ->
+                                            val codePrefix = dataApi.lastErrorCode?.let { "[$it] " }.orEmpty()
+                                            val atSuffix = dataApi.lastErrorAt?.let { " @ $it" }.orEmpty()
+                                            "$codePrefix$msg$atSuffix"
+                                        } ?: "None"
+                                        append("Last error: $errLine")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.testTag("diagnostics_data_api_details_text"),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 item {
                     Card(
                         modifier = Modifier
@@ -251,6 +319,49 @@ fun DiagnosticsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 680.dp)
+                            .testTag("diagnostics_playback_trace_card"),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    R.string.diagnostics_playback_trace_card_title,
+                                    snapshot.playbackTraceEvents.size,
+                                ),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = stringResource(R.string.diagnostics_playback_trace_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (snapshot.playbackTraceEvents.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.diagnostics_playback_trace_empty),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                snapshot.playbackTraceEvents.takeLast(30).reversed().forEach { event ->
+                                    Text(
+                                        text = event.formatCompactLine(),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }

@@ -8,13 +8,26 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheKeyFactory
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import coil.Coil
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.example.diagnostics.PlaybackTrace
 import java.io.File
+
+data class CacheEntryTraceSnapshot(
+    val spanCount: Int = 0,
+    val cachedBytes: Long = 0L,
+    val contiguousBytesFromZero: Long = 0L,
+    val expectedContentLengthBytes: Long = -1L,
+    val complete: Boolean = false,
+) {
+    val isPartialOrCorrupt: Boolean
+        get() = spanCount > 0 && !complete
+}
 
 data class CacheStatsSnapshot(
     val songCacheUsedBytes: Long = 0L,
@@ -54,6 +67,8 @@ object CacheManager {
     @Volatile
     private var coilConfiguredMaxMb: Int = -1
 
+    private val verifiedCompleteKeys = LinkedHashSet<String>()
+
     @Synchronized
     fun getOrCreateAudioCache(context: Context, maxSizeMb: Int): SimpleCache {
         val targetBytes = maxSizeMb.coerceIn(128, 4096).toLong() * 1024L * 1024L
@@ -89,11 +104,149 @@ object CacheManager {
                 ?: dataSpec.key
                 ?: dataSpec.uri.toString()
         }
+        val eventListener = object : CacheDataSource.EventListener {
+            override fun onCachedBytesRead(cacheSizeBytes: Long, cachedBytesRead: Long) {
+                PlaybackTrace.recordCache(
+                    event = "cache_bytes_read",
+                    trackId = null,
+                    cacheKey = null,
+                    cachedBytes = cacheSizeBytes,
+                    bytesServed = cachedBytesRead,
+                )
+            }
+
+            override fun onCacheIgnored(reason: Int) {
+                val label = when (reason) {
+                    CacheDataSource.CACHE_IGNORED_REASON_ERROR -> "cache_error"
+                    CacheDataSource.CACHE_IGNORED_REASON_UNSET_LENGTH -> "unset_length"
+                    else -> "reason_$reason"
+                }
+                PlaybackTrace.recordCache(
+                    event = "cache_ignored",
+                    trackId = null,
+                    cacheKey = null,
+                    ignoredReason = label,
+                )
+            }
+        }
         return CacheDataSource.Factory()
             .setCache(simpleCache)
             .setUpstreamDataSourceFactory(upstreamFactory)
             .setCacheKeyFactory(cacheKeyFactory)
+            .setEventListener(eventListener)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    /**
+     * Computes contiguous byte coverage starting from offset 0 across cached spans.
+     * Any gap or missing leading bytes prevents a partial entry from being treated as complete.
+     */
+    internal fun computeContiguousCoverageFromZero(ranges: List<Pair<Long, Long>>): Long {
+        if (ranges.isEmpty()) return 0L
+        val sorted = ranges
+            .filter { (_, len) -> len > 0L }
+            .sortedBy { it.first }
+        var coveredEnd = 0L
+        for ((pos, len) in sorted) {
+            if (pos > coveredEnd) break
+            val end = pos + len
+            if (end > coveredEnd) {
+                coveredEnd = end
+            }
+        }
+        return coveredEnd
+    }
+
+    @Synchronized
+    fun inspectCacheEntry(cacheKey: String): CacheEntryTraceSnapshot {
+        val cache = audioCache ?: return CacheEntryTraceSnapshot()
+        return runCatching {
+            val spans = cache.getCachedSpans(cacheKey)
+            val cachedBytes = spans.sumOf { span -> span.length.coerceAtLeast(0L) }
+            val contiguousFromZero = computeContiguousCoverageFromZero(
+                spans.map { it.position to it.length },
+            )
+            val expectedLen = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
+            val isComplete = expectedLen > 0L && contiguousFromZero >= expectedLen
+            CacheEntryTraceSnapshot(
+                spanCount = spans.size,
+                cachedBytes = cachedBytes,
+                contiguousBytesFromZero = contiguousFromZero,
+                expectedContentLengthBytes = expectedLen,
+                complete = isComplete,
+            )
+        }.getOrDefault(CacheEntryTraceSnapshot())
+    }
+
+    @Synchronized
+    fun isEntryVerifiedComplete(cacheKey: String): Boolean {
+        val snap = inspectCacheEntry(cacheKey)
+        if (snap.complete) {
+            verifiedCompleteKeys.add(cacheKey)
+            return true
+        }
+        verifiedCompleteKeys.remove(cacheKey)
+        return false
+    }
+
+    /**
+     * Commits [cacheKey] only when contiguous bytes [0, expectedContentLengthBytes) are verified
+     * complete. If incomplete or missing content length, evicts the partial entry so truncated
+     * bytes are never served on replay.
+     */
+    @Synchronized
+    fun commitOrEvictOnEof(cacheKey: String, trackId: String? = null): CacheEntryTraceSnapshot {
+        val snap = inspectCacheEntry(cacheKey)
+        if (snap.complete) {
+            verifiedCompleteKeys.add(cacheKey)
+            PlaybackTrace.recordCache(
+                event = "cache_committed_complete",
+                trackId = trackId,
+                cacheKey = cacheKey,
+                spanCount = snap.spanCount,
+                cachedBytes = snap.cachedBytes,
+                expectedContentLengthBytes = snap.expectedContentLengthBytes,
+                complete = true,
+            )
+            return snap
+        }
+        if (snap.spanCount > 0) {
+            evictResource(cacheKey = cacheKey, trackId = trackId, reason = "incomplete_on_eof")
+        }
+        return inspectCacheEntry(cacheKey)
+    }
+
+    /**
+     * Detects and evicts any partial or corrupt cache entry for [cacheKey].
+     * Returns true if a partial/corrupt entry was evicted.
+     */
+    @Synchronized
+    fun evictIfIncomplete(cacheKey: String, trackId: String? = null, reason: String = "partial_entry_detected"): Boolean {
+        val snap = inspectCacheEntry(cacheKey)
+        if (!snap.isPartialOrCorrupt) {
+            if (snap.complete) verifiedCompleteKeys.add(cacheKey)
+            return false
+        }
+        return evictResource(cacheKey = cacheKey, trackId = trackId, reason = reason)
+    }
+
+    @Synchronized
+    fun evictResource(cacheKey: String, trackId: String? = null, reason: String = "explicit_evict"): Boolean {
+        verifiedCompleteKeys.remove(cacheKey)
+        val cache = audioCache ?: return false
+        val before = inspectCacheEntry(cacheKey)
+        runCatching { cache.removeResource(cacheKey) }
+        PlaybackTrace.recordCache(
+            event = "cache_evicted",
+            trackId = trackId,
+            cacheKey = cacheKey,
+            spanCount = before.spanCount,
+            cachedBytes = before.cachedBytes,
+            expectedContentLengthBytes = before.expectedContentLengthBytes,
+            complete = false,
+            ignoredReason = reason,
+        )
+        return before.spanCount > 0
     }
 
     @Synchronized
@@ -176,6 +329,7 @@ object CacheManager {
 
     @Synchronized
     fun clearAudioCache(context: Context) {
+        verifiedCompleteKeys.clear()
         val cache = audioCache
         if (cache != null) {
             runCatching {
@@ -229,6 +383,7 @@ object CacheManager {
 
     @Synchronized
     fun releaseAudioCache() {
+        verifiedCompleteKeys.clear()
         runCatching { audioCache?.release() }
         audioCache = null
         activeAudioMaxBytes = -1L

@@ -209,6 +209,14 @@ class PlaybackControllerConnection(
         )
     }
 
+    fun clearCacheAndRetryCurrentTrack() {
+        val mc = controller ?: return
+        mc.sendCustomCommand(
+            SessionCommand(CadencePlaybackService.CMD_CLEAR_CACHE_AND_RETRY, Bundle.EMPTY),
+            Bundle.EMPTY,
+        )
+    }
+
     fun setSleepTimer(minutes: Int, endOfTrack: Boolean) {
         val mc = controller ?: return
         val args = Bundle().apply {

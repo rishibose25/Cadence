@@ -99,14 +99,107 @@ pub struct RustDspConfig {
     pub dj_transition_ms: u32,
     #[serde(default = "default_true")]
     pub dj_bpm_aware_enabled: bool,
+    #[serde(default)]
+    pub effects_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_headroom_enabled: bool,
+    #[serde(default = "default_true")]
+    pub limiter_enabled: bool,
+    #[serde(default = "default_limiter_ceiling_db")]
+    pub limiter_ceiling_db: f32,
+    #[serde(default)]
+    pub use_system_equalizer: bool,
+    // --- B3 Spatial / Reverb / Delay / Stereo / Tier 2 Podcast Effects ---
+    #[serde(default = "default_spatial_8d_period_sec")]
+    pub spatial_8d_period_sec: f32,
+    #[serde(default)]
+    pub spatial_8d_direction_ccw: bool,
+    #[serde(default = "default_stereo_width")]
+    pub stereo_width: f32,
+    #[serde(default)]
+    pub balance: f32,
+    #[serde(default)]
+    pub reverb_mode: u8,
+    #[serde(default = "default_reverb_mix")]
+    pub reverb_mix: f32,
+    #[serde(default = "default_reverb_room_size")]
+    pub reverb_room_size: f32,
+    #[serde(default = "default_reverb_damping")]
+    pub reverb_damping: f32,
+    #[serde(default)]
+    pub delay_enabled: bool,
+    #[serde(default = "default_delay_time_ms")]
+    pub delay_time_ms: f32,
+    #[serde(default = "default_delay_feedback")]
+    pub delay_feedback: f32,
+    #[serde(default = "default_delay_mix")]
+    pub delay_mix: f32,
+    #[serde(default = "default_true")]
+    pub delay_ping_pong: bool,
+    #[serde(default)]
+    pub voice_clarity_enabled: bool,
+    #[serde(default = "default_voice_clarity_amount")]
+    pub voice_clarity_amount: f32,
+    #[serde(default)]
+    pub crossfeed_enabled: bool,
+    #[serde(default = "default_crossfeed_amount")]
+    pub crossfeed_amount: f32,
+    #[serde(default)]
+    pub loudness_enhancer_enabled: bool,
+    #[serde(default = "default_loudness_enhancer_db")]
+    pub loudness_enhancer_db: f32,
 }
 
 fn default_spatial_8d_intensity() -> f32 {
-    0.55
+    cadence_dsp::DEFAULT_SPATIAL_8D_DEPTH
 }
 
 fn default_spatial_8d_speed_hz() -> f32 {
-    0.18
+    1.0 / cadence_dsp::DEFAULT_SPATIAL_8D_PERIOD_SEC
+}
+
+fn default_spatial_8d_period_sec() -> f32 {
+    cadence_dsp::DEFAULT_SPATIAL_8D_PERIOD_SEC
+}
+
+fn default_stereo_width() -> f32 {
+    cadence_dsp::DEFAULT_STEREO_WIDTH
+}
+
+fn default_reverb_mix() -> f32 {
+    cadence_dsp::DEFAULT_REVERB_MIX
+}
+
+fn default_reverb_room_size() -> f32 {
+    cadence_dsp::DEFAULT_REVERB_ROOM_SIZE
+}
+
+fn default_reverb_damping() -> f32 {
+    cadence_dsp::DEFAULT_REVERB_DAMPING
+}
+
+fn default_delay_time_ms() -> f32 {
+    cadence_dsp::DEFAULT_DELAY_TIME_MS
+}
+
+fn default_delay_feedback() -> f32 {
+    cadence_dsp::DEFAULT_DELAY_FEEDBACK
+}
+
+fn default_delay_mix() -> f32 {
+    cadence_dsp::DEFAULT_DELAY_MIX
+}
+
+fn default_voice_clarity_amount() -> f32 {
+    cadence_dsp::DEFAULT_VOICE_CLARITY_AMOUNT
+}
+
+fn default_crossfeed_amount() -> f32 {
+    cadence_dsp::DEFAULT_CROSSFEED_AMOUNT
+}
+
+fn default_loudness_enhancer_db() -> f32 {
+    cadence_dsp::DEFAULT_LOUDNESS_ENHANCER_DB
 }
 
 fn default_dj_transition_ms() -> u32 {
@@ -115,6 +208,10 @@ fn default_dj_transition_ms() -> u32 {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_limiter_ceiling_db() -> f32 {
+    -0.3
 }
 
 impl Default for RustDspConfig {
@@ -129,12 +226,139 @@ impl Default for RustDspConfig {
             gapless_enabled: true,
             crossfade_ms: 0,
             spatial_8d_enabled: false,
-            spatial_8d_intensity: 0.55,
-            spatial_8d_speed_hz: 0.18,
+            spatial_8d_intensity: cadence_dsp::DEFAULT_SPATIAL_8D_DEPTH,
+            spatial_8d_speed_hz: 1.0 / cadence_dsp::DEFAULT_SPATIAL_8D_PERIOD_SEC,
             dj_mode_enabled: false,
             dj_transition_ms: 6_000,
             dj_bpm_aware_enabled: true,
+            effects_enabled: false,
+            auto_headroom_enabled: true,
+            limiter_enabled: true,
+            limiter_ceiling_db: -0.3,
+            use_system_equalizer: false,
+            spatial_8d_period_sec: cadence_dsp::DEFAULT_SPATIAL_8D_PERIOD_SEC,
+            spatial_8d_direction_ccw: false,
+            stereo_width: cadence_dsp::DEFAULT_STEREO_WIDTH,
+            balance: cadence_dsp::DEFAULT_BALANCE,
+            reverb_mode: 0,
+            reverb_mix: cadence_dsp::DEFAULT_REVERB_MIX,
+            reverb_room_size: cadence_dsp::DEFAULT_REVERB_ROOM_SIZE,
+            reverb_damping: cadence_dsp::DEFAULT_REVERB_DAMPING,
+            delay_enabled: false,
+            delay_time_ms: cadence_dsp::DEFAULT_DELAY_TIME_MS,
+            delay_feedback: cadence_dsp::DEFAULT_DELAY_FEEDBACK,
+            delay_mix: cadence_dsp::DEFAULT_DELAY_MIX,
+            delay_ping_pong: true,
+            voice_clarity_enabled: false,
+            voice_clarity_amount: cadence_dsp::DEFAULT_VOICE_CLARITY_AMOUNT,
+            crossfeed_enabled: false,
+            crossfeed_amount: cadence_dsp::DEFAULT_CROSSFEED_AMOUNT,
+            loudness_enhancer_enabled: false,
+            loudness_enhancer_db: cadence_dsp::DEFAULT_LOUDNESS_ENHANCER_DB,
         }
+    }
+}
+
+impl RustDspConfig {
+    /// True when any Cadence DSP processing stage (EQ, bass boost, preamp, 8D, reverb,
+    /// delay, width, balance, Tier 2 effects, or replay gain) is actively modifying audio.
+    pub fn has_active_dsp_processing(&self, track_replay_gain_db: f32) -> bool {
+        if self.use_system_equalizer {
+            return false;
+        }
+        let rg_active = self.loudness_normalization_enabled && track_replay_gain_db.abs() > 0.05;
+        let width_or_balance =
+            (self.stereo_width - 1.0).abs() > 0.01 || self.balance.abs() > 0.01;
+        self.effects_enabled
+            || self.eq_enabled
+            || self.bass_boost_db.abs() > 0.05
+            || self.preamp_db.abs() > 0.05
+            || self.spatial_8d_enabled
+            || self.reverb_mode != 0
+            || self.delay_enabled
+            || width_or_balance
+            || self.voice_clarity_enabled
+            || self.crossfeed_enabled
+            || self.loudness_enhancer_enabled
+            || rg_active
+    }
+
+    /// Converts control-plane config + per-track replay gain into a clamped `cadence_dsp` snapshot.
+    pub fn to_cadence_dsp_snapshot(
+        &self,
+        track_replay_gain_db: f32,
+        force_bypass: bool,
+    ) -> cadence_dsp::DspParamsSnapshot {
+        if force_bypass || self.use_system_equalizer {
+            return cadence_dsp::DspParamsSnapshot {
+                effects_enabled: false,
+                ..cadence_dsp::DspParamsSnapshot::default()
+            };
+        }
+
+        let rg_db = if self.loudness_normalization_enabled && track_replay_gain_db.is_finite() {
+            track_replay_gain_db.clamp(-18.0, 12.0)
+        } else {
+            0.0
+        };
+        let combined_preamp_db = (self.preamp_db + rg_db).clamp(-18.0, 12.0);
+        let master_enabled = self.has_active_dsp_processing(track_replay_gain_db);
+
+        let bands = std::array::from_fn(|i| {
+            let raw_gain = self.band_gains_db.get(i).copied().unwrap_or(0.0);
+            cadence_dsp::EqBandParams::peaking(
+                cadence_dsp::EQ_BAND_FREQS_HZ[i],
+                cadence_dsp::DEFAULT_BAND_Q,
+                raw_gain,
+            )
+        });
+
+        let period_sec = if self.spatial_8d_period_sec.is_finite() && self.spatial_8d_period_sec > 0.0 {
+            self.spatial_8d_period_sec
+        } else if self.spatial_8d_speed_hz.is_finite() && self.spatial_8d_speed_hz > 1e-4 {
+            1.0 / self.spatial_8d_speed_hz
+        } else {
+            cadence_dsp::DEFAULT_SPATIAL_8D_PERIOD_SEC
+        };
+
+        cadence_dsp::DspParamsSnapshot {
+            effects_enabled: master_enabled,
+            eq_enabled: self.eq_enabled,
+            preamp_db: combined_preamp_db,
+            auto_headroom_enabled: self.auto_headroom_enabled,
+            limiter_enabled: self.limiter_enabled,
+            limiter_ceiling_db: self.limiter_ceiling_db,
+            limiter_release_ms: 60.0,
+            crossfade_ms: cadence_dsp::DEFAULT_CROSSFADE_MS,
+            bands,
+            bass_boost_db: self.bass_boost_db,
+            stereo_width: self.stereo_width,
+            balance: self.balance,
+            spatial_8d_enabled: self.spatial_8d_enabled,
+            spatial_8d_period_sec: period_sec,
+            spatial_8d_depth: self.spatial_8d_intensity,
+            spatial_8d_direction: if self.spatial_8d_direction_ccw {
+                cadence_dsp::Spatial8dDirection::CounterClockwise
+            } else {
+                cadence_dsp::Spatial8dDirection::Clockwise
+            },
+            reverb_mode: cadence_dsp::ReverbMode::from_u8(self.reverb_mode),
+            reverb_mix: self.reverb_mix,
+            reverb_room_size: self.reverb_room_size,
+            reverb_damping: self.reverb_damping,
+            delay_enabled: self.delay_enabled,
+            delay_time_ms: self.delay_time_ms,
+            delay_feedback: self.delay_feedback,
+            delay_mix: self.delay_mix,
+            delay_ping_pong: self.delay_ping_pong,
+            voice_clarity_enabled: self.voice_clarity_enabled,
+            voice_clarity_amount: self.voice_clarity_amount,
+            crossfeed_enabled: self.crossfeed_enabled,
+            crossfeed_amount: self.crossfeed_amount,
+            loudness_enhancer_enabled: self.loudness_enhancer_enabled,
+            loudness_enhancer_db: self.loudness_enhancer_db,
+        }
+        .clamped()
     }
 }
 

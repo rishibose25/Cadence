@@ -157,12 +157,14 @@ class DeferredRecognitionProvider:
 
 @dataclass
 class ProviderRegistry:
-    """Coordinates active, verified providers without YouTube Data API v3 or hidden extractors."""
+    """Coordinates active, verified providers with strict metadata-only Data API v3 boundaries."""
 
     local_media: LocalMediaProvider = field(default_factory=LocalMediaProvider)
     podcast_feeds: PodcastFeedProvider = field(default_factory=PodcastFeedProvider)
     recognition: DeferredRecognitionProvider = field(default_factory=DeferredRecognitionProvider)
     remote_catalog: LicensedCatalogAdapter | None = None
+    data_api_enabled: bool = False
+    data_api_configured: bool = False
 
     def active_descriptors(self) -> list[ProviderDescriptor]:
         descriptors = [
@@ -170,6 +172,22 @@ class ProviderRegistry:
             self.podcast_feeds.descriptor,
             self.recognition.descriptor,
         ]
+        if self.data_api_enabled and self.data_api_configured:
+            descriptors.append(
+                ProviderDescriptor(
+                    provider_id="youtube_data_api_v3",
+                    display_name="YouTube Data API v3 (Official Metadata Backbone)",
+                    status=ProviderPolicyStatus.METADATA_ONLY,
+                    supports_catalog=True,
+                    supports_playback=False,
+                    supports_podcasts=True,
+                    allows_audio_effects=False,
+                    notes=(
+                        "Server-side metadata only (duration, regionRestriction, charts, playlists, "
+                        "podcast episode durations). Never supplies audio streams."
+                    ),
+                )
+            )
         if self.remote_catalog is not None and self.remote_catalog.provider_url:
             descriptors.append(
                 ProviderDescriptor(
@@ -188,9 +206,10 @@ class ProviderRegistry:
 class ProviderCatalogAdapter:
     """Bridges existing FastAPI catalog routers onto the provider-based registry.
 
-    YouTube Data API v3 has been removed from the active pipeline. Remote music catalog
-    endpoints stay cleanly unavailable until the user selects and configures an authorized
-    remote music provider; local device audio and publisher RSS podcast feeds remain active.
+    YouTube Data API v3 operates strictly as a server-side metadata-only backbone
+    when `data_api_enabled` and `youtube_data_api_key` are configured, never supplying
+    audio streams. Local device audio and publisher RSS podcast feeds remain active
+    even when no remote provider or Data API key is configured.
     """
 
     source_name = "provider_registry"
@@ -203,6 +222,8 @@ class ProviderCatalogAdapter:
                 timeout_seconds=settings.playback_request_timeout_seconds
             ),
             remote_catalog=self.licensed_adapter if settings.licensed_api_base_url else None,
+            data_api_enabled=settings.data_api_enabled,
+            data_api_configured=bool((settings.youtube_data_api_key or "").strip()),
         )
 
     def _require_remote_music_provider(self) -> LicensedCatalogAdapter:

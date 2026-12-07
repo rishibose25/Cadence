@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.example.R
+import com.example.ui.model.ArtworkResResolver
 import com.example.ui.model.SleepTimerState
 import com.example.ui.model.UiTrack
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +30,8 @@ data class ServicePlaybackMeta(
     val resolvedQualityByTrackId: Map<String, String> = emptyMap(),
     val sleepTimer: SleepTimerState = SleepTimerState(),
     val eqStatusSummary: String = "",
+    val isAudioProcessed: Boolean = false,
+    val activeDspBackendLabel: String = "",
 )
 
 /**
@@ -43,6 +46,20 @@ object PlaybackStateBridge {
 
     fun reportEqStatusSummary(summary: String) {
         _meta.update { it.copy(eqStatusSummary = summary) }
+    }
+
+    fun reportAudioProcessingState(isProcessed: Boolean, backendLabel: String) {
+        _meta.update { current ->
+            val updatedBadge = AudioProcessingPolicy.applyProcessedBadgeInvariant(
+                rawBadge = current.activeQualityLabel,
+                isProcessed = isProcessed,
+            )
+            current.copy(
+                isAudioProcessed = isProcessed,
+                activeDspBackendLabel = backendLabel,
+                activeQualityLabel = updatedBadge,
+            )
+        }
     }
 
     fun reportCapabilitiesSummary(summary: String) {
@@ -75,16 +92,20 @@ object PlaybackStateBridge {
 
     fun reportResolvedStream(trackId: String, entry: ResolvedStreamEntry) {
         _meta.update { current ->
+            val effectiveBadge = AudioProcessingPolicy.applyProcessedBadgeInvariant(
+                rawBadge = entry.qualityLabel,
+                isProcessed = current.isAudioProcessed,
+            )
             current.copy(
                 activeTrackId = trackId,
-                activeQualityLabel = entry.qualityLabel,
+                activeQualityLabel = effectiveBadge,
                 activeTransportLabel = entry.transportLabel,
                 activeEngineRoute = entry.engineRoute,
                 activeTransitionLabel = entry.transitionKind.label,
                 isBluetoothOutputActive = entry.isBluetoothOutput,
                 playbackError = null,
                 retryAttempt = 0,
-                resolvedQualityByTrackId = current.resolvedQualityByTrackId + (trackId to entry.qualityLabel),
+                resolvedQualityByTrackId = current.resolvedQualityByTrackId + (trackId to effectiveBadge),
             )
         }
     }
@@ -98,14 +119,18 @@ object PlaybackStateBridge {
         isBluetoothOutput: Boolean = false,
     ) {
         _meta.update { current ->
+            val effectiveBadge = AudioProcessingPolicy.applyProcessedBadgeInvariant(
+                rawBadge = qualityLabel,
+                isProcessed = current.isAudioProcessed,
+            )
             current.copy(
                 activeTrackId = trackId,
-                activeQualityLabel = qualityLabel,
+                activeQualityLabel = effectiveBadge,
                 activeTransportLabel = transportLabel,
                 activeEngineRoute = engineRoute,
                 activeTransitionLabel = transitionLabel,
                 isBluetoothOutputActive = isBluetoothOutput,
-                resolvedQualityByTrackId = current.resolvedQualityByTrackId + (trackId to qualityLabel),
+                resolvedQualityByTrackId = current.resolvedQualityByTrackId + (trackId to effectiveBadge),
             )
         }
     }
@@ -219,17 +244,23 @@ object MediaItemMapper {
         val fallback = fallbackLookup?.invoke(item.mediaId)
         val meta = item.mediaMetadata
         val extras = meta.extras
-        val artworkRes = extras?.getInt(EXTRA_ARTWORK_RES, R.drawable.img_album_midnight_echo_1795789382133)
-            ?.takeIf { it != 0 }
-            ?: fallback?.artworkRes
-            ?: R.drawable.img_album_midnight_echo_1795789382133
+        val resolvedArtistId = extras?.getString(EXTRA_ARTIST_ID) ?: fallback?.artistId ?: "artist_unknown"
+        val resolvedAlbumId = extras?.getString(EXTRA_ALBUM_ID) ?: fallback?.albumId ?: "album_unknown"
+        val rawArtworkRes = extras?.getInt(EXTRA_ARTWORK_RES, 0) ?: 0
+        val artworkRes = ArtworkResResolver.resolveTrackArtwork(
+            trackId = item.mediaId,
+            albumId = resolvedAlbumId,
+            artistId = resolvedArtistId,
+            persistedRes = rawArtworkRes,
+            fallbackRes = fallback?.artworkRes ?: ArtworkResResolver.ART_MIDNIGHT,
+        )
 
         return UiTrack(
             id = item.mediaId,
             title = meta.title?.toString() ?: fallback?.title ?: item.mediaId,
-            artistId = extras?.getString(EXTRA_ARTIST_ID) ?: fallback?.artistId ?: "artist_unknown",
+            artistId = resolvedArtistId,
             artistName = meta.artist?.toString() ?: fallback?.artistName ?: "Unknown Artist",
-            albumId = extras?.getString(EXTRA_ALBUM_ID) ?: fallback?.albumId ?: "album_unknown",
+            albumId = resolvedAlbumId,
             albumTitle = meta.albumTitle?.toString() ?: fallback?.albumTitle ?: "Single",
             durationSeconds = extras?.getInt(EXTRA_DURATION_SECONDS, fallback?.durationSeconds ?: 0)
                 ?: fallback?.durationSeconds ?: 0,

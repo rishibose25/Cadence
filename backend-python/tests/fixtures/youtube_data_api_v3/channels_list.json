@@ -1,0 +1,37 @@
+{
+  "kind": "youtube#channelListResponse",
+  "etag": "sanitized-etag-channels-001",
+  "items": [
+    {
+      "kind": "youtube#channel",
+      "etag": "sanitized-ch-001",
+      "id": "UC_ARTIST_001",
+      "snippet": {
+        "title": "Synth Archive",
+        "description": "Official artist channel.",
+        "customUrl": "@syntharchive",
+        "thumbnails": {
+          "high": {
+            "url": "https://yt3.ggpht.com/sanitized-avatar=s800-c-k-c0x00ffffff-no-rj",
+            "width": 800,
+            "height": 800
+          }
+        }
+      },
+      "contentDetails": {
+        "relatedPlaylists": {
+          "uploads": "UU_ARTIST_001"
+        }
+      },
+      "topicDetails": {
+        "topicCategories": [
+          "https://en.wikipedia.org/wiki/Music"
+        ]
+      }
+    }
+  ],
+  "pageInfo": {
+    "totalResults": 1,
+    "resultsPerPage": 1
+  }
+}

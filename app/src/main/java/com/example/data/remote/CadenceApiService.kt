@@ -24,7 +24,7 @@ import retrofit2.http.Query
  * Retrofit HTTPS API contract mirroring `backend-python/app/routers/`.
  */
 interface CadenceApiService {
-    @GET("health")
+    @GET("v1/health")
     suspend fun getHealth(): HealthResponseDto
 
     @GET("search")
