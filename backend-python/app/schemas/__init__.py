@@ -18,6 +18,26 @@ try:
 except ImportError:
     CONTRACT_VERSION = "1.0.0"
 
+try:
+    from .ytdlp import (
+        Chapter,
+        EpisodeItem,
+        EpisodeListResponse,
+        ErrorEnvelope,
+        HealthExtension,
+        Quality,
+        ResolvedStream,
+        ResultType as YtdlpResultType,
+        SearchItem,
+        SearchKind,
+        SearchResponse as YtdlpSearchResponse,
+        SearchSort,
+        StreamKind,
+        YtdlpHealthBlock,
+    )
+except ImportError:
+    pass
+
 __all__ = [
     "CONTRACT_VERSION",
     "AlbumRef",
@@ -33,4 +53,19 @@ __all__ = [
     "StreamQuality",
     "StreamResolution",
     "Track",
+    # ytdlp
+    "Chapter",
+    "EpisodeItem",
+    "EpisodeListResponse",
+    "ErrorEnvelope",
+    "HealthExtension",
+    "Quality",
+    "ResolvedStream",
+    "YtdlpResultType",
+    "SearchItem",
+    "SearchKind",
+    "YtdlpSearchResponse",
+    "SearchSort",
+    "StreamKind",
+    "YtdlpHealthBlock",
 ]

@@ -1,0 +1,47 @@
+{
+  "_type": "playlist",
+  "id": "ytsearch5:radiohead creep",
+  "title": "radiohead creep",
+  "entries": [
+    {
+      "_type": "url",
+      "id": "YE7VzlLtp-4",
+      "title": "Radiohead - Creep",
+      "url": "https://www.youtube.com/watch?v=YE7VzlLtp-4",
+      "channel": "Radiohead",
+      "channel_id": "UCqECaJ8Gagnn7YCbPEzWH6g",
+      "duration": 233,
+      "timestamp": 1256626800,
+      "upload_date": "20091027",
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/YE7VzlLtp-4/hqdefault.jpg",
+          "width": 480,
+          "height": 360
+        },
+        {
+          "url": "https://i.ytimg.com/vi/YE7VzlLtp-4/mqdefault.jpg",
+          "width": 320,
+          "height": 180
+        }
+      ],
+      "ie_key": "Youtube"
+    },
+    {
+      "_type": "url",
+      "id": "PLxO4C9zQ2kX7Zq9qz8b0qCwYrJkLmN1oP",
+      "title": "Radiohead Essentials Playlist",
+      "url": "https://www.youtube.com/playlist?list=PLxO4C9zQ2kX7Zq9qz8b0qCwYrJkLmN1oP",
+      "channel": "Radiohead Official",
+      "channel_id": "UCqECaJ8Gagnn7YCbPEzWH6g",
+      "thumbnails": [
+        {
+          "url": "https://i.ytimg.com/vi/PLxO4C9zQ2kX7Zq9qz8b0qCwYrJkLmN1oP/hqdefault.jpg",
+          "width": 480,
+          "height": 360
+        }
+      ],
+      "ie_key": "YoutubeTab"
+    }
+  ]
+}
