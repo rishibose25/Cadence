@@ -13,8 +13,12 @@ import com.example.data.contract.PodcastShowDetailDto
 import com.example.data.contract.SearchResponseDto
 import com.example.data.contract.StreamResolutionDto
 import com.example.data.contract.TrackDto
+import com.example.data.contract.YtdlpEpisodeListResponseDto
+import com.example.data.contract.YtdlpResolvedStreamDto
+import com.example.data.contract.YtdlpSearchResponseDto
 import retrofit2.http.Body
 import retrofit2.http.GET
+import retrofit2.http.HEAD
 import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.Path
@@ -22,6 +26,7 @@ import retrofit2.http.Query
 
 /**
  * Retrofit HTTPS API contract mirroring `backend-python/app/routers/`.
+ * Includes additive `/v1` yt-dlp paths (E2-E4).
  */
 interface CadenceApiService {
     @GET("v1/health")
@@ -111,4 +116,42 @@ interface CadenceApiService {
         @Query("allow_transcode") allowTranscode: Boolean = false,
         @Query("preferred_codec") preferredCodec: String? = null,
     ): StreamResolutionDto
+
+    // ===== yt-dlp endpoints (additive /v1 paths) =====
+
+    @GET("v1/search")
+    suspend fun searchYtdlp(
+        @Query("q") query: String,
+        @Query("kind") kind: String = "all",
+        @Query("limit") limit: Int = 20,
+        @Query("sort") sort: String = "relevance",
+        @Query("accept_codecs") acceptCodecs: String? = null,
+    ): YtdlpSearchResponseDto
+
+    @GET("v1/stream/{video_id}")
+    suspend fun resolveYtdlpMetadata(
+        @Path("video_id") videoId: String,
+        @Query("metadata_only") metadataOnly: Boolean = true,
+        @Query("kind") kind: String = "music",
+        @Query("quality") quality: String = "high",
+        @Query("accept_codecs") acceptCodecs: String? = null,
+        @Header("X-Request-Id") requestId: String = "android",
+    ): YtdlpResolvedStreamDto
+
+    @HEAD("v1/stream/{video_id}")
+    suspend fun probeYtdlpStream(
+        @Path("video_id") videoId: String,
+        @Query("kind") kind: String = "music",
+        @Query("quality") quality: String = "high",
+        @Query("accept_codecs") acceptCodecs: String? = null,
+        @Header("Range") rangeHeader: String? = null,
+        @Header("X-Request-Id") requestId: String = "android",
+    ): retrofit2.Response<Unit>
+
+    @GET("v1/podcasts/{id}/episodes")
+    suspend fun getYtdlpPodcastEpisodes(
+        @Path("id") playlistId: String,
+        @Query("limit") limit: Int = 50,
+        @Header("X-Request-Id") requestId: String = "android",
+    ): YtdlpEpisodeListResponseDto
 }

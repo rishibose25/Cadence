@@ -15,6 +15,7 @@ import com.example.data.contract.SourceType
 import com.example.data.contract.StreamQuality
 import com.example.data.contract.StreamResolutionDto
 import com.example.data.contract.TrackDto
+import com.example.data.contract.YtdlpResolvedStreamDto
 import com.example.data.fake.FakeCatalogRepository
 import com.example.data.remote.BackendClientFactory
 import com.example.data.remote.CadenceApiService
@@ -455,6 +456,22 @@ class CatalogRepository(
         acceptCodecs = acceptCodecs,
         allowTranscode = allowTranscode,
         preferredCodec = preferredCodec,
+    )
+
+    suspend fun resolveYtdlpMetadata(
+        baseUrl: String,
+        videoId: String,
+        kind: String,
+        quality: String,
+        acceptCodecs: String? = null,
+        authorizationHeader: String? = null,
+    ): YtdlpResolvedStreamDto = serviceProvider(baseUrl).resolveYtdlpMetadata(
+        videoId = videoId,
+        metadataOnly = true,
+        kind = kind,
+        quality = quality,
+        acceptCodecs = acceptCodecs,
+        requestId = java.util.UUID.randomUUID().toString(),
     )
 
     suspend fun resolveClip(

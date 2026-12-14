@@ -6,6 +6,15 @@ import com.example.data.contract.ArtistRefDto
 import com.example.data.contract.ResultType
 import com.example.data.contract.SourceType
 import com.example.data.contract.TrackDto
+import com.example.data.contract.YtdlpSearchItemDto
+import com.example.data.contract.YtdlpSearchResponseDto
+import com.example.data.contract.YtdlpEpisodeItemDto
+import com.example.data.contract.YtdlpEpisodeListResponseDto
+import com.example.data.contract.YtdlpResolvedStreamDto
+import com.example.data.contract.StreamKindDto
+import com.example.data.contract.SearchKindDto
+import com.example.data.contract.SearchSortDto
+import com.example.data.contract.StreamQuality
 import com.example.ui.model.UiAlbum
 import com.example.ui.model.UiArtist
 import com.example.ui.model.UiPlaylist
@@ -314,5 +323,82 @@ object FakeCatalogRepository {
             durationSeconds = 2320,
             artworkRes = artSolar,
         ),
+    )
+
+    // yt-dlp test fixtures (E6)
+    val ytdlpSearchResponse: YtdlpSearchResponseDto = YtdlpSearchResponseDto(
+        query = "radiohead creep",
+        kind = SearchKindDto.MUSIC,
+        sort = SearchSortDto.RELEVANCE,
+        items = listOf(
+            YtdlpSearchItemDto(
+                source = SourceType.YOUTUBE_MUSIC,
+                sourceId = "YE7VzlLtp-4",
+                resultType = ResultType.SONG,
+                title = "Radiohead - Creep",
+                channelOrAuthor = "Radiohead",
+                durationSeconds = 235,
+                publishedAt = "2009-06-16T00:00:00Z",
+                thumbnailUrl = "https://i.ytimg.com/vi/YE7VzlLtp-4/hqdefault.jpg",
+                kind = StreamKindDto.MUSIC,
+            ),
+            YtdlpSearchItemDto(
+                source = SourceType.YOUTUBE_MUSIC,
+                sourceId = "dQw4w9WgXcQ",
+                resultType = ResultType.SONG,
+                title = "Rick Astley - Never Gonna Give You Up",
+                channelOrAuthor = "RickAstleyVEVO",
+                durationSeconds = 213,
+                publishedAt = "2009-10-25T00:00:00Z",
+                thumbnailUrl = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+                kind = StreamKindDto.MUSIC,
+            ),
+        ),
+        cached = false,
+        resolverVersion = "2026.12.6",
+    )
+
+    val ytdlpEpisodeListResponse: YtdlpEpisodeListResponseDto = YtdlpEpisodeListResponseDto(
+        playlistId = "PLrAXtmErMPwOxq2jJkqV8jZjQjKqKqKqK",
+        title = "The Joe Rogan Experience",
+        episodes = listOf(
+            YtdlpEpisodeItemDto(
+                videoId = "ep1_abc123",
+                title = "Joe Rogan Experience #1 - Brian Redban",
+                durationSeconds = 7200,
+                publishedAt = "2009-12-24T00:00:00Z",
+                channelOrAuthor = "PowerfulJRE",
+            ),
+            YtdlpEpisodeItemDto(
+                videoId = "ep2_def456",
+                title = "Joe Rogan Experience #2 - Eddie Bravo",
+                durationSeconds = 6800,
+                publishedAt = "2010-01-14T00:00:00Z",
+                channelOrAuthor = "PowerfulJRE",
+            ),
+        ),
+        cached = false,
+    )
+
+    val ytdlpResolvedStream: YtdlpResolvedStreamDto = YtdlpResolvedStreamDto(
+        videoId = "YE7VzlLtp-4",
+        kind = StreamKindDto.MUSIC,
+        codec = "opus",
+        container = "webm",
+        bitrateKbps = 128,
+        sampleRate = 48000,
+        channels = 2,
+        durationS = 235.5f,
+        contentLength = 3780000L,
+        loudness = -14.5f,
+        chapters = listOf(
+            com.example.data.contract.YtdlpChapterDto("Intro", 0f, 30f),
+            com.example.data.contract.YtdlpChapterDto("Verse 1", 30f, 60f),
+        ),
+        expiresAt = "2026-12-14T15:00:00Z",
+        resolverVersion = "2026.12.6",
+        resolvedAt = "2026-12-14T10:00:00Z",
+        quality = StreamQuality.HIGH,
+        mimeType = "audio/webm",
     )
 }

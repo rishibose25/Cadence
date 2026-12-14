@@ -375,6 +375,27 @@ data class DataApiHealthDto(
 )
 
 @Serializable
+data class YtdlpHealthBlockDto(
+    val version: String? = null,
+    val enabled: Boolean = true,
+    @SerialName("last_successful_resolve_at")
+    val lastSuccessfulResolveAt: String? = null,
+    @SerialName("last_search_at")
+    val lastSearchAt: String? = null,
+    @SerialName("last_resolve_at")
+    val lastResolveAt: String? = null,
+    @SerialName("last_upgrade_status")
+    val lastUpgradeStatus: String? = null,
+    @SerialName("last_upgrade_at")
+    val lastUpgradeAt: String? = null,
+    @SerialName("canary_status")
+    val canaryStatus: String? = null,
+    @SerialName("workers_busy")
+    val workersBusy: Int = 0,
+    val cache: Map<String, Int> = emptyMap(),
+)
+
+@Serializable
 data class HealthResponseDto(
     val status: String,
     val service: String,
@@ -389,6 +410,7 @@ data class HealthResponseDto(
     val redisConfigured: Boolean,
     @SerialName("data_api")
     val dataApi: DataApiHealthDto? = null,
+    val ytdlp: YtdlpHealthBlockDto? = null,
 )
 
 @Serializable
@@ -503,4 +525,161 @@ data class ClipResolutionDto(
     val expiresAtEpochMs: Long? = null,
     @SerialName("schema_version")
     val schemaVersion: String = CONTRACT_VERSION,
+)
+
+/**
+ * yt-dlp search result item.
+ */
+@Serializable
+data class YtdlpSearchItemDto(
+    val source: SourceType = SourceType.YOUTUBE_MUSIC,
+    @SerialName("source_id")
+    val sourceId: String? = null,
+    @SerialName("playlist_id")
+    val playlistId: String? = null,
+    @SerialName("result_type")
+    val resultType: ResultType = ResultType.SONG,
+    val title: String,
+    @SerialName("channel_or_author")
+    val channelOrAuthor: String? = null,
+    @SerialName("duration_seconds")
+    val durationSeconds: Int? = null,
+    @SerialName("published_at")
+    val publishedAt: String? = null,
+    @SerialName("thumbnail_url")
+    val thumbnailUrl: String? = null,
+    val kind: StreamKindDto = StreamKindDto.MUSIC,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+@Serializable
+enum class StreamKindDto {
+    @SerialName("music")
+    MUSIC,
+    @SerialName("podcast")
+    PODCAST,
+}
+
+@Serializable
+enum class SearchKindDto {
+    @SerialName("all")
+    ALL,
+    @SerialName("music")
+    MUSIC,
+    @SerialName("podcast")
+    PODCAST,
+}
+
+@Serializable
+enum class SearchSortDto {
+    @SerialName("relevance")
+    RELEVANCE,
+    @SerialName("recent")
+    RECENT,
+}
+
+/**
+ * yt-dlp search response.
+ */
+@Serializable
+data class YtdlpSearchResponseDto(
+    val query: String,
+    val kind: SearchKindDto = SearchKindDto.ALL,
+    val sort: SearchSortDto = SearchSortDto.RELEVANCE,
+    val items: List<YtdlpSearchItemDto> = emptyList(),
+    val cached: Boolean = false,
+    @SerialName("resolver_version")
+    val resolverVersion: String,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+/**
+ * yt-dlp podcast episode item.
+ */
+@Serializable
+data class YtdlpEpisodeItemDto(
+    @SerialName("video_id")
+    val videoId: String,
+    val title: String,
+    @SerialName("duration_seconds")
+    val durationSeconds: Int? = null,
+    @SerialName("published_at")
+    val publishedAt: String? = null,
+    @SerialName("channel_or_author")
+    val channelOrAuthor: String? = null,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+/**
+ * yt-dlp podcast episodes response.
+ */
+@Serializable
+data class YtdlpEpisodeListResponseDto(
+    @SerialName("playlist_id")
+    val playlistId: String,
+    val title: String? = null,
+    val episodes: List<YtdlpEpisodeItemDto> = emptyList(),
+    val cached: Boolean = false,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+/**
+ * yt-dlp resolved stream metadata (for metadata_only=true prefetch).
+ */
+@Serializable
+data class YtdlpResolvedStreamDto(
+    @SerialName("video_id")
+    val videoId: String,
+    val kind: StreamKindDto,
+    val codec: String,
+    val container: String,
+    @SerialName("bitrate_kbps")
+    val bitrateKbps: Int? = null,
+    @SerialName("sample_rate")
+    val sampleRate: Int? = null,
+    val channels: Int? = null,
+    @SerialName("duration_s")
+    val durationS: Float,
+    @SerialName("content_length")
+    val contentLength: Long? = null,
+    val loudness: Float? = null,
+    val chapters: List<YtdlpChapterDto>? = null,
+    @SerialName("expires_at")
+    val expiresAt: String,
+    @SerialName("resolver_version")
+    val resolverVersion: String,
+    @SerialName("resolved_at")
+    val resolvedAt: String,
+    val quality: StreamQuality,
+    @SerialName("mime_type")
+    val mimeType: String? = null,
+    @SerialName("schema_version")
+    val schemaVersion: String = CONTRACT_VERSION,
+)
+
+@Serializable
+data class YtdlpChapterDto(
+    val title: String,
+    @SerialName("start_s")
+    val startS: Float,
+    @SerialName("end_s")
+    val endS: Float? = null,
+)
+
+/**
+ * yt-dlp error envelope (matches backend ErrorEnvelope).
+ */
+@Serializable
+data class YtdlpErrorEnvelopeDto(
+    val code: String,
+    val message: String,
+    @SerialName("recovery_action")
+    val recoveryAction: String,
+    val retryable: Boolean,
+    @SerialName("request_id")
+    val requestId: String,
 )
