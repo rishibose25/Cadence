@@ -7,7 +7,7 @@ from app.schemas.ytdlp import EpisodeListResponse, ErrorEnvelope
 from app.services.ytdlp import YtdlpWorkerPool
 from app.services.ytdlp.validation import ValidatedPlaylistId
 from app.services.ytdlp.mapping import map_episodes
-from app.services.ytdlp.errors import map_ytdlp_exception, raise_typed_error, TypedYtdlpError
+from app.services.ytdlp.errors import map_ytdlp_exception, raise_typed_error, TypedYtdlpError, YtdlpErrorCode
 from app.services.playback_trace import emit_server_trace
 
 router = APIRouter(prefix="/v1", tags=["yt-dlp podcasts"])
@@ -51,7 +51,7 @@ async def get_podcast_episodes(
     except ValueError as exc:
         raise_typed_error(
             TypedYtdlpError(
-                code="InvalidInput",
+                code=YtdlpErrorCode.INVALID_INPUT,
                 http_status=400,
                 message=str(exc),
                 recovery_action="fix_input",
