@@ -57,6 +57,9 @@ import com.example.ui.components.TrackRowItem
 import com.example.ui.components.VerticalSideTabRail
 import com.example.ui.model.SearchCategory
 import com.example.ui.model.UiTrack
+import com.example.ui.model.UiYtdlpSearchItem
+import com.example.ui.model.YtdlpItemKind
+import com.example.ui.model.YtdlpResultType
 import com.example.ui.viewmodel.CadenceShellUiState
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -79,6 +82,7 @@ fun SearchScreen(
     onOpenTrackDetail: (String) -> Unit,
     onPlayPlaylist: (com.example.ui.model.UiPlaylist) -> Unit = {},
     onRetrySearch: () -> Unit = {},
+    onPlayYtdlpTrack: (UiYtdlpSearchItem) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Music-only policy: Songs, Albums, Artists, Playlists only (no Videos tab).
@@ -107,6 +111,12 @@ fun SearchScreen(
             icon = Icons.Rounded.PlaylistPlay,
             testTag = "search_tab_playlists",
         ),
+        SideTabItem(
+            id = SearchCategory.YTDLP,
+            label = stringResource(R.string.tab_ytdlp),
+            icon = Icons.Rounded.MusicNote,
+            testTag = "search_tab_ytdlp",
+        ),
     )
 
     val q = uiState.searchQuery.trim()
@@ -114,6 +124,8 @@ fun SearchScreen(
     val filteredAlbums = uiState.searchAlbums
     val filteredArtists = uiState.searchArtists
     val filteredPlaylists = uiState.searchPlaylists
+    val ytdlpItems = uiState.searchYtdlpItems
+    val ytdlpStatus = uiState.searchYtdlpStatus
 
     Column(
         modifier = modifier
@@ -491,9 +503,114 @@ fun SearchScreen(
                             }
                         }
                     }
+
+                    SearchCategory.YTDLP -> {
+                        if (ytdlpItems.isEmpty() && ytdlpStatus !is CatalogSyncStatus.Loading) {
+                            item { EmptySearchState() }
+                        } else {
+                            items(ytdlpItems, key = { it.id }) { ytdlpItem ->
+                                YtdlpSearchResultItem(
+                                    item = ytdlpItem,
+                                    isCurrent = ytdlpItem.id == uiState.currentTrack?.id?.removePrefix("yt:"),
+                                    onClick = { onPlayYtdlpTrack(ytdlpItem) },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun YtdlpSearchResultItem(
+    item: UiYtdlpSearchItem,
+    isCurrent: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val kindIcon = when (item.kind) {
+        YtdlpItemKind.MUSIC -> Icons.Rounded.MusicNote
+        YtdlpItemKind.PODCAST -> Icons.Rounded.Mic
+    }
+    val kindLabel = when (item.kind) {
+        YtdlpItemKind.MUSIC -> "Music"
+        YtdlpItemKind.PODCAST -> "Podcast"
+    }
+    val resultTypeLabel = when (item.resultType) {
+        YtdlpResultType.SONG -> "Song"
+        YtdlpResultType.PLAYLIST -> "Playlist"
+        YtdlpResultType.PODCAST_EPISODE -> "Episode"
+        YtdlpResultType.VIDEO -> "Video"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+            )
+            .clickable { onClick() }
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ArtworkView(
+            artworkRes = item.artworkRes,
+            artworkUrl = item.artworkUrl,
+            contentDescription = item.title,
+            modifier = Modifier.size(54.dp),
+            shape = RoundedCornerShape(8.dp),
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = item.artistName,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (item.durationSeconds != null) {
+                    Text(
+                        text = item.formattedDuration,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (item.publishedLabel != null) {
+                    Text(
+                        text = item.publishedLabel!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = "$kindLabel · $resultTypeLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        Icon(
+            imageVector = kindIcon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(24.dp),
+        )
     }
 }
 

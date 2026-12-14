@@ -18,6 +18,7 @@ enum class SearchCategory {
     ALBUMS,
     ARTISTS,
     PLAYLISTS,
+    YTDLP,
 }
 
 enum class AlbumDetailTab {
@@ -198,6 +199,36 @@ data class UiPodcastEpisode(
         isPodcastEpisode = true,
         podcastShowId = showId,
     )
+}
+
+/** yt-dlp search result item mapped for UI display */
+data class UiYtdlpSearchItem(
+    val id: String,                      // "yt:<video_id>" or "yt:playlist:<playlist_id>"
+    val title: String,
+    val artistName: String,              // channel/author
+    val durationSeconds: Int? = null,
+    @DrawableRes val artworkRes: Int,
+    val artworkUrl: String? = null,
+    val kind: YtdlpItemKind = YtdlpItemKind.MUSIC,
+    val resultType: YtdlpResultType = YtdlpResultType.SONG,
+    val publishedLabel: String? = null,
+) {
+    val formattedDuration: String
+        get() = durationSeconds?.let { formatSeconds(it) } ?: "Live"
+
+    val isMetadataOnly: Boolean = true
+}
+
+enum class YtdlpItemKind {
+    MUSIC,
+    PODCAST,
+}
+
+enum class YtdlpResultType {
+    SONG,
+    PLAYLIST,
+    PODCAST_EPISODE,
+    VIDEO,
 }
 
 enum class LyricsSource(val label: String) {

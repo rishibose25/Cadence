@@ -87,6 +87,9 @@ import com.example.ui.model.UiPlaylist
 import com.example.ui.model.UiPodcastEpisode
 import com.example.ui.model.UiPodcastShow
 import com.example.ui.model.UiTrack
+import com.example.ui.model.UiYtdlpSearchItem
+import com.example.ui.model.YtdlpItemKind
+import com.example.ui.model.YtdlpResultType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -178,6 +181,8 @@ private data class LocalShellState(
     val searchAlbums: List<UiAlbum> = FakeCatalogRepository.albums,
     val searchArtists: List<UiArtist> = FakeCatalogRepository.artists,
     val searchPlaylists: List<UiPlaylist> = FakeCatalogRepository.playlists,
+    val searchYtdlpItems: List<UiYtdlpSearchItem> = emptyList(),
+    val searchYtdlpStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val searchStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val searchHistory: List<String> = listOf("Midnight Echo", "Nadia Thorne", "Abyssal"),
     val isSearchHistoryPaused: Boolean = false,
@@ -300,6 +305,8 @@ data class CadenceShellUiState(
     val searchAlbums: List<UiAlbum> = FakeCatalogRepository.albums,
     val searchArtists: List<UiArtist> = FakeCatalogRepository.artists,
     val searchPlaylists: List<UiPlaylist> = FakeCatalogRepository.playlists,
+    val searchYtdlpItems: List<UiYtdlpSearchItem> = emptyList(),
+    val searchYtdlpStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val searchStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val searchHistory: List<String> = listOf("Midnight Echo", "Nadia Thorne", "Abyssal"),
     val isSearchHistoryPaused: Boolean = false,
@@ -545,6 +552,8 @@ class CadenceShellViewModel(
             searchAlbums = shell.searchAlbums,
             searchArtists = shell.searchArtists,
             searchPlaylists = shell.searchPlaylists,
+            searchYtdlpItems = shell.searchYtdlpItems,
+            searchYtdlpStatus = shell.searchYtdlpStatus,
             searchStatus = shell.searchStatus,
             searchHistory = shell.searchHistory,
             isSearchHistoryPaused = shell.isSearchHistoryPaused,
@@ -1940,17 +1949,27 @@ class CadenceShellViewModel(
 
     fun updateSearchQuery(query: String) {
         localState.update { it.copy(searchQuery = query) }
-        triggerSearch(immediate = query.isBlank())
+        val category = localState.value.searchCategory
+        if (category == SearchCategory.YTDLP) {
+            triggerYtdlpSearch(immediate = query.isBlank())
+        } else {
+            triggerSearch(immediate = query.isBlank())
+        }
     }
 
     fun selectSearchCategory(category: SearchCategory) {
         localState.update { it.copy(searchCategory = category) }
-        triggerSearch(immediate = true)
+        if (category == SearchCategory.YTDLP) {
+            triggerYtdlpSearch(immediate = true)
+        } else {
+            triggerSearch(immediate = true)
+        }
     }
 
     fun submitSearch(query: String) {
         val trimmed = query.trim()
         val paused = localState.value.isSearchHistoryPaused
+        val currentCategory = localState.value.searchCategory
         localState.update { state ->
             val updatedHistory =
                 if (trimmed.isNotEmpty() && !paused) {
@@ -1971,7 +1990,11 @@ class CadenceShellViewModel(
                 refreshDatabaseStatsNow()
             }
         }
-        triggerSearch(immediate = true)
+        if (currentCategory == SearchCategory.YTDLP) {
+            triggerYtdlpSearch(immediate = true)
+        } else {
+            triggerSearch(immediate = true)
+        }
     }
 
     fun toggleSearchHistoryPaused() {
@@ -2654,6 +2677,109 @@ class CadenceShellViewModel(
                     )
                 }
             }
+        }
+    }
+
+    private fun triggerYtdlpSearch(immediate: Boolean) {
+        searchDebounceJob?.cancel()
+        searchDebounceJob = viewModelScope.launch {
+            if (!immediate) {
+                delay(350L)
+            }
+            val query = localState.value.searchQuery
+
+            if (query.isBlank()) {
+                localState.update {
+                    it.copy(
+                        searchYtdlpItems = emptyList(),
+                        searchYtdlpStatus = CatalogSyncStatus.Idle,
+                    )
+                }
+                return@launch
+            }
+
+            val prefs = PlaybackPreferencesStore.state.value
+            if (prefs.offlineModeEnabled) {
+                localState.update {
+                    it.copy(
+                        searchYtdlpItems = emptyList(),
+                        searchYtdlpStatus = CatalogSyncStatus.OfflineFallback("Offline mode enabled"),
+                    )
+                }
+                return@launch
+            }
+
+            localState.update { it.copy(searchYtdlpStatus = CatalogSyncStatus.Loading) }
+            val acceptCodecs = CodecCapabilityMatrix.inspect(getApplication()).acceptCodecsParam()
+            val result = runCatching {
+                catalogRepository.serviceProvider(prefs.backendBaseUrl).searchYtdlp(
+                    query = query,
+                    kind = "all",
+                    limit = 20,
+                    sort = "relevance",
+                    acceptCodecs = acceptCodecs,
+                )
+            }
+            localState.update { state ->
+                when {
+                    result.isSuccess -> {
+                        val items = result.getOrThrow().items.map { dto ->
+                            val (kind, resultType) = when (dto.kind) {
+                                com.example.data.contract.StreamKindDto.MUSIC -> YtdlpItemKind.MUSIC to YtdlpResultType.SONG
+                                com.example.data.contract.StreamKindDto.PODCAST -> YtdlpItemKind.PODCAST to YtdlpResultType.PODCAST_EPISODE
+                            }
+                            val idPrefix = if (dto.playlistId != null) "yt:playlist:" else "yt:"
+                            val id = "$idPrefix${dto.sourceId ?: dto.playlistId ?: ""}"
+                            UiYtdlpSearchItem(
+                                id = id,
+                                title = dto.title,
+                                artistName = dto.channelOrAuthor ?: "Unknown",
+                                durationSeconds = dto.durationSeconds,
+                                artworkRes = com.example.R.drawable.img_album_midnight_echo_1795789382133,
+                                artworkUrl = dto.thumbnailUrl,
+                                kind = kind,
+                                resultType = resultType,
+                                publishedLabel = dto.publishedAt?.let { formatPublished(it) },
+                            )
+                        }
+                        state.copy(
+                            searchYtdlpItems = items,
+                            searchYtdlpStatus = CatalogSyncStatus.LiveBackend(result.getOrThrow().resolverVersion),
+                        )
+                    }
+                    result.exception is retrofit2.HttpException -> {
+                        val httpErr = result.exception as retrofit2.HttpException
+                        state.copy(
+                            searchYtdlpItems = emptyList(),
+                            searchYtdlpStatus = CatalogSyncStatus.OfflineFallback("yt-dlp search failed: HTTP ${httpErr.code()}"),
+                        )
+                    }
+                    else -> {
+                        state.copy(
+                            searchYtdlpItems = emptyList(),
+                            searchYtdlpStatus = CatalogSyncStatus.OfflineFallback(result.exceptionOrNull()?.message ?: "yt-dlp search failed"),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun formatPublished(iso: String): String? {
+        return try {
+            val instant = java.time.Instant.parse(iso)
+            val now = java.time.Instant.now()
+            val diff = java.time.Duration.between(instant, now)
+            when {
+                diff.toDays() >= 365 -> "${diff.toDays() / 365}y ago"
+                diff.toDays() >= 30 -> "${diff.toDays() / 30}mo ago"
+                diff.toDays() > 0 -> "${diff.toDays()}d ago"
+                diff.toHours() > 0 -> "${diff.toHours()}h ago"
+                diff.toMinutes() > 0 -> "${diff.toMinutes()}m ago"
+                else -> "Just now"
+            }
+        } catch (e: Exception) {
+            null
         }
     }
 
