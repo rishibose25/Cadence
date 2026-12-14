@@ -156,6 +156,11 @@ private data class LocalShellState(
     val remotePodcastEpisodes: List<UiPodcastEpisode> = emptyList(),
     val activePodcastShowId: String? = null,
     val isPodcastShowLoading: Boolean = false,
+    val ytdlpPodcastShows: List<UiPodcastShow> = emptyList(),
+    val ytdlpPodcastEpisodes: List<UiPodcastEpisode> = emptyList(),
+    val activeYtdlpPodcastShowId: String? = null,
+    val isYtdlpPodcastShowLoading: Boolean = false,
+    val ytdlpPodcastStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val quickPicksStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val featuredSections: List<UiFeaturedSection> = emptyList(),
     val featuredStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
@@ -237,6 +242,11 @@ data class CadenceShellUiState(
     val podcastSearchStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val activePodcastShowId: String? = null,
     val isPodcastShowLoading: Boolean = false,
+    val ytdlpPodcastShows: List<UiPodcastShow> = emptyList(),
+    val ytdlpPodcastEpisodes: List<UiPodcastEpisode> = emptyList(),
+    val activeYtdlpPodcastShowId: String? = null,
+    val isYtdlpPodcastShowLoading: Boolean = false,
+    val ytdlpPodcastStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val quickPicksStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val featuredSections: List<UiFeaturedSection> = emptyList(),
     val featuredStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
@@ -489,6 +499,11 @@ class CadenceShellViewModel(
             podcastSearchStatus = shell.podcastSearchStatus,
             activePodcastShowId = shell.activePodcastShowId,
             isPodcastShowLoading = shell.isPodcastShowLoading,
+            ytdlpPodcastShows = shell.ytdlpPodcastShows,
+            ytdlpPodcastEpisodes = shell.ytdlpPodcastEpisodes,
+            activeYtdlpPodcastShowId = shell.activeYtdlpPodcastShowId,
+            isYtdlpPodcastShowLoading = shell.isYtdlpPodcastShowLoading,
+            ytdlpPodcastStatus = shell.ytdlpPodcastStatus,
             quickPicksStatus = shell.quickPicksStatus,
             featuredSections = shell.featuredSections,
             featuredStatus = shell.featuredStatus,
@@ -1636,6 +1651,26 @@ class CadenceShellViewModel(
         }
     }
 
+    fun playYtdlpSearchItem(item: UiYtdlpSearchItem) {
+        // yt-dlp items are played via StreamResolver which handles yt: prefixed track IDs
+        val uiTrack = UiTrack(
+            id = item.id,
+            title = item.title,
+            artistId = "yt_channel",
+            artistName = item.artistName,
+            albumId = if (item.resultType == YtdlpResultType.PLAYLIST) item.id else "yt_album",
+            albumTitle = if (item.resultType == YtdlpResultType.PLAYLIST) item.title else "YouTube Music",
+            durationSeconds = item.durationSeconds ?: 0,
+            artworkRes = item.artworkRes,
+            artworkUrl = item.artworkUrl,
+            qualityLabel = "YouTube",
+            isMetadataOnly = true,
+            isPodcastEpisode = item.kind == YtdlpItemKind.PODCAST,
+        )
+        localState.update { it.copy(fallbackQueue = listOf(uiTrack), fallbackTrackIndex = 0) }
+        playbackConnection.playTracks(listOf(uiTrack), 0)
+    }
+
     fun shuffleAll(tracks: List<UiTrack> = uiState.value.filteredSortedSongs.ifEmpty { uiState.value.tracks }) {
         if (tracks.isEmpty()) return
         val shuffled = tracks.shuffled()
@@ -2158,8 +2193,29 @@ class CadenceShellViewModel(
         }
     }
 
-    fun closePodcastShow() {
-        localState.update { it.copy(activePodcastShowId = null) }
+    fun openYtdlpPodcastShow(playlistId: String) {
+        val showId = "yt:playlist:$playlistId"
+        localState.update { it.copy(activeYtdlpPodcastShowId = showId) }
+        val prefs = PlaybackPreferencesStore.state.value
+        if (prefs.offlineModeEnabled) return
+        viewModelScope.launch {
+            localState.update { it.copy(isYtdlpPodcastShowLoading = true, ytdlpPodcastStatus = CatalogSyncStatus.Loading) }
+            val result = catalogRepository.fetchYtdlpPodcastEpisodes(prefs.backendBaseUrl, playlistId)
+            result.onSuccess { (show, episodes) ->
+                localState.update { it.copy(
+                    ytdlpPodcastShows = it.ytdlpPodcastShows + show,
+                    ytdlpPodcastEpisodes = it.ytdlpPodcastEpisodes + episodes,
+                    ytdlpPodcastStatus = CatalogSyncStatus.LiveBackend("2026.12.6"),
+                )}
+            }.onFailure { err ->
+                localState.update { it.copy(ytdlpPodcastStatus = CatalogSyncStatus.OfflineFallback(err.message ?: "Failed to load yt-dlp podcast")) }
+            }
+            localState.update { it.copy(isYtdlpPodcastShowLoading = false) }
+        }
+    }
+
+    fun closeYtdlpPodcastShow() {
+        localState.update { it.copy(activeYtdlpPodcastShowId = null) }
     }
 
     fun playPodcastEpisode(episode: UiPodcastEpisode) {
@@ -2184,6 +2240,22 @@ class CadenceShellViewModel(
                 ),
             )
         }
+        val resumeMs = if (episode.isPlayed) 0L else episode.resumePositionMs.coerceAtLeast(0L)
+        val uiTrack = episode.toUiTrack()
+        localState.update {
+            it.copy(fallbackQueue = listOf(uiTrack), fallbackTrackIndex = 0)
+        }
+        playbackConnection.playTracks(listOf(uiTrack), 0, startPositionMs = resumeMs)
+    }
+
+    fun playYtdlpPodcastEpisode(episode: UiPodcastEpisode) {
+        // yt-dlp episodes are metadata-only until resolved via StreamResolver
+        // The trackId will be "yt:<video_id>" which StreamResolver handles
+        val showSpeed = uiState.value.ytdlpPodcastShows.firstOrNull { it.id == episode.showId }?.preferredSpeed ?: 1.0f
+        if (savedMusicSpeedBeforePodcast == null) {
+            savedMusicSpeedBeforePodcast = PlaybackPreferencesStore.state.value.dsp.playbackSpeed
+        }
+        PlaybackPreferencesStore.setPlaybackSpeed(showSpeed)
         val resumeMs = if (episode.isPlayed) 0L else episode.resumePositionMs.coerceAtLeast(0L)
         val uiTrack = episode.toUiTrack()
         localState.update {

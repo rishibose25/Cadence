@@ -83,6 +83,7 @@ fun SearchScreen(
     onPlayPlaylist: (com.example.ui.model.UiPlaylist) -> Unit = {},
     onRetrySearch: () -> Unit = {},
     onPlayYtdlpTrack: (UiYtdlpSearchItem) -> Unit = {},
+    onOpenYtdlpPlaylist: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Music-only policy: Songs, Albums, Artists, Playlists only (no Videos tab).
@@ -509,11 +510,22 @@ fun SearchScreen(
                             item { EmptySearchState() }
                         } else {
                             items(ytdlpItems, key = { it.id }) { ytdlpItem ->
-                                YtdlpSearchResultItem(
-                                    item = ytdlpItem,
-                                    isCurrent = ytdlpItem.id == uiState.currentTrack?.id?.removePrefix("yt:"),
-                                    onClick = { onPlayYtdlpTrack(ytdlpItem) },
-                                )
+                                when (ytdlpItem.resultType) {
+                                    YtdlpResultType.PLAYLIST -> {
+                                        YtdlpSearchResultItem(
+                                            item = ytdlpItem,
+                                            isCurrent = false,
+                                            onClick = { onOpenYtdlpPlaylist(ytdlpItem.id.removePrefix("yt:playlist:")) },
+                                        )
+                                    }
+                                    else -> {
+                                        YtdlpSearchResultItem(
+                                            item = ytdlpItem,
+                                            isCurrent = ytdlpItem.id == uiState.currentTrack?.id?.removePrefix("yt:"),
+                                            onClick = { onPlayYtdlpTrack(ytdlpItem) },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
