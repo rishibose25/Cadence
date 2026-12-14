@@ -197,6 +197,8 @@ def map_resolved_stream(
         resolved_at=datetime.now(timezone.utc),
         quality=ctx.params.quality,  # type: ignore[arg-type]
         mime_type=_mime_type_for_container(chosen.container),
+        upstream_url=chosen.url,
+        upstream_headers=chosen.http_headers,
     )
 
 

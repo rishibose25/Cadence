@@ -27,7 +27,10 @@ class Chapter(BaseModel):
 
 
 class ResolvedStream(BaseModel):
-    """Resolved audio stream metadata (never includes upstream URL)."""
+    """Resolved audio stream metadata.
+
+    upstream_url and upstream_headers are server-side only (never serialized to JSON).
+    """
 
     video_id: str = Field(pattern=r"^[A-Za-z0-9_-]{11}$")
     kind: StreamKind
@@ -45,6 +48,9 @@ class ResolvedStream(BaseModel):
     resolved_at: datetime
     quality: Quality
     mime_type: str | None = None
+    # Server-side only fields (populated by mapping, excluded from JSON)
+    upstream_url: str | None = Field(default=None, exclude=True)
+    upstream_headers: dict[str, str] | None = Field(default=None, exclude=True)
 
     model_config = {
         "json_schema_extra": {

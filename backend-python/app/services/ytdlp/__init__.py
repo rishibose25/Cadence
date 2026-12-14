@@ -1,4 +1,4 @@
-"""yt-dlp service package (E2).
+"""yt-dlp service package (E2/E3).
 
 Exports public service classes and typed errors.
 """
@@ -28,6 +28,8 @@ try:
     from .worker import YtdlpWorkerPool, WorkerStats
     from .search import YtdlpSearchService
     from .resolve import YtdlpResolveService
+    from .cache import YtdlpSearchCache, YtdlpResolveCache
+    from .ytdlp_proxy import YtdlpRangeProxy, UpstreamProxyError, InvalidRangeError
 except ImportError:
     # Allow partial imports during development
     pass
@@ -69,4 +71,11 @@ __all__ = [
     # Services
     "YtdlpSearchService",
     "YtdlpResolveService",
+    # Cache (E3)
+    "YtdlpSearchCache",
+    "YtdlpResolveCache",
+    # Proxy (E3)
+    "YtdlpRangeProxy",
+    "UpstreamProxyError",
+    "InvalidRangeError",
 ]
