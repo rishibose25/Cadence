@@ -646,9 +646,27 @@ class StreamResolver(
                 null
             }
 
+            // Try yt-dlp resolver for yt:/ytm: tracks before backend
+            val ytdlpState = if (trackId.startsWith("yt:") || trackId.startsWith("ytm:")) {
+                resolveYtdlpStream(
+                    trackId = safeTrackId,
+                    targetQuality = targetQuality,
+                    transport = transport,
+                    btActive = btActive,
+                    transitionKind = transitionKind,
+                    metadataDurationMs = metadataDurationMs,
+                    excludedResolvers = excludedResolvers,
+                )
+            } else {
+                null
+            }
+
             val resolvedState = when {
                 directState is MediaResolutionState.Ready -> directState
                 directState is MediaResolutionState.UnsupportedSource -> directState
+                ytdlpState is MediaResolutionState.Ready -> ytdlpState
+                ytdlpState is MediaResolutionState.UnsupportedSource -> ytdlpState
+                ytdlpState is MediaResolutionState.PreviewOnly -> ytdlpState
                 RESOLVER_BACKEND !in excludedResolvers -> {
                     val backendState = resolveRemoteAuthorized(
                         trackId = safeTrackId,
@@ -671,6 +689,7 @@ class StreamResolver(
                     }
                 }
                 directState != null -> directState
+                ytdlpState != null -> ytdlpState
                 else -> MediaResolutionState.Unavailable(
                     trackId = safeTrackId,
                     errorCode = "no_remaining_resolvers",
@@ -840,6 +859,213 @@ class StreamResolver(
             cache[trackId] = entry
         }
         return MediaResolutionState.Ready(entry)
+    }
+
+    private suspend fun resolveYtdlpStream(
+        trackId: String,
+        targetQuality: StreamQuality,
+        transport: NetworkTransport,
+        btActive: Boolean,
+        transitionKind: TransitionKind,
+        metadataDurationMs: Long? = null,
+        excludedResolvers: Set<String>,
+    ): MediaResolutionState? {
+        // Only handle yt: prefix tracks
+        if (!trackId.startsWith("yt:") && !trackId.startsWith("ytm:")) {
+            return null
+        }
+
+        if (RESOLVER_YTDLP in excludedResolvers) {
+            return null
+        }
+
+        val videoId = trackId.removePrefix("yt:").removePrefix("ytm:")
+        if (!PlaybackUriValidator.validateSafeIdentifierOrNull(videoId, "videoId")) {
+            return MediaResolutionState.Unavailable(
+                trackId = trackId,
+                errorCode = "invalid_video_id",
+                message = "Invalid YouTube video identifier.",
+            )
+        }
+
+        // Check if we have a cached resolved stream
+        if (!forceRefresh && excludedResolvers.isEmpty()) {
+            val cached = synchronized(cacheLock) { cache[trackId] }
+            if (
+                cached != null &&
+                cached.qualityTier == targetQuality &&
+                cached.resolverName == RESOLVER_YTDLP &&
+                !UrlExpiryEvaluator.isExpiredOrExpiringSoon(cached.expiresAtEpochMs)
+            ) {
+                val cachedValidation = StreamDurationValidator.validate(
+                    metadataDurationMs = metadataDurationMs,
+                    streamDurationMs = cached.durationMs,
+                    contentLengthBytes = cached.contentLengthBytes,
+                    bitrateKbps = cached.bitrateKbps,
+                )
+                if (cachedValidation is StreamDurationValidationResult.Valid) {
+                    return MediaResolutionState.Ready(cached)
+                }
+                invalidate(trackId)
+            }
+        }
+
+        return try {
+            // Call yt-dlp metadata endpoint
+            val resolved = catalogRepository.resolveYtdlpMetadata(
+                baseUrl = prefs.backendBaseUrl,
+                videoId = videoId,
+                kind = if (prefs.preferPodcastForLongContent && (metadataDurationMs ?: 0) >= 1200_000L) "podcast" else "music",
+                quality = targetQuality.name.lowercase(),
+                acceptCodecs = CodecCapabilityMatrix.inspect(context).acceptCodecsList().joinToString(","),
+                authorizationHeader = authorizationTokenProvider()?.let {
+                    if (it.startsWith("Bearer ", ignoreCase = true)) it else "Bearer $it"
+                },
+            )
+
+            // Validate upstream URL exists
+            val upstreamUrl = resolved.upstreamUrl?.trim().orEmpty()
+            if (upstreamUrl.isEmpty()) {
+                return MediaResolutionState.Unavailable(
+                    trackId = trackId,
+                    errorCode = "missing_upstream_url",
+                    message = "Backend did not provide upstream URL for $trackId.",
+                )
+            }
+
+            // Validate upstream host
+            val validatedUri = try {
+                PlaybackUriValidator.validateYtdlpUpstreamUri(upstreamUrl)
+            } catch (invalid: InvalidPlaybackUriException) {
+                CadenceDiagnosticsLog.warn("Resolver", "Rejected yt-dlp upstream URI for $trackId: ${invalid.message}")
+                return MediaResolutionState.Unavailable(
+                    trackId = trackId,
+                    errorCode = "invalid_upstream_host",
+                    message = invalid.message ?: "Upstream host is not authorized.",
+                )
+            }
+
+            val resolvedDurationMs = (resolved.durationS * 1000).toLong()
+            when (
+                val validation = StreamDurationValidator.validate(
+                    metadataDurationMs = metadataDurationMs,
+                    streamDurationMs = resolvedDurationMs.takeIf { it > 0 },
+                    contentLengthBytes = resolved.contentLength,
+                    bitrateKbps = resolved.bitrateKbps,
+                )
+            ) {
+                is StreamDurationValidationResult.PreviewOnly -> {
+                    CadenceDiagnosticsLog.warn("Resolver", "Rejected preview-only yt-dlp stream for $trackId: ${validation.reason}")
+                    return MediaResolutionState.PreviewOnly(
+                        trackId = trackId,
+                        reportedDurationMs = validation.reportedDurationMs,
+                        metadataDurationMs = validation.metadataDurationMs,
+                        errorCode = "preview_only",
+                        message = validation.reason,
+                    )
+                }
+                is StreamDurationValidationResult.TruncatedContentLength -> {
+                    CadenceDiagnosticsLog.warn("Resolver", "Rejected truncated yt-dlp stream for $trackId: ${validation.reason}")
+                    return MediaResolutionState.PreviewOnly(
+                        trackId = trackId,
+                        reportedDurationMs = validation.estimatedDurationMs,
+                        metadataDurationMs = validation.metadataDurationMs,
+                        errorCode = "truncated_content_length",
+                        message = validation.reason,
+                    )
+                }
+                StreamDurationValidationResult.Valid -> Unit
+            }
+
+            val effectiveTransition = if (btActive) TransitionKind.GAPLESS else transitionKind
+            val label = QualityBadgeFormatter.formatUnifiedBadge(
+                codec = resolved.codec,
+                bitrateKbps = resolved.bitrateKbps,
+                bitsPerSample = null,
+                sampleRateHz = resolved.sampleRate,
+                pathLabel = if (btActive) "Bluetooth" else "ExoPlayer (yt-dlp)",
+                transition = effectiveTransition,
+                isBluetoothOutput = btActive,
+                isTranscoded = false,
+            )
+
+            CadenceDiagnosticsLog.info(
+                "Resolver",
+                "Resolved yt-dlp $trackId codec=${resolved.codec} url=${BackendClientFactory.redactSensitiveUrl(validatedUri)}",
+            )
+
+            val entry = ResolvedStreamEntry(
+                uri = Uri.parse(validatedUri),
+                localFilePath = null,
+                qualityLabel = label,
+                transportLabel = if (btActive) "Bluetooth (re-encoded)" else transport.label,
+                engineRoute = AudioEngineRoute.EXOPLAYER_STREAM,
+                expiresAtEpochMs = resolved.expiresAtEpochMs,
+                qualityTier = targetQuality,
+                codec = resolved.codec,
+                mimeType = resolved.mimeType,
+                sampleRateHz = resolved.sampleRate,
+                loudnessDb = resolved.loudness,
+                isTranscoded = false,
+                isBluetoothOutput = btActive,
+                transitionKind = effectiveTransition,
+                offlinePermitted = false, // yt-dlp streams are not offline-permitted
+                refreshSupported = true,
+                bitrateKbps = resolved.bitrateKbps,
+                contentLengthBytes = resolved.contentLength,
+                durationMs = resolvedDurationMs.takeIf { it > 0 },
+                resolverName = RESOLVER_YTDLP,
+            )
+            synchronized(cacheLock) {
+                cache[trackId] = entry
+            }
+            MediaResolutionState.Ready(entry)
+        } catch (httpErr: retrofit2.HttpException) {
+            return when (val code = httpErr.code()) {
+                403 -> MediaResolutionState.NotAuthorized(
+                    trackId = trackId,
+                    errorCode = "http_403",
+                    message = "Authorization denied by yt-dlp backend.",
+                )
+                404 -> MediaResolutionState.Unavailable(
+                    trackId = trackId,
+                    errorCode = "not_found",
+                    message = "Video not found on YouTube.",
+                )
+                422 -> MediaResolutionState.UnsupportedSource(
+                    trackId = trackId,
+                    errorCode = "no_audio_format",
+                    message = "No audio-only format available for this video.",
+                )
+                503 -> MediaResolutionState.Unavailable(
+                    trackId = trackId,
+                    errorCode = "extractor_outdated",
+                    message = "YouTube extractor is outdated; backend update required.",
+                )
+                504 -> MediaResolutionState.NetworkFailure(
+                    trackId = trackId,
+                    errorCode = "timeout",
+                    message = "yt-dlp backend timeout.",
+                )
+                else -> MediaResolutionState.Unavailable(
+                    trackId = trackId,
+                    errorCode = "http_$code",
+                    message = "yt-dlp backend returned HTTP $code for $trackId.",
+                )
+            }
+        } catch (ioErr: IOException) {
+            MediaResolutionState.NetworkFailure(
+                trackId = trackId,
+                errorCode = "network_failure",
+                message = ioErr.message ?: "Network failure resolving yt-dlp $trackId.",
+            )
+        } catch (t: Throwable) {
+            MediaResolutionState.NetworkFailure(
+                trackId = trackId,
+                errorCode = "ytdlp_resolution_failed",
+                message = t.message ?: "yt-dlp resolution failed for $trackId.",
+            )
+        }
     }
 
     private suspend fun resolveRemoteAuthorized(
@@ -1181,6 +1407,7 @@ class StreamResolver(
 
     private fun parseSourceAndId(trackId: String): Pair<SourceType, String> = when {
         trackId.startsWith("ytm:") -> SourceType.YOUTUBE_MUSIC to trackId.removePrefix("ytm:")
+        trackId.startsWith("yt:") -> SourceType.YOUTUBE_MUSIC to trackId.removePrefix("yt:")
         trackId.startsWith("licensed:") -> SourceType.LICENSED_CATALOG to trackId.removePrefix("licensed:")
         trackId.startsWith("local:") -> SourceType.LOCAL to trackId.removePrefix("local:")
         ":" in trackId -> SourceType.LICENSED_CATALOG to trackId.substringAfter(':')
@@ -1192,6 +1419,7 @@ class StreamResolver(
         const val CADENCE_AUTHORITY = "stream"
         const val RESOLVER_DIRECT_REGISTRY = "direct_authorized_registry"
         const val RESOLVER_BACKEND = "backend_playback_resolve"
+        const val RESOLVER_YTDLP = "backend_ytdlp_stream"
         private const val STAGED_LOCAL_DIR = "staged_local_audio"
         private const val MAX_CACHE_ENTRIES = 256
         private const val MAX_STAGED_LOCAL_FILES = 16

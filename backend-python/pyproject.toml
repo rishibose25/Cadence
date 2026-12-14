@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cadence-backend"
 version = "0.2.0"
-description = "Provider-based FastAPI catalog coordination, publisher podcast RSS/Atom feeds, and MusicFilter backend for Cadence"
+description = "Provider-based FastAPI catalog coordination, publisher podcast RSS/Atom feeds, MusicFilter backend, and yt-dlp search/resolve/stream for Cadence"
 requires-python = ">=3.11"
 license = { text = "GPL-3.0-or-later" }
 dependencies = [
@@ -17,6 +17,8 @@ dependencies = [
     "asyncpg==0.30.0",
     "redis==5.2.1",
     "httpx==0.28.1",
+    # yt-dlp pinned version (E1 U1: exact pin verified in E5 image build)
+    "yt-dlp==2026.12.6",
 ]
 
 [project.optional-dependencies]
@@ -37,6 +39,10 @@ dev = [
     "ruff==0.9.6",
     "pip-audit==2.8.0",
     "cyclonedx-bom==5.1.1",
+]
+ytdlp = [
+    # Optional extras for yt-dlp (E5 decides based on D1/D2)
+    # "yt-dlp[default,curl-cffi]",  # includes ejs, brotli, etc.
 ]
 
 [tool.setuptools.packages.find]

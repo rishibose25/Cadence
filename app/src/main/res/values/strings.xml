@@ -9,6 +9,7 @@
     <string name="tab_albums">Albums</string>
     <string name="tab_featured">Featured</string>
     <string name="tab_podcasts">Podcasts</string>
+    <string name="tab_ytdlp">YouTube</string>
 
     <!-- Sub-screen Tabs -->
     <string name="tab_other_versions">Other versions</string>

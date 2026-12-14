@@ -1,0 +1,103 @@
+{
+  "id": "YE7VzlLtp-4",
+  "title": "Radiohead - Creep",
+  "description": "Music video by Radiohead performing Creep.",
+  "channel": "Radiohead",
+  "channel_id": "UCqECaJ8Gagnn7YCbPEzWH6g",
+  "duration": 233.5,
+  "timestamp": 1256626800,
+  "upload_date": "20091027",
+  "availability": "public",
+  "live_status": "not_live",
+  "is_live": false,
+  "formats": [
+    {
+      "format_id": "251",
+      "url": "https://rr1---sn-x5jzvn7y.googlevideo.com/videoplayback?expire=1702400000&ei=test&ip=0.0.0.0&id=test&itag=251&source=youtube&requiressl=yes&mh=test&mm=31&mn=sn-x5jzvn7y&ms=au&mv=m&mvi=1&pl=24&initcwndbps=125000&vprv=1&mime=audio%2Fwebm&gir=yes&clen=4260000&dur=233.5&lmt=1234567890&mt=1702380000&fvip=2&keepalive=yes&fexp=23991234&c=WEB&txp=5538432&sparams=expire,ei,ip,id,itag,source,requiressl,mh,mm,mn,ms,mv,mvi,pl,initcwndbps,vprv,mime,gir,clen,dur,lmt&sig=AJfQdSswRQIg-test",
+      "acodec": "opus",
+      "vcodec": "none",
+      "ext": "webm",
+      "abr": 160,
+      "asr": 48000,
+      "filesize": 4260000,
+      "filesize_approx": 4260000,
+      "http_headers": {
+        "User-Agent": "Mozilla/5.0",
+        "Accept": "*/*",
+        "Range": "bytes=0-"
+      }
+    },
+    {
+      "format_id": "140",
+      "url": "https://rr1---sn-x5jzvn7y.googlevideo.com/videoplayback?expire=1702400000&ei=test&ip=0.0.0.0&id=test&itag=140&source=youtube&requiressl=yes&mh=test&mm=31&mn=sn-x5jzvn7y&ms=au&mv=m&mvi=1&pl=24&initcwndbps=125000&vprv=1&mime=audio%2Fmp4&gir=yes&clen=3820000&dur=233.5&lmt=1234567890&mt=1702380000&fvip=2&keepalive=yes&fexp=23991234&c=WEB&txp=5538432&sparams=expire,ei,ip,id,itag,source,requiressl,mh,mm,mn,ms,mv,mvi,pl,initcwndbps,vprv,mime,gir,clen,dur,lmt&sig=AJfQdSswRQIg-test2",
+      "acodec": "mp4a.40.2",
+      "vcodec": "none",
+      "ext": "m4a",
+      "abr": 128,
+      "asr": 44100,
+      "filesize": 3820000,
+      "filesize_approx": 3820000,
+      "http_headers": {
+        "User-Agent": "Mozilla/5.0",
+        "Accept": "*/*",
+        "Range": "bytes=0-"
+      }
+    },
+    {
+      "format_id": "249",
+      "url": "https://rr1---sn-x5jzvn7y.googlevideo.com/videoplayback?expire=1702400000&ei=test&ip=0.0.0.0&id=test&itag=249&source=youtube&requiressl=yes&mh=test&mm=31&mn=sn-x5jzvn7y&ms=au&mv=m&mvi=1&pl=24&initcwndbps=125000&vprv=1&mime=audio%2Fwebm&gir=yes&clen=2100000&dur=233.5&lmt=1234567890&mt=1702380000&fvip=2&keepalive=yes&fexp=23991234&c=WEB&txp=5538432&sparams=expire,ei,ip,id,itag,source,requiressl,mh,mm,mn,ms,mv,mvi,pl,initcwndbps,vprv,mime,gir,clen,dur,lmt&sig=AJfQdSswRQIg-test3",
+      "acodec": "opus",
+      "vcodec": "none",
+      "ext": "webm",
+      "abr": 70,
+      "asr": 48000,
+      "filesize": 2100000,
+      "filesize_approx": 2100000,
+      "http_headers": {
+        "User-Agent": "Mozilla/5.0",
+        "Accept": "*/*",
+        "Range": "bytes=0-"
+      }
+    },
+    {
+      "format_id": "250",
+      "url": "https://rr1---sn-x5jzvn7y.googlevideo.com/videoplayback?expire=1702400000&ei=test&ip=0.0.0.0&id=test&itag=250&source=youtube&requiressl=yes&mh=test&mm=31&mn=sn-x5jzvn7y&ms=au&mv=m&mvi=1&pl=24&initcwndbps=125000&vprv=1&mime=audio%2Fwebm&gir=yes&clen=2800000&dur=233.5&lmt=1234567890&mt=1702380000&fvip=2&keepalive=yes&fexp=23991234&c=WEB&txp=5538432&sparams=expire,ei,ip,id,itag,source,requiressl,mh,mm,mn,ms,mv,mvi,pl,initcwndbps,vprv,mime,gir,clen,dur,lmt&sig=AJfQdSswRQIg-test4",
+      "acodec": "opus",
+      "vcodec": "none",
+      "ext": "webm",
+      "abr": 100,
+      "asr": 48000,
+      "filesize": 2800000,
+      "filesize_approx": 2800000,
+      "http_headers": {
+        "User-Agent": "Mozilla/5.0",
+        "Accept": "*/*",
+        "Range": "bytes=0-"
+      }
+    }
+  ],
+  "thumbnails": [
+    {
+      "url": "https://i.ytimg.com/vi/YE7VzlLtp-4/hqdefault.jpg",
+      "width": 480,
+      "height": 360
+    }
+  ],
+  "chapters": [
+    {
+      "title": "Intro",
+      "start_time": 0.0,
+      "end_time": 30.0
+    },
+    {
+      "title": "Verse 1",
+      "start_time": 30.0,
+      "end_time": 75.0
+    },
+    {
+      "title": "Chorus",
+      "start_time": 75.0,
+      "end_time": 120.0
+    }
+  ]
+}

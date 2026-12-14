@@ -1,0 +1,29 @@
+Metadata-Version: 2.2
+Name: cadence-backend
+Version: 0.2.0
+Summary: Provider-based FastAPI catalog coordination, publisher podcast RSS/Atom feeds, MusicFilter backend, and yt-dlp search/resolve/stream for Cadence
+License: GPL-3.0-or-later
+Requires-Python: >=3.11
+Requires-Dist: fastapi==0.115.8
+Requires-Dist: uvicorn[standard]==0.34.0
+Requires-Dist: pydantic==2.10.6
+Requires-Dist: pydantic-settings==2.7.1
+Requires-Dist: sqlalchemy==2.0.38
+Requires-Dist: asyncpg==0.30.0
+Requires-Dist: redis==5.2.1
+Requires-Dist: httpx==0.28.1
+Requires-Dist: yt-dlp==2026.12.6
+Provides-Extra: analysis
+Requires-Dist: numpy<3.0,>=1.26.4; extra == "analysis"
+Requires-Dist: scipy<2.0,>=1.13.0; extra == "analysis"
+Requires-Dist: soundfile<1.0,>=0.12.1; extra == "analysis"
+Requires-Dist: pyloudnorm<1.0,>=0.1.1; extra == "analysis"
+Requires-Dist: librosa<1.0,>=0.10.2; extra == "analysis"
+Requires-Dist: jsonschema<5.0,>=4.23.0; extra == "analysis"
+Provides-Extra: dev
+Requires-Dist: pytest==8.3.4; extra == "dev"
+Requires-Dist: pytest-asyncio==0.25.3; extra == "dev"
+Requires-Dist: ruff==0.9.6; extra == "dev"
+Requires-Dist: pip-audit==2.8.0; extra == "dev"
+Requires-Dist: cyclonedx-bom==5.1.1; extra == "dev"
+Provides-Extra: ytdlp

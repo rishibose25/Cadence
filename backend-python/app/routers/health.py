@@ -1,17 +1,36 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from app.config import Settings, get_settings
 from app.dependencies import get_data_api_client
 from app.schemas.track import DataApiHealthStatus, DataApiQuotaEstimate, HealthResponse
+from app.schemas.ytdlp import YtdlpHealthBlock
 from app.services.youtube_data_api_client import YouTubeDataApiClient
+from app.services.ytdlp import YtdlpWorkerPool
+from app.services.ytdlp.cache import YtdlpSearchCache, YtdlpResolveCache
 
 router = APIRouter(tags=["health"])
 
 
+def get_ytdlp_pool(request: Request) -> YtdlpWorkerPool | None:
+    return getattr(request.app.state, "ytdlp_worker_pool", None)
+
+
+def get_search_cache(request: Request) -> YtdlpSearchCache | None:
+    return getattr(request.app.state, "ytdlp_search_cache", None)
+
+
+def get_resolve_cache(request: Request) -> YtdlpResolveCache | None:
+    return getattr(request.app.state, "ytdlp_resolve_cache", None)
+
+
 @router.get("/health", response_model=HealthResponse, summary="Backend health check")
 async def health_check(
+    request: Request,
     settings: Settings = Depends(get_settings),
     data_api_client: YouTubeDataApiClient = Depends(get_data_api_client),
+    ytdlp_pool: YtdlpWorkerPool | None = Depends(get_ytdlp_pool),
+    search_cache: YtdlpSearchCache | None = Depends(get_search_cache),
+    resolve_cache: YtdlpResolveCache | None = Depends(get_resolve_cache),
 ) -> HealthResponse:
     snap = await data_api_client.diagnostics_snapshot()
     data_api_status = DataApiHealthStatus(
@@ -37,6 +56,24 @@ async def health_check(
         metadata_newest_age_seconds=snap.metadata_newest_age_seconds,
         cached_entries_count=snap.cached_entries_count,
     )
+
+    # Build ytdlp health block
+    ytdlp_block = None
+    if settings.ytdlp_enabled:
+        pool_stats = ytdlp_pool.get_stats() if ytdlp_pool else None
+        search_cache_size = len(search_cache._memory_cache) if search_cache else 0
+        resolve_cache_size = len(resolve_cache._memory_cache) if resolve_cache else 0
+
+        ytdlp_block = YtdlpHealthBlock(
+            version=settings.ytdlp_version_expected,
+            enabled=settings.ytdlp_enabled,
+            workers_busy=pool_stats.active_workers if pool_stats else 0,
+            cache={
+                "search_entries": search_cache_size,
+                "resolve_entries": resolve_cache_size,
+            },
+        )
+
     return HealthResponse(
         status="ok",
         service=settings.service_name,
@@ -46,4 +83,5 @@ async def health_check(
         database_configured=bool(settings.database_url),
         redis_configured=bool(settings.redis_url),
         data_api=data_api_status,
+        ytdlp=ytdlp_block,
     )

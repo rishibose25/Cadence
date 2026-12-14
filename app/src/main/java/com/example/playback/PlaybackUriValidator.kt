@@ -138,4 +138,46 @@ object PlaybackUriValidator {
 
         return trimmed
     }
+
+    /**
+     * Validates a yt-dlp upstream URL returned by the backend's /v1/stream endpoint.
+     * The backend proxies YouTube audio through its own infrastructure, so the upstream URL
+     * may be a GoogleVideo/YouTube streaming domain. We allow these because the backend
+     * validates and proxies the content, and the Android client only ever talks to the backend.
+     *
+     * Still enforces: HTTPS, no embedded credentials, port 443, valid public host.
+     * Does NOT block YouTube/googlevideo domains since the backend is the trusted proxy.
+     */
+    fun validateYtdlpUpstreamUri(rawUri: String): String {
+        val trimmed = rawUri.trim()
+        if (trimmed.isEmpty()) {
+            throw InvalidPlaybackUriException("Upstream URI cannot be empty.")
+        }
+        val parsed = try {
+            URI(trimmed)
+        } catch (err: Exception) {
+            throw InvalidPlaybackUriException("Malformed upstream URI: ${err.message}")
+        }
+
+        val scheme = parsed.scheme?.lowercase(Locale.US).orEmpty()
+        if (scheme != "https") {
+            throw InvalidPlaybackUriException("Upstream URI scheme '$scheme' is rejected; HTTPS is required.")
+        }
+        if (!parsed.rawUserInfo.isNullOrEmpty()) {
+            throw InvalidPlaybackUriException("Upstream URI must not contain embedded userinfo credentials.")
+        }
+        if (parsed.port != -1 && parsed.port != 443) {
+            throw InvalidPlaybackUriException("Upstream URI port ${parsed.port} is not permitted.")
+        }
+
+        val host = parsed.host
+        if (isForbiddenHost(host)) {
+            throw InvalidPlaybackUriException("Upstream host is loopback, IP-literal, internal, or invalid.")
+        }
+        if (host == null || '.' !in host) {
+            throw InvalidPlaybackUriException("Upstream host must be a valid public domain.")
+        }
+
+        return trimmed
+    }
 }

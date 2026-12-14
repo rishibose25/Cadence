@@ -1,7 +1,15 @@
+from __future__ import annotations
+
 from enum import Enum
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+# Import ytdlp health block to avoid forward reference issues
+try:
+    from app.schemas.ytdlp import YtdlpHealthBlock
+except ImportError:
+    YtdlpHealthBlock = None  # type: ignore[misc,assignment]
 
 CONTRACT_VERSION = "1.0.0"
 
@@ -248,6 +256,7 @@ class HealthResponse(BaseModel):
     database_configured: bool
     redis_configured: bool
     data_api: DataApiHealthStatus | None = None
+    ytdlp: YtdlpHealthBlock | None = None
 
 
 class PodcastEpisode(BaseModel):

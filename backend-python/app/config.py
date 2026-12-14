@@ -52,6 +52,23 @@ class Settings(BaseSettings):
     data_api_max_retries: int = Field(default=2, ge=0, le=5)
     data_api_forbidden_cooldown_seconds: int = Field(default=900, ge=60)
 
+    # yt-dlp backend settings (E2)
+    ytdlp_enabled: bool = True
+    ytdlp_version_expected: str = "2026.12.6"
+    ytdlp_workers: int = Field(default=2, ge=1, le=8)
+    ytdlp_request_timeout_s: float = Field(default=15.0, ge=5.0, le=60.0)
+    ytdlp_socket_timeout_s: float = Field(default=10.0, ge=5.0, le=30.0)
+    ytdlp_cookie_file: str | None = Field(default=None, repr=False)
+    ytdlp_js_runtime: str = "deno"  # deno | node | bun | quickjs | none
+    ytdlp_player_clients: str = "tv_samsung,visionos"  # comma-separated; see extractor_args
+    ytdlp_po_token: str | None = Field(default=None, repr=False)
+    ytdlp_resolved_ttl_s: int = Field(default=18000, ge=60, le=86400)
+    ytdlp_cache_margin_s: int = Field(default=300, ge=60, le=3600)
+    ytdlp_search_ttl_s: int = Field(default=180, ge=30, le=3600)
+    ytdlp_audio_cache_dir: str | None = None
+    ytdlp_audio_cache_max_bytes: int = Field(default=0, ge=0)
+    ytdlp_api_token: str | None = Field(default=None, repr=False)
+
     def allowed_licensed_hosts(self) -> frozenset[str]:
         return frozenset(
             host.strip().lower()
@@ -62,6 +79,9 @@ class Settings(BaseSettings):
     def normalized_search_primary(self) -> str:
         val = (self.search_primary or "innertube").strip().lower()
         return val if val in {"innertube", "data_api"} else "innertube"
+
+    def ytdlp_player_client_list(self) -> list[str]:
+        return [c.strip() for c in (self.ytdlp_player_clients or "").split(",") if c.strip()]
 
 
 @lru_cache

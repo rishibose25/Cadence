@@ -1,0 +1,276 @@
+openapi: 3.1.0
+info:
+  title: Cadence yt-dlp v1 (additive)
+  version: 1.0.0-e1
+  description: |
+    Design contract (E1). Existing /search, /stream/proxy, /podcasts, /health
+    routes remain unchanged (decision D8). No raw upstream YouTube URL is ever
+    returned. Auth scheme is D4 (placeholder bearer; see design doc).
+servers:
+  - url: "{baseUrl}"
+    variables:
+      baseUrl:
+        default: https://SERVER_HOST_NOTES
+        description: "E5 deployment notes: host/port/TLS/phone reachability (D4)."
+security:
+  - bearerAuth: []
+paths:
+  /v1/search:
+    get:
+      summary: Search tracks, playlists/shows and episodes (yt-dlp backed)
+      operationId: ytSearch
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 200}
+          description: Trimmed server-side; control/null chars stripped. Never a URL.
+        - name: kind
+          in: query
+          schema: {type: string, enum: [all, music, podcast], default: all}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+        - name: sort
+          in: query
+          schema: {type: string, enum: [relevance, recent], default: relevance}
+          description: "recent is UNVERIFIED (U11 ytsearchdate); E2 may return 400/501 until resolved (D9)."
+      responses:
+        "200":
+          description: Search results (short-TTL cached)
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SearchResponse"}
+        "400": {$ref: "#/components/responses/InvalidInput"}
+        "429": {$ref: "#/components/responses/TypedError"}
+        "503": {$ref: "#/components/responses/TypedError"}
+        "504": {$ref: "#/components/responses/TypedError"}
+  /v1/stream/{video_id}:
+    parameters:
+      - $ref: "#/components/parameters/VideoId"
+    get:
+      summary: Resolve metadata (metadata_only=true) or stream audio (default)
+      operationId: ytStreamGet
+      parameters:
+        - name: metadata_only
+          in: query
+          schema: {type: boolean, default: false}
+          description: "true -> ResolvedStream JSON (prefetch path, E6). false -> audio bytes."
+        - name: kind
+          in: query
+          schema: {type: string, enum: [music, podcast], default: music}
+        - name: quality
+          in: query
+          schema: {$ref: "#/components/schemas/Quality"}
+          description: "Defaults: music=high, podcast=low."
+        - name: accept_codecs
+          in: query
+          schema: {type: string}
+          description: "Comma list, e.g. opus,aac. Overrides codec preference order."
+        - name: Range
+          in: header
+          required: false
+          schema: {type: string}
+          description: "Single bytes range. Media form only."
+      responses:
+        "200":
+          description: "metadata_only: ResolvedStream JSON. Media: audio (200 full or 206 partial)."
+          headers:
+            Accept-Ranges: {schema: {type: string, enum: ["bytes"]}}
+            Content-Range: {schema: {type: string}}
+            Content-Length: {schema: {type: integer, format: int64}}
+            X-Resolver-Version: {schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ResolvedStream"}
+            audio/*: {schema: {type: string, format: binary}}
+        "206":
+          description: Partial audio for valid Range (media form)
+          content:
+            audio/*: {schema: {type: string, format: binary}}
+        "400": {$ref: "#/components/responses/InvalidInput"}
+        "403": {$ref: "#/components/responses/TypedError"}
+        "404": {$ref: "#/components/responses/TypedError"}
+        "416":
+          description: Range Not Satisfiable
+          headers:
+            Content-Range: {schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "422": {$ref: "#/components/responses/TypedError"}
+        "503": {$ref: "#/components/responses/TypedError"}
+        "504": {$ref: "#/components/responses/TypedError"}
+    head:
+      summary: Probe audio length/type for Range playback (media form; no body)
+      operationId: ytStreamHead
+      parameters:
+        - {name: kind, in: query, schema: {type: string, enum: [music, podcast], default: music}}
+        - {name: quality, in: query, schema: {$ref: "#/components/schemas/Quality"}}
+        - {name: accept_codecs, in: query, schema: {type: string}}
+      responses:
+        "200": {description: "Audio length/type available (Content-Length/Type/Ranges)."}
+        "206": {description: "Range probe accepted when Range header sent."}
+        "403": {$ref: "#/components/responses/TypedError"}
+        "404": {$ref: "#/components/responses/TypedError"}
+        "422": {$ref: "#/components/responses/TypedError"}
+        "503": {$ref: "#/components/responses/TypedError"}
+  /v1/podcasts/{id}/episodes:
+    get:
+      summary: List episodes of a podcast show / playlist (flat extraction)
+      operationId: ytPodcastEpisodes
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, minLength: 10, maxLength: 64}
+          description: "Validated playlist_id only (U12 universe). Never a raw URL."
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      responses:
+        "200":
+          description: Episodes
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/EpisodeListResponse"}
+        "400": {$ref: "#/components/responses/InvalidInput"}
+        "403": {$ref: "#/components/responses/TypedError"}
+        "404": {$ref: "#/components/responses/TypedError"}
+        "503": {$ref: "#/components/responses/TypedError"}
+        "504": {$ref: "#/components/responses/TypedError"}
+  /v1/health:
+    get:
+      summary: "Health (additive extension; existing data_api block preserved)"
+      operationId: ytHealth
+      security: []
+      responses:
+        "200":
+          description: Health snapshot
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/HealthExtension"}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: "Placeholder pending D4. Health may be unauthenticated on LAN/TLS setups."
+  parameters:
+    VideoId:
+      name: video_id
+      in: path
+      required: true
+      schema: {type: string, pattern: "^[A-Za-z0-9_-]{11}$"}
+      description: "Strict ID only; raw URLs rejected with 400 (design regex, E2 fixtures pin it)."
+  schemas:
+    Quality: {type: string, enum: [low, normal, high, best]}
+    Chapter:
+      type: object
+      required: [title, start_s]
+      properties:
+        title: {type: string}
+        start_s: {type: number}
+        end_s: {type: [number, "null"]}
+    ResolvedStream:
+      type: object
+      required: [video_id, kind, codec, container, duration_s, expires_at, resolver_version, resolved_at]
+      properties:
+        video_id: {type: string, pattern: "^[A-Za-z0-9_-]{11}$"}
+        kind: {type: string, enum: [music, podcast]}
+        codec: {type: string, examples: [opus, aac, vorbis, mp3]}
+        container: {type: string, examples: [webm, m4a, mp4]}
+        bitrate_kbps: {type: [integer, "null"]}
+        sample_rate: {type: [integer, "null"]}
+        channels: {type: [integer, "null"]}
+        duration_s: {type: number}
+        content_length: {type: [integer, "null"], format: int64}
+        loudness: {type: [number, "null"], description: "null until U9 source field proven."}
+        chapters: {type: [array, "null"], items: {$ref: "#/components/schemas/Chapter"}}
+        expires_at: {type: string, format: date-time}
+        resolver_version: {type: string}
+        resolved_at: {type: string, format: date-time}
+        quality: {$ref: "#/components/schemas/Quality"}
+        mime_type: {type: [string, "null"]}
+    SearchItem:
+      type: object
+      required: [result_type, title, kind]
+      properties:
+        video_id: {type: [string, "null"], pattern: "^[A-Za-z0-9_-]{11}$"}
+        playlist_id: {type: [string, "null"]}
+        result_type: {type: string, enum: [track, episode, playlist, show]}
+        title: {type: string}
+        channel_or_author: {type: [string, "null"]}
+        duration_s: {type: [number, "null"]}
+        published_at: {type: [string, "null"], format: date-time, description: "Only when extractor provides it (U8)."}
+        thumbnail_url: {type: [string, "null"], description: "Metadata-only unless D5 approves proxying. Never logged."}
+        kind: {type: string, enum: [music, podcast], description: "Inferred hint (design heuristic)."}
+    SearchResponse:
+      type: object
+      required: [query, items]
+      properties:
+        query: {type: string}
+        kind: {type: string, enum: [all, music, podcast]}
+        sort: {type: string, enum: [relevance, recent]}
+        items: {type: array, items: {$ref: "#/components/schemas/SearchItem"}}
+        cached: {type: boolean, default: false}
+        resolver_version: {type: string}
+    EpisodeItem:
+      type: object
+      required: [video_id, title]
+      properties:
+        video_id: {type: string}
+        title: {type: string}
+        duration_s: {type: [number, "null"]}
+        published_at: {type: [string, "null"], format: date-time}
+        channel_or_author: {type: [string, "null"]}
+    EpisodeListResponse:
+      type: object
+      required: [playlist_id, episodes]
+      properties:
+        playlist_id: {type: string}
+        title: {type: [string, "null"]}
+        episodes: {type: array, items: {$ref: "#/components/schemas/EpisodeItem"}}
+        cached: {type: boolean, default: false}
+    HealthExtension:
+      type: object
+      description: "Additive fields merged into existing HealthResponse in E5; data_api block unchanged."
+      properties:
+        status: {type: string, enum: [ok, degraded]}
+        ytdlp:
+          type: object
+          properties:
+            version: {type: [string, "null"]}
+            enabled: {type: boolean}
+            last_successful_resolve_at: {type: [string, "null"], format: date-time}
+            last_search_at: {type: [string, "null"], format: date-time}
+            last_resolve_at: {type: [string, "null"], format: date-time}
+            last_upgrade_status: {type: [string, "null"]}
+            last_upgrade_at: {type: [string, "null"], format: date-time}
+            canary_status: {type: [string, "null"]}
+            workers_busy: {type: integer}
+            cache: {type: object, additionalProperties: {type: integer}}
+    ErrorEnvelope:
+      type: object
+      required: [code, message, recovery_action, retryable, request_id]
+      properties:
+        code:
+          type: string
+          enum: [Unavailable, Private, AgeRestricted, GeoBlocked, RateLimited, BotCheck,
+                 PoTokenRequired, ExtractorOutdated, NoAudioFormat, LiveStream, Network,
+                 Timeout, Unknown, InvalidInput]
+        message: {type: string, description: User-safe; never a raw yt-dlp message/stack.}
+        recovery_action: {type: string, examples: [retry_later, open_backend_update_notice, remove_from_queue]}
+        retryable: {type: boolean}
+        request_id: {type: string}
+  responses:
+    TypedError:
+      description: Typed yt-dlp error (see envelope code for HTTP mapping in design §7)
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    InvalidInput:
+      description: Validation failed (bad id/query/limit/raw URL)
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
