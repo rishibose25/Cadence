@@ -1,0 +1,118 @@
+version: '3.8'
+
+services:
+  # PostgreSQL database (optional, for catalog metadata persistence)
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: cadence
+      POSTGRES_PASSWORD: cadence
+      POSTGRES_DB: cadence
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cadence"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cadence-network
+
+  # Redis cache (for yt-dlp search/resolve caches)
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cadence-network
+
+  # Cadence Backend (FastAPI + yt-dlp)
+  backend:
+    build:
+      context: ./backend-python
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      # Core settings
+      CADENCE_SERVICE_NAME: cadence-backend
+      CADENCE_SERVICE_VERSION: 1.0.0
+      CADENCE_CONTRACT_VERSION: 1.0.0
+      CADENCE_DATABASE_URL: postgresql+asyncpg://cadence:cadence@postgres:5432/cadence
+      CADENCE_REDIS_URL: redis://redis:6379
+
+      # yt-dlp settings
+      CADENCE_YTDLP_ENABLED: "true"
+      CADENCE_YTDLP_VERSION_EXPECTED: 2026.12.6
+      CADENCE_YTDLP_WORKERS: 2
+      CADENCE_YTDLP_REQUEST_TIMEOUT_S: 15.0
+      CADENCE_YTDLP_SOCKET_TIMEOUT_S: 10.0
+      CADENCE_YTDLP_JS_RUNTIME: deno
+      CADENCE_YTDLP_PLAYER_CLIENTS: tv_samsung,visionos
+      CADENCE_YTDLP_RESOLVED_TTL_S: 18000
+      CADENCE_YTDLP_CACHE_MARGIN_S: 300
+      CADENCE_YTDLP_SEARCH_TTL_S: 180
+      CADENCE_YTDLP_AUDIO_CACHE_DIR: /app/cache/audio
+      CADENCE_YTDLP_AUDIO_CACHE_MAX_BYTES: 536870912  # 512 MB
+
+      # Optional: API token for backend auth (generate a secure token)
+      # CADENCE_YTDLP_API_TOKEN: your-secure-token-here
+
+      # Optional: Cookie file for age-restricted content (mount a file)
+      # CADENCE_YTDLP_COOKIE_FILE: /app/secrets/cookies.txt
+
+      # Optional: PO token for Proof-of-Origin (secret)
+      # CADENCE_YTDLP_PO_TOKEN: your-po-token-here
+
+      # Logging
+      PYTHONUNBUFFERED: 1
+      PYTHONDONTWRITEBYTECODE: 1
+    volumes:
+      - backend_audio_cache:/app/cache/audio
+      # Uncomment to provide cookies for age-restricted content
+      # - ./secrets/cookies.txt:/app/secrets/cookies.txt:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health', timeout=5.0).raise_for_status()"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+    networks:
+      - cadence-network
+    restart: unless-stopped
+
+  # Nginx reverse proxy (HTTPS termination)
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./certs:/etc/nginx/certs:ro
+    depends_on:
+      - backend
+    networks:
+      - cadence-network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  backend_audio_cache:
+
+networks:
+  cadence-network:
+    driver: bridge
