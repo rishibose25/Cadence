@@ -444,7 +444,7 @@ fun MainLibraryScreen(
                         onPlayYtdlpPodcastEpisode(episode)
                     },
                     onTogglePlayed = { /* no-op for yt-dlp */ },
-                    onDownloadEpisode = { /* no-op for yt-dlp */ },
+                    onDownloadEpisode = onDownloadPodcastEpisode,
                 )
             }
         }

@@ -834,6 +834,9 @@ fun CadenceAppShell(
                             onOpenYtdlpPlaylist = { playlistId ->
                                 viewModel.openYtdlpPodcastShow(playlistId)
                             },
+                            onToggleYtdlpDownload = { item ->
+                                viewModel.downloadYtdlpSearchItem(item)
+                            },
                         )
                     }
 

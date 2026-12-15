@@ -363,15 +363,9 @@ class StreamResolver(
             )
         }
 
-        // Strict YouTube metadata-only policy: never extract, separate, or resolve YouTube audio streams.
-        if (AudioEffectsPolicy.isYouTubeMetadataOnlyId(safeTrackId)) {
-            return MediaResolutionState.UnsupportedSource(
-                trackId = safeTrackId,
-                errorCode = "metadata_only_source",
-                message = "YouTube Data API provides catalog metadata only. Open the official YouTube app/site or choose a local or authorized audio source.",
-            )
-        }
-
+        // NOTE: yt:/ytm: tracks are no longer hard-blocked here. They resolve through the
+        // self-hosted yt-dlp backend (RESOLVER_YTDLP) or a completed offline download below.
+        // The metadata-only gate further down only applies when RESOLVER_YTDLP is excluded.
         val prefs = PlaybackPreferencesStore.state.value
         val dsp = prefs.dsp.clamped()
         val transport = transportProvider()
@@ -584,11 +578,11 @@ class StreamResolver(
             }
         }
 
-        if (AudioEffectsPolicy.isYouTubeMetadataOnlyId(safeTrackId)) {
+        if (AudioEffectsPolicy.isYouTubeMetadataOnlyId(safeTrackId) && RESOLVER_YTDLP in excludedResolvers) {
             return MediaResolutionState.UnsupportedSource(
                 trackId = safeTrackId,
                 errorCode = "metadata_only_source",
-                message = "YouTube Data API provides catalog metadata only without an authorized audio stream.",
+                message = "YouTube items are metadata-only when the yt-dlp backend resolver is unavailable. Choose a local or licensed-catalog track, or enable the backend yt-dlp resolver.",
             )
         }
 
@@ -650,6 +644,7 @@ class StreamResolver(
             val ytdlpState = if (trackId.startsWith("yt:") || trackId.startsWith("ytm:")) {
                 resolveYtdlpStream(
                     trackId = safeTrackId,
+                    forceRefresh = forceRefresh,
                     targetQuality = targetQuality,
                     transport = transport,
                     btActive = btActive,
@@ -667,6 +662,9 @@ class StreamResolver(
                 ytdlpState is MediaResolutionState.Ready -> ytdlpState
                 ytdlpState is MediaResolutionState.UnsupportedSource -> ytdlpState
                 ytdlpState is MediaResolutionState.PreviewOnly -> ytdlpState
+                // yt-dlp failures (404/503/timeout/no-audio) are authoritative for yt:/ytm: tracks;
+                // do not fall through to the licensed backend resolver for these IDs.
+                (safeTrackId.startsWith("yt:") || safeTrackId.startsWith("ytm:")) && ytdlpState != null -> ytdlpState
                 RESOLVER_BACKEND !in excludedResolvers -> {
                     val backendState = resolveRemoteAuthorized(
                         trackId = safeTrackId,
@@ -863,6 +861,7 @@ class StreamResolver(
 
     private suspend fun resolveYtdlpStream(
         trackId: String,
+        forceRefresh: Boolean,
         targetQuality: StreamQuality,
         transport: NetworkTransport,
         btActive: Boolean,
@@ -879,7 +878,10 @@ class StreamResolver(
             return null
         }
 
+        val prefs = PlaybackPreferencesStore.state.value
         val videoId = trackId.removePrefix("yt:").removePrefix("ytm:")
+        val kind = if ((metadataDurationMs ?: 0) >= 1200_000L) "podcast" else "music"
+        val acceptCodecs = CodecCapabilityMatrix.inspect(context).acceptCodecsList().joinToString(",")
         if (!PlaybackUriValidator.validateSafeIdentifierOrNull(videoId, "videoId")) {
             return MediaResolutionState.Unavailable(
                 trackId = trackId,
@@ -911,39 +913,32 @@ class StreamResolver(
         }
 
         return try {
-            // Call yt-dlp metadata endpoint
+            // Call yt-dlp metadata endpoint (prefetch only; upstream URL/headers stay server-side)
             val resolved = catalogRepository.resolveYtdlpMetadata(
                 baseUrl = prefs.backendBaseUrl,
                 videoId = videoId,
-                kind = if (prefs.preferPodcastForLongContent && (metadataDurationMs ?: 0) >= 1200_000L) "podcast" else "music",
+                kind = kind,
                 quality = targetQuality.name.lowercase(),
-                acceptCodecs = CodecCapabilityMatrix.inspect(context).acceptCodecsList().joinToString(","),
+                acceptCodecs = acceptCodecs,
                 authorizationHeader = authorizationTokenProvider()?.let {
                     if (it.startsWith("Bearer ", ignoreCase = true)) it else "Bearer $it"
                 },
             )
 
-            // Validate upstream URL exists
-            val upstreamUrl = resolved.upstreamUrl?.trim().orEmpty()
-            if (upstreamUrl.isEmpty()) {
-                return MediaResolutionState.Unavailable(
-                    trackId = trackId,
-                    errorCode = "missing_upstream_url",
-                    message = "Backend did not provide upstream URL for $trackId.",
-                )
-            }
-
-            // Validate upstream host
-            val validatedUri = try {
-                PlaybackUriValidator.validateYtdlpUpstreamUri(upstreamUrl)
-            } catch (invalid: InvalidPlaybackUriException) {
-                CadenceDiagnosticsLog.warn("Resolver", "Rejected yt-dlp upstream URI for $trackId: ${invalid.message}")
-                return MediaResolutionState.Unavailable(
-                    trackId = trackId,
-                    errorCode = "invalid_upstream_host",
-                    message = invalid.message ?: "Upstream host is not authorized.",
-                )
-            }
+            // Playback/download always goes through the backend Range proxy; the Android
+            // client never contacts GoogleVideo/YouTube stream hosts directly.
+            val mediaUri = buildYtdlpProxyUri(
+                baseUrl = prefs.backendBaseUrl,
+                videoId = videoId,
+                kind = kind,
+                quality = targetQuality.name.lowercase(),
+                acceptCodecs = acceptCodecs,
+            ) ?: return MediaResolutionState.Unavailable(
+                trackId = trackId,
+                errorCode = "invalid_backend_url",
+                message = "Backend base URL is not configured for yt-dlp playback.",
+            )
+            val validatedUri = mediaUri
 
             val resolvedDurationMs = (resolved.durationS * 1000).toLong()
             when (
@@ -1000,7 +995,7 @@ class StreamResolver(
                 qualityLabel = label,
                 transportLabel = if (btActive) "Bluetooth (re-encoded)" else transport.label,
                 engineRoute = AudioEngineRoute.EXOPLAYER_STREAM,
-                expiresAtEpochMs = resolved.expiresAtEpochMs,
+                expiresAtEpochMs = parseIso8601ToEpochMs(resolved.expiresAt),
                 qualityTier = targetQuality,
                 codec = resolved.codec,
                 mimeType = resolved.mimeType,
@@ -1009,7 +1004,7 @@ class StreamResolver(
                 isTranscoded = false,
                 isBluetoothOutput = btActive,
                 transitionKind = effectiveTransition,
-                offlinePermitted = false, // yt-dlp streams are not offline-permitted
+                offlinePermitted = true,
                 refreshSupported = true,
                 bitrateKbps = resolved.bitrateKbps,
                 contentLengthBytes = resolved.contentLength,
@@ -1412,6 +1407,39 @@ class StreamResolver(
         trackId.startsWith("local:") -> SourceType.LOCAL to trackId.removePrefix("local:")
         ":" in trackId -> SourceType.LICENSED_CATALOG to trackId.substringAfter(':')
         else -> SourceType.LICENSED_CATALOG to trackId
+    }
+
+    /**
+     * Builds the backend Range-proxy media URI for a yt-dlp track. The base URL is the
+     * user-configured Cadence backend (normalized, may be LAN/Tailscale http in dev), so
+     * no public-host validation is applied here — metadata resolution through the same
+     * base already succeeded before this is called.
+     */
+    internal fun buildYtdlpProxyUri(
+        baseUrl: String,
+        videoId: String,
+        kind: String,
+        quality: String,
+        acceptCodecs: String?,
+    ): String? {
+        return runCatching {
+            val base = BackendClientFactory.normalizeBaseUrl(baseUrl.trim()).trimEnd('/')
+            Uri.parse("$base/v1/stream/$videoId")
+                .buildUpon()
+                .appendQueryParameter("kind", kind)
+                .appendQueryParameter("quality", quality)
+                .apply { if (!acceptCodecs.isNullOrBlank()) appendQueryParameter("accept_codecs", acceptCodecs) }
+                .build()
+                .toString()
+        }.getOrNull()
+    }
+
+    internal fun parseIso8601ToEpochMs(value: String?): Long? {
+        if (value.isNullOrBlank()) return null
+        return runCatching { java.time.Instant.parse(value.trim()).toEpochMilli() }
+            .getOrElse {
+                runCatching { java.time.OffsetDateTime.parse(value.trim()).toInstant().toEpochMilli() }.getOrNull()
+            }
     }
 
     companion object {

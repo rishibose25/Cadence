@@ -934,7 +934,7 @@ class CadenceShellViewModel(
 
     fun toggleTrackDownload(track: UiTrack) {
         if (track.id.startsWith("local:")) return
-        if (OfflineDownloadManager.isDisallowedYouTubeDownload(track.id)) {
+        if (OfflineDownloadManager.isDownloadBlocked(track.id)) {
             localState.update {
                 it.copy(
                     userNoticeMessage = getApplication<Application>().getString(R.string.download_metadata_only_notice),
@@ -956,10 +956,10 @@ class CadenceShellViewModel(
     fun downloadAlbum(album: UiAlbum) {
         if (album.tracks.isEmpty()) return
         val downloadable = album.tracks.filter {
-            !it.id.startsWith("local:") && !OfflineDownloadManager.isDisallowedYouTubeDownload(it.id)
+            !it.id.startsWith("local:") && !OfflineDownloadManager.isDownloadBlocked(it.id)
         }
         if (downloadable.isEmpty()) {
-            if (album.tracks.any { OfflineDownloadManager.isDisallowedYouTubeDownload(it.id) }) {
+            if (album.tracks.any { OfflineDownloadManager.isDownloadBlocked(it.id) }) {
                 localState.update {
                     it.copy(
                         userNoticeMessage = getApplication<Application>().getString(R.string.download_metadata_only_notice),
@@ -1653,23 +1653,31 @@ class CadenceShellViewModel(
 
     fun playYtdlpSearchItem(item: UiYtdlpSearchItem) {
         // yt-dlp items are played via StreamResolver which handles yt: prefixed track IDs
-        val uiTrack = UiTrack(
-            id = item.id,
-            title = item.title,
-            artistId = "yt_channel",
-            artistName = item.artistName,
-            albumId = if (item.resultType == YtdlpResultType.PLAYLIST) item.id else "yt_album",
-            albumTitle = if (item.resultType == YtdlpResultType.PLAYLIST) item.title else "YouTube Music",
-            durationSeconds = item.durationSeconds ?: 0,
-            artworkRes = item.artworkRes,
-            artworkUrl = item.artworkUrl,
-            qualityLabel = "YouTube",
-            isMetadataOnly = true,
-            isPodcastEpisode = item.kind == YtdlpItemKind.PODCAST,
-        )
+        val uiTrack = item.toYtdlpUiTrack()
         localState.update { it.copy(fallbackQueue = listOf(uiTrack), fallbackTrackIndex = 0) }
         playbackConnection.playTracks(listOf(uiTrack), 0)
     }
+
+    fun downloadYtdlpSearchItem(item: UiYtdlpSearchItem) {
+        // Playlists are opened as shows (episodes downloaded individually); single
+        // tracks/episodes download through the backend yt-dlp Range proxy.
+        if (item.resultType == YtdlpResultType.PLAYLIST || item.id.startsWith("yt:playlist:")) return
+        toggleTrackDownload(item.toYtdlpUiTrack())
+    }
+
+    private fun UiYtdlpSearchItem.toYtdlpUiTrack(): UiTrack = UiTrack(
+        id = id,
+        title = title,
+        artistId = "yt_channel",
+        artistName = artistName,
+        albumId = if (resultType == YtdlpResultType.PLAYLIST) id else "yt_album",
+        albumTitle = if (resultType == YtdlpResultType.PLAYLIST) title else "YouTube Music",
+        durationSeconds = durationSeconds ?: 0,
+        artworkRes = artworkRes,
+        artworkUrl = artworkUrl,
+        qualityLabel = "YouTube",
+        isPodcastEpisode = kind == YtdlpItemKind.PODCAST,
+    )
 
     fun shuffleAll(tracks: List<UiTrack> = uiState.value.filteredSortedSongs.ifEmpty { uiState.value.tracks }) {
         if (tracks.isEmpty()) return
@@ -2401,10 +2409,10 @@ class CadenceShellViewModel(
     fun downloadPlaylist(playlist: UiPlaylist) {
         if (playlist.tracks.isEmpty()) return
         val downloadable = playlist.tracks.filter {
-            !it.id.startsWith("local:") && !OfflineDownloadManager.isDisallowedYouTubeDownload(it.id)
+            !it.id.startsWith("local:") && !OfflineDownloadManager.isDownloadBlocked(it.id)
         }
         if (downloadable.isEmpty()) {
-            if (playlist.tracks.any { OfflineDownloadManager.isDisallowedYouTubeDownload(it.id) }) {
+            if (playlist.tracks.any { OfflineDownloadManager.isDownloadBlocked(it.id) }) {
                 localState.update {
                     it.copy(
                         userNoticeMessage = getApplication<Application>().getString(R.string.download_metadata_only_notice),

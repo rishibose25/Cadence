@@ -25,12 +25,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -84,6 +87,7 @@ fun SearchScreen(
     onRetrySearch: () -> Unit = {},
     onPlayYtdlpTrack: (UiYtdlpSearchItem) -> Unit = {},
     onOpenYtdlpPlaylist: (String) -> Unit = {},
+    onToggleYtdlpDownload: (UiYtdlpSearchItem) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Music-only policy: Songs, Albums, Artists, Playlists only (no Videos tab).
@@ -522,7 +526,10 @@ fun SearchScreen(
                                         YtdlpSearchResultItem(
                                             item = ytdlpItem,
                                             isCurrent = ytdlpItem.id == uiState.currentTrack?.id?.removePrefix("yt:"),
+                                            isDownloaded = ytdlpItem.id in uiState.downloadedTrackIds,
+                                            downloadProgressPercent = uiState.downloadProgressByTrackId[ytdlpItem.id],
                                             onClick = { onPlayYtdlpTrack(ytdlpItem) },
+                                            onDownloadClick = { onToggleYtdlpDownload(ytdlpItem) },
                                         )
                                     }
                                 }
@@ -539,7 +546,10 @@ fun SearchScreen(
 private fun YtdlpSearchResultItem(
     item: UiYtdlpSearchItem,
     isCurrent: Boolean = false,
+    isDownloaded: Boolean = false,
+    downloadProgressPercent: Int? = null,
     onClick: () -> Unit,
+    onDownloadClick: (() -> Unit)? = null,
 ) {
     val kindIcon = when (item.kind) {
         YtdlpItemKind.MUSIC -> Icons.Rounded.MusicNote
@@ -615,6 +625,38 @@ private fun YtdlpSearchResultItem(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
+            }
+        }
+        if (onDownloadClick != null) {
+            if (downloadProgressPercent != null) {
+                CircularProgressIndicator(
+                    progress = { (downloadProgressPercent.coerceIn(0, 100)) / 100f },
+                    modifier = Modifier.size(22.dp),
+                    strokeWidth = 2.5.dp,
+                )
+            } else {
+                IconButton(
+                    onClick = onDownloadClick,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("ytdlp_download_${item.id}"),
+                ) {
+                    Icon(
+                        imageVector = if (isDownloaded) {
+                            Icons.Rounded.DownloadDone
+                        } else {
+                            Icons.Rounded.DownloadForOffline
+                        },
+                        contentDescription = stringResource(
+                            if (isDownloaded) R.string.cd_downloaded_track else R.string.cd_download_track,
+                        ),
+                        tint = if (isDownloaded) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
             }
         }
         Icon(
