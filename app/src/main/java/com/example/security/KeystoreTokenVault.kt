@@ -162,6 +162,9 @@ class KeystoreTokenVault(
         const val VAULT_FILE_NAME = "cadence_secure_secrets.json"
         const val KEY_LICENSED_PROVIDER_TOKEN = "licensed_provider_token"
         const val KEY_LICENSED_PROVIDER_LABEL = "licensed_provider_label"
+        // Optional shared secret for the self-hosted yt-dlp backend (/v1/*
+        // CADENCE_YTDLP_API_TOKEN). Unset = no auth header (default deployment).
+        const val KEY_YTDLP_API_TOKEN = "ytdlp_api_token"
 
         fun generateRandomNonceHex(bytes: Int = 16): String {
             val arr = ByteArray(bytes)

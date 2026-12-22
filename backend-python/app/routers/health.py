@@ -67,7 +67,15 @@ async def health_check(
         ytdlp_block = YtdlpHealthBlock(
             version=settings.ytdlp_version_expected,
             enabled=settings.ytdlp_enabled,
-            workers_busy=pool_stats.active_workers if pool_stats else 0,
+            # E11: workers_busy is live in-flight extractions (was pool size,
+            # which misleadingly reported e.g. 2 at idle).
+            workers_busy=pool_stats.in_flight if pool_stats else 0,
+            workers_total=pool_stats.active_workers if pool_stats else 0,
+            total_calls=pool_stats.total_calls if pool_stats else 0,
+            timeouts=pool_stats.timeouts if pool_stats else 0,
+            errors=pool_stats.errors if pool_stats else 0,
+            singleflight_hits=pool_stats.singleflight_hits if pool_stats else 0,
+            pool_recycles=pool_stats.pool_recycles if pool_stats else 0,
             cache={
                 "search_entries": search_cache_size,
                 "resolve_entries": resolve_cache_size,

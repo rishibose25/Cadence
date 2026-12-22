@@ -7,10 +7,13 @@ import com.example.data.remote.BackendClientFactory
 import com.example.playback.SampleAudioAssetGenerator
 import com.example.playback.StreamResolver
 import com.example.ui.model.UiTrack
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import okhttp3.Request
 import java.io.File
@@ -42,7 +45,7 @@ class OfflineDownloadManager(
         get() = File(appContext.filesDir, OFFLINE_TRACKS_DIR).apply { mkdirs() }
 
     fun enqueueDownload(track: UiTrack) {
-        if (isDisallowedYouTubeDownload(track.id)) return
+        if (isDownloadBlocked(track.id)) return
         if (activeJobs[track.id]?.isActive == true) return
         val job = scope.launch {
             runDownload(track)
@@ -53,7 +56,7 @@ class OfflineDownloadManager(
 
     fun enqueueBatch(tracks: List<UiTrack>) {
         tracks.forEach { track ->
-            if (!track.id.startsWith("local:") && !isDisallowedYouTubeDownload(track.id)) {
+            if (!track.id.startsWith("local:") && !isDownloadBlocked(track.id)) {
                 enqueueDownload(track)
             }
         }
@@ -98,11 +101,9 @@ class OfflineDownloadManager(
     }
 
     internal suspend fun executeDownloadForTrack(track: UiTrack): Result<DownloadedTrackEntity> {
-        if (isDisallowedYouTubeDownload(track.id)) {
+        if (isDownloadBlocked(track.id)) {
             return Result.failure(
-                IllegalStateException(
-                    "YouTube audiovisual content cannot be downloaded or cached for offline playback without written permission.",
-                ),
+                IllegalStateException("Offline download is not permitted for ${track.id}."),
             )
         }
         val existing = dao.getByTrackId(track.id)
@@ -171,25 +172,67 @@ class OfflineDownloadManager(
                 return@runCatching completed
             }
 
+            // Remote download (licensed catalog and yt-dlp backend proxy share this path).
+            // Supports resume across retries via HTTP Range on the `.part` file, and verifies
+            // the final size against the resolved metadata when known.
             val resolvedUriString = resolved.uri.toString()
-            val request = Request.Builder().url(resolvedUriString).get().build()
+            val expectedTotal = resolved.contentLengthBytes?.takeIf { it > 0L }
+            val preliminaryExt = extensionForMime(resolved.mimeType ?: "audio/webm")
+            val tmpFile = File(downloadRoot, "${sanitizeFileName(track.id)}.$preliminaryExt.part")
+            val existingBytes = if (tmpFile.exists()) tmpFile.length() else 0L
+
+            val requestBuilder = Request.Builder().url(resolvedUriString).get()
+            if (existingBytes > 0L) {
+                requestBuilder.header("Range", "bytes=$existingBytes-")
+            }
+            val request = requestBuilder.build()
             BackendClientFactory.sharedOkHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    error("HTTP ${response.code} while downloading authorized offline media")
+                if (response.code == 416 && existingBytes > 0L && (expectedTotal == null || existingBytes >= expectedTotal)) {
+                    // Partial file already covers the whole resource; finalize below.
+                    val finalFile = File(downloadRoot, "${sanitizeFileName(track.id)}.$preliminaryExt")
+                    if (finalFile.exists()) finalFile.delete()
+                    check(tmpFile.renameTo(finalFile)) { "Failed to commit resumed audio file" }
+                    val completed = initialEntity.copy(
+                        localFilePath = finalFile.absolutePath,
+                        mimeType = resolved.mimeType ?: "audio/webm",
+                        qualityLabel = "Offline · ${resolved.qualityLabel}",
+                        fileSizeBytes = finalFile.length(),
+                        status = DownloadedTrackEntity.STATUS_COMPLETED,
+                        progressPercent = 100,
+                        errorMessage = null,
+                        downloadedAtMs = System.currentTimeMillis(),
+                    )
+                    dao.upsert(completed)
+                    return@runCatching completed
+                }
+                if (response.code != 200 && response.code != 206) {
+                    error("HTTP ${response.code} while downloading offline media for ${track.id}")
                 }
                 val body = response.body ?: error("Empty download response body")
                 val contentType = response.header("Content-Type") ?: resolved.mimeType ?: "audio/webm"
-                val ext = extensionForMime(contentType)
-                val totalBytes = body.contentLength()
-                val tmpFile = File(downloadRoot, "${sanitizeFileName(track.id)}.$ext.part")
-                val finalFile = File(downloadRoot, "${sanitizeFileName(track.id)}.$ext")
+                // Keep the partial/final names derived from the resolved mime (preliminaryExt):
+                // the Range offset above was computed from that same .part file, so resuming
+                // into a differently-named file would silently restart/corrupt the download.
+                val partialFile = tmpFile
+                val finalFile = File(downloadRoot, "${sanitizeFileName(track.id)}.$preliminaryExt")
+                // Resume only on a true 206; a 200 means the server ignored Range -> restart.
+                val append = response.code == 206 && existingBytes > 0L && partialFile.exists()
+                var downloadedBytes = if (append) existingBytes else 0L
+                val totalBytes = parseContentRangeTotal(response.header("Content-Range"))
+                    ?: expectedTotal
+                    ?: if (response.code == 206) {
+                        body.contentLength().takeIf { it > 0L }?.plus(downloadedBytes)
+                    } else {
+                        body.contentLength().takeIf { it > 0L }
+                    }
+                    ?: 0L
 
-                var downloadedBytes = 0L
                 var lastReportedPct = 0
                 body.byteStream().use { input ->
-                    FileOutputStream(tmpFile).use { output ->
+                    FileOutputStream(partialFile, append).use { output ->
                         val buffer = ByteArray(16 * 1024)
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val read = input.read(buffer)
                             if (read <= 0) break
                             output.write(buffer, 0, read)
@@ -204,8 +247,18 @@ class OfflineDownloadManager(
                         }
                     }
                 }
+
+                val finalSize = partialFile.length()
+                if (finalSize <= 0L) {
+                    partialFile.delete()
+                    error("Download produced an empty file for ${track.id}")
+                }
+                if (totalBytes > 0L && finalSize != totalBytes) {
+                    partialFile.delete()
+                    error("Downloaded size $finalSize does not match expected $totalBytes for ${track.id}")
+                }
                 if (finalFile.exists()) finalFile.delete()
-                check(tmpFile.renameTo(finalFile)) { "Failed to commit downloaded audio file" }
+                check(partialFile.renameTo(finalFile)) { "Failed to commit downloaded audio file" }
 
                 val completed = initialEntity.copy(
                     localFilePath = finalFile.absolutePath,
@@ -221,6 +274,7 @@ class OfflineDownloadManager(
                 completed
             }
         }.onFailure { err ->
+            if (err is CancellationException) throw err
             val safeError = com.example.diagnostics.CadenceDiagnosticsLog.redactSensitive(
                 err.message ?: "Download failed",
             )
@@ -246,9 +300,29 @@ class OfflineDownloadManager(
     companion object {
         const val OFFLINE_TRACKS_DIR = "offline_tracks"
 
-        fun isDisallowedYouTubeDownload(trackId: String): Boolean {
+        /**
+         * yt:/ytm: tracks are downloadable through the self-hosted yt-dlp backend proxy
+         * (StreamResolver.RESOLVER_YTDLP marks resolved entries offlinePermitted). The
+         * per-download guard in executeDownloadForTrack re-checks offlinePermitted on the
+         * resolved entry, so downloads without a backend resolver still fail closed.
+         */
+        fun isDownloadBlocked(trackId: String): Boolean {
+            return trackId.isBlank()
+        }
+
+        @Deprecated("Use isDownloadBlocked; yt-dlp proxy downloads are now permitted")
+        fun isDisallowedYouTubeDownload(trackId: String): Boolean = isDownloadBlocked(trackId)
+
+        fun isYtdlpDownloadable(trackId: String): Boolean {
             val lowered = trackId.trim().lowercase()
             return lowered.startsWith("ytm:") || lowered.startsWith("yt:")
+        }
+
+        /** Parses total length from `Content-Range: bytes <start>-<end>/<total>` (null for `*`). */
+        fun parseContentRangeTotal(contentRange: String?): Long? {
+            val value = contentRange?.trim().orEmpty()
+            val totalPart = value.substringAfterLast('/', "").trim()
+            return totalPart.toLongOrNull()?.takeIf { it > 0L }
         }
 
         fun sanitizeFileName(trackId: String): String =

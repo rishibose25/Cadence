@@ -124,6 +124,35 @@ class TestYtdlpResolveCache:
         assert result.video_id == "YE7VzlLtp-4"
         assert result.codec == "opus"
 
+    async def test_upstream_fields_survive_cache_round_trip(self, settings, mock_storage):
+        # Regression (E9 E2E live): upstream_url/headers are Field(exclude=True),
+        # so a plain model_dump cache payload dropped them and the streaming
+        # proxy failed with "ResolvedStream missing upstream_url" on cache hits.
+        cache = YtdlpResolveCache(settings=settings, storage=mock_storage)
+        resolved = ResolvedStream(
+            video_id="YE7VzlLtp-4",
+            kind="music",
+            codec="opus",
+            container="webm",
+            bitrate_kbps=160,
+            duration_s=233.5,
+            expires_at=datetime.now(timezone.utc),
+            resolver_version="2026.12.6",
+            resolved_at=datetime.now(timezone.utc),
+            quality="high",
+            upstream_url="https://rr1---sn-example.googlevideo.com/videoplayback?expire=1",
+            upstream_headers={"User-Agent": "CadenceTest/1.0"},
+        )
+        await cache.set("YE7VzlLtp-4", "music", "high", None, resolved)
+
+        result = await cache.get("YE7VzlLtp-4", "music", "high", None)
+        assert result is not None
+        assert result.upstream_url == resolved.upstream_url
+        assert result.upstream_headers == {"User-Agent": "CadenceTest/1.0"}
+        # ...while API serialization still never leaks them to clients.
+        assert "upstream_url" not in result.model_dump_json()
+        assert "googlevideo" not in result.model_dump_json()
+
     async def test_different_params_different_keys(self, settings, mock_storage):
         cache = YtdlpResolveCache(settings=settings, storage=mock_storage)
 

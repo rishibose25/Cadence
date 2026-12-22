@@ -15,6 +15,8 @@ import com.example.data.contract.SourceType
 import com.example.data.contract.StreamQuality
 import com.example.data.contract.StreamResolutionDto
 import com.example.data.contract.TrackDto
+import com.example.data.contract.YtdlpEpisodeItemDto
+import com.example.data.contract.YtdlpEpisodeListResponseDto
 import com.example.data.contract.YtdlpResolvedStreamDto
 import com.example.data.fake.FakeCatalogRepository
 import com.example.data.remote.BackendClientFactory
@@ -471,8 +473,72 @@ class CatalogRepository(
         kind = kind,
         quality = quality,
         acceptCodecs = acceptCodecs,
+        authorization = authorizationHeader?.trim()?.takeIf { it.isNotEmpty() },
         requestId = java.util.UUID.randomUUID().toString(),
     )
+
+    suspend fun fetchYtdlpPodcastEpisodes(
+        baseUrl: String,
+        playlistId: String,
+        limit: Int = 50,
+        authorizationHeader: String? = null,
+    ): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>> = runCatching {
+        val dto: YtdlpEpisodeListResponseDto = serviceProvider(baseUrl).getYtdlpPodcastEpisodes(
+            playlistId = playlistId,
+            limit = limit,
+            authorization = authorizationHeader?.trim()?.takeIf { it.isNotEmpty() },
+            requestId = java.util.UUID.randomUUID().toString(),
+        )
+        dto.toUiPodcastShowWithEpisodes()
+    }
+
+    private fun YtdlpEpisodeListResponseDto.toUiPodcastShowWithEpisodes(): Pair<UiPodcastShow, List<UiPodcastEpisode>> {
+        val episodes = episodes.map { ep ->
+            UiPodcastEpisode(
+                id = "yt:${ep.videoId}",
+                showId = "yt:playlist:$playlistId",
+                showTitle = title ?: "YouTube Playlist",
+                title = ep.title,
+                description = null,
+                publishedLabel = ep.publishedAt?.let { formatPublished(it) },
+                durationSeconds = ep.durationSeconds ?: 0,
+                artworkRes = com.example.R.drawable.img_album_velvet_static_1795789382118,
+                artworkUrl = null,
+                resumePositionMs = 0L,
+                isPlayed = false,
+                audioFeedUrl = null, // Will be resolved via yt-dlp stream endpoint
+            )
+        }
+        val show = UiPodcastShow(
+            id = "yt:playlist:$playlistId",
+            title = title ?: "YouTube Playlist",
+            host = episodes.firstOrNull()?.channelOrAuthor ?: "YouTube",
+            artworkRes = com.example.R.drawable.img_album_velvet_static_1795789382118,
+            artworkUrl = null,
+            description = "YouTube playlist imported via yt-dlp",
+            episodeCount = episodes.size,
+            latestEpisodeTitle = episodes.firstOrNull()?.title.orEmpty(),
+        )
+        return show to episodes
+    }
+
+    private fun formatPublished(iso: String): String? {
+        return try {
+            val instant = java.time.Instant.parse(iso)
+            val now = java.time.Instant.now()
+            val diff = java.time.Duration.between(instant, now)
+            when {
+                diff.toDays() >= 365 -> "${diff.toDays() / 365}y ago"
+                diff.toDays() >= 30 -> "${diff.toDays() / 30}mo ago"
+                diff.toDays() > 0 -> "${diff.toDays()}d ago"
+                diff.toHours() > 0 -> "${diff.toHours()}h ago"
+                diff.toMinutes() > 0 -> "${diff.toMinutes()}m ago"
+                else -> "Just now"
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
 
     suspend fun resolveClip(
         baseUrl: String,

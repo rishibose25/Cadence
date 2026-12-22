@@ -52,12 +52,12 @@ class YtdlpIntegrationTest {
                 "sort": "relevance",
                 "items": [
                     {
-                        "source": "youtube_music",
-                        "source_id": "YE7VzlLtp-4",
-                        "result_type": "song",
+                        "video_id": "YE7VzlLtp-4",
+                        "playlist_id": null,
+                        "result_type": "track",
                         "title": "Radiohead - Creep",
                         "channel_or_author": "Radiohead",
-                        "duration_seconds": 235,
+                        "duration_s": 235,
                         "published_at": "2009-06-16T00:00:00Z",
                         "thumbnail_url": "https://i.ytimg.com/vi/YE7VzlLtp-4/hqdefault.jpg",
                         "kind": "music",
@@ -84,13 +84,13 @@ class YtdlpIntegrationTest {
     fun testYtdlpEpisodeListResponseDtoDeserialization() {
         val jsonStr = """
             {
-                "playlist_id": "PLrAXtmErMPwOxq2jJkqV8jZjQjKqKqKqK",
-                "title": "The Joe Rogan Experience",
+                "playlist_id": "RDCLAK5uy_kb7EBi6y3GrtJri4_ZH56Ms786DFEimbM",
+                "title": "Lofi Loft",
                 "episodes": [
                     {
                         "video_id": "dQw4w9WgXcQ",
                         "title": "Joe Rogan Experience #1 - Brian Redban",
-                        "duration_seconds": 7200,
+                        "duration_s": 7200,
                         "published_at": "2009-12-24T00:00:00Z",
                         "channel_or_author": "PowerfulJRE",
                         "schema_version": "1.0.0"
@@ -102,7 +102,7 @@ class YtdlpIntegrationTest {
         """.trimIndent()
 
         val dto = json.decodeFromString<YtdlpEpisodeListResponseDto>(jsonStr)
-        assertEquals("PLrAXtmErMPwOxq2jJkqV8jZjQjKqKqKqK", dto.playlistId)
+        assertEquals("RDCLAK5uy_kb7EBi6y3GrtJri4_ZH56Ms786DFEimbM", dto.playlistId)
         assertEquals("The Joe Rogan Experience", dto.title)
         assertEquals(1, dto.episodes.size)
         assertEquals("dQw4w9WgXcQ", dto.episodes[0].videoId)

@@ -52,6 +52,21 @@ class TestMapResolvedStream:
         assert isinstance(resolved.resolved_at, datetime)
         assert isinstance(resolved.expires_at, datetime)
 
+    def test_fractional_bitrate_is_coerced_to_int(self):
+        # Regression (E9 E2E live): yt-dlp reports abr like 131.462; passing the
+        # float into the int schema field raised ValidationError -> 404 in resolve.
+        info = _deepcopy_fixture(VIDEO_INFO)
+        for fmt in info["formats"]:
+            if isinstance(fmt.get("abr"), (int, float)):
+                fmt["abr"] = float(fmt["abr"]) + 0.462
+            if isinstance(fmt.get("tbr"), (int, float)):
+                fmt["tbr"] = float(fmt["tbr"]) + 0.462
+        params = ValidatedResolveParams.parse("YE7VzlLtp-4", kind="music", quality="high")
+        ctx = ResolveContext(params=params, fallback_ttl_s=18000)
+        resolved = map_resolved_stream(info, ctx)
+        assert isinstance(resolved.bitrate_kbps, int)
+        assert resolved.bitrate_kbps == 160
+
     def test_rejects_live_stream(self):
         live_info = _deepcopy_fixture(VIDEO_INFO)
         live_info["live_status"] = "is_live"

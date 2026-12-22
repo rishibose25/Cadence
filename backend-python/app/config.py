@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     ytdlp_audio_cache_dir: str | None = None
     ytdlp_audio_cache_max_bytes: int = Field(default=0, ge=0)
     ytdlp_api_token: str | None = Field(default=None, repr=False)
+    # E11 hardening: per-client rate limit for /v1 yt-dlp routes (search/resolve/
+    # stream/episodes). 0 disables. Default generous for single-user self-hosting
+    # (Media3 Range streaming bursts); protects worker pool from runaway clients.
+    ytdlp_rate_limit_per_minute: int = Field(default=120, ge=0, le=100000)
 
     def allowed_licensed_hosts(self) -> frozenset[str]:
         return frozenset(

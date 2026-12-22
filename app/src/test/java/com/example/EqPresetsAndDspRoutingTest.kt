@@ -367,12 +367,18 @@ class EqPresetsAndDspRoutingTest {
 
     @Test
     fun youtubeDownloadsAreDisallowedAndApiKeyIsNotInBuildConfigOrLogs() {
-        // Offline downloading of YouTube audiovisual content is strictly disallowed
-        assertTrue(OfflineDownloadManager.isDisallowedYouTubeDownload("ytm:dQw4w9WgXcQ"))
-        assertTrue(OfflineDownloadManager.isDisallowedYouTubeDownload("yt:abc12345678"))
-        assertFalse(OfflineDownloadManager.isDisallowedYouTubeDownload("local:song_01"))
-        assertFalse(OfflineDownloadManager.isDisallowedYouTubeDownload("licensed:track_01"))
-        assertFalse(OfflineDownloadManager.isDisallowedYouTubeDownload("rss_ep:abcd1234"))
+        // E10: yt:/ytm: downloads are permitted through the self-hosted yt-dlp backend
+        // proxy (StreamResolver marks those entries offlinePermitted); the legacy
+        // disallowed-check now delegates to isDownloadBlocked.
+        assertFalse(OfflineDownloadManager.isDownloadBlocked("ytm:dQw4w9WgXcQ"))
+        assertFalse(OfflineDownloadManager.isDownloadBlocked("yt:abc12345678"))
+        assertTrue(OfflineDownloadManager.isYtdlpDownloadable("ytm:dQw4w9WgXcQ"))
+        assertTrue(OfflineDownloadManager.isYtdlpDownloadable("yt:abc12345678"))
+        assertFalse(OfflineDownloadManager.isYtdlpDownloadable("local:song_01"))
+        assertFalse(OfflineDownloadManager.isDownloadBlocked("local:song_01"))
+        assertFalse(OfflineDownloadManager.isDownloadBlocked("licensed:track_01"))
+        assertFalse(OfflineDownloadManager.isDownloadBlocked("rss_ep:abcd1234"))
+        assertTrue(OfflineDownloadManager.isDownloadBlocked(""))
 
         // Android BuildConfig must never embed YOUTUBE_DATA_API_KEY or YOUTUBE_API_KEY
         val buildConfigFieldNames = BuildConfig::class.java.declaredFields.map { it.name }.toSet()

@@ -158,6 +158,9 @@ fun MainLibraryScreen(
     onTogglePodcastSubscription: (UiPodcastShow) -> Unit = {},
     onDownloadPodcastEpisode: (UiPodcastEpisode) -> Unit = {},
     onSharePodcastShow: (UiPodcastShow) -> Unit = {},
+    onOpenYtdlpPodcastShow: (String) -> Unit = {},
+    onCloseYtdlpPodcastShow: () -> Unit = {},
+    onPlayYtdlpPodcastEpisode: (UiPodcastEpisode) -> Unit = {},
     onRefreshFeatured: () -> Unit = {},
     onOpenFeaturedPlaylist: (UiPlaylist) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -316,16 +319,28 @@ fun MainLibraryScreen(
                         )
 
                         LibraryTab.PODCASTS -> PodcastsContent(
-                            shows = uiState.podcastShows,
-                            episodes = uiState.podcastEpisodes,
+                            shows = uiState.podcastShows + uiState.ytdlpPodcastShows,
+                            episodes = uiState.podcastEpisodes + uiState.ytdlpPodcastEpisodes,
                             searchQuery = uiState.podcastSearchQuery,
                             searchStatus = uiState.podcastSearchStatus,
                             downloadedTrackIds = uiState.downloadedTrackIds,
                             downloadProgressByTrackId = uiState.downloadProgressByTrackId,
                             onSearchQueryChange = onPodcastSearchQueryChange,
                             onSubmitSearch = onSubmitPodcastSearch,
-                            onOpenShow = onOpenPodcastShow,
-                            onPlayEpisode = onPlayPodcastEpisode,
+                            onOpenShow = { showId ->
+                                if (showId.startsWith("yt:playlist:")) {
+                                    onOpenYtdlpPodcastShow(showId.removePrefix("yt:playlist:"))
+                                } else {
+                                    onOpenPodcastShow(showId)
+                                }
+                            },
+                            onPlayEpisode = { episode ->
+                                if (episode.id.startsWith("yt:")) {
+                                    onPlayYtdlpPodcastEpisode(episode)
+                                } else {
+                                    onPlayPodcastEpisode(episode)
+                                }
+                            },
                             onTogglePlayed = onTogglePodcastEpisodePlayed,
                             onDownloadEpisode = onDownloadPodcastEpisode,
                         )
@@ -397,6 +412,38 @@ fun MainLibraryScreen(
                         onPlayPodcastEpisode(episode)
                     },
                     onTogglePlayed = onTogglePodcastEpisodePlayed,
+                    onDownloadEpisode = onDownloadPodcastEpisode,
+                )
+            }
+        }
+    }
+
+    // yt-dlp podcast show modal
+    val activeYtdlpShowId = uiState.activeYtdlpPodcastShowId
+    if (activeYtdlpShowId != null) {
+        val activeYtdlpShow = uiState.ytdlpPodcastShows.firstOrNull { it.id == activeYtdlpShowId }
+        if (activeYtdlpShow != null) {
+            BackHandler { onCloseYtdlpPodcastShow() }
+            val showEpisodes = uiState.ytdlpPodcastEpisodes.filter { it.showId == activeYtdlpShow.id }
+            ModalBottomSheet(
+                onDismissRequest = onCloseYtdlpPodcastShow,
+                containerColor = MaterialTheme.colorScheme.surface,
+            ) {
+                PodcastShowDetailSheetContent(
+                    show = activeYtdlpShow,
+                    episodes = showEpisodes,
+                    isLoading = uiState.isYtdlpPodcastShowLoading,
+                    downloadedTrackIds = uiState.downloadedTrackIds,
+                    downloadProgressByTrackId = uiState.downloadProgressByTrackId,
+                    onToggleSubscribe = { /* no-op for yt-dlp */ },
+                    onToggleAutoDownload = { /* no-op for yt-dlp */ },
+                    onSelectSpeed = { speed -> onSetPodcastShowSpeed(activeYtdlpShow.id, speed) },
+                    onShareShow = { /* no-op for yt-dlp */ },
+                    onPlayEpisode = { episode ->
+                        onCloseYtdlpPodcastShow()
+                        onPlayYtdlpPodcastEpisode(episode)
+                    },
+                    onTogglePlayed = { /* no-op for yt-dlp */ },
                     onDownloadEpisode = onDownloadPodcastEpisode,
                 )
             }

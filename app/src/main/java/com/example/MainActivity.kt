@@ -828,6 +828,15 @@ fun CadenceAppShell(
                             onRetrySearch = {
                                 viewModel.submitSearch(uiState.searchQuery)
                             },
+                            onPlayYtdlpTrack = { item ->
+                                viewModel.playYtdlpSearchItem(item)
+                            },
+                            onOpenYtdlpPlaylist = { playlistId ->
+                                viewModel.openYtdlpPodcastShow(playlistId)
+                            },
+                            onToggleYtdlpDownload = { item ->
+                                viewModel.downloadYtdlpSearchItem(item)
+                            },
                         )
                     }
 

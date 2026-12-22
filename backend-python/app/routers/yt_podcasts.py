@@ -9,8 +9,9 @@ from app.services.ytdlp.validation import ValidatedPlaylistId
 from app.services.ytdlp.mapping import map_episodes
 from app.services.ytdlp.errors import map_ytdlp_exception, raise_typed_error, TypedYtdlpError, YtdlpErrorCode
 from app.services.playback_trace import emit_server_trace
+from app.services.ytdlp.rate_limit import require_ytdlp_access
 
-router = APIRouter(prefix="/v1", tags=["yt-dlp podcasts"])
+router = APIRouter(prefix="/v1", tags=["yt-dlp podcasts"], dependencies=[Depends(require_ytdlp_access)])
 
 
 def get_worker_pool(request: Request) -> YtdlpWorkerPool:
@@ -76,7 +77,7 @@ async def get_podcast_episodes(
     except Exception as exc:
         raise_typed_error(
             TypedYtdlpError(
-                code="Unknown",
+                code=YtdlpErrorCode.UNKNOWN,
                 http_status=500,
                 message="Failed to process episode list.",
                 recovery_action="generic_retry",

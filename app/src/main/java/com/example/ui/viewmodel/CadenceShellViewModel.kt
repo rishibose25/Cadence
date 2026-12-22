@@ -156,6 +156,11 @@ private data class LocalShellState(
     val remotePodcastEpisodes: List<UiPodcastEpisode> = emptyList(),
     val activePodcastShowId: String? = null,
     val isPodcastShowLoading: Boolean = false,
+    val ytdlpPodcastShows: List<UiPodcastShow> = emptyList(),
+    val ytdlpPodcastEpisodes: List<UiPodcastEpisode> = emptyList(),
+    val activeYtdlpPodcastShowId: String? = null,
+    val isYtdlpPodcastShowLoading: Boolean = false,
+    val ytdlpPodcastStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val quickPicksStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val featuredSections: List<UiFeaturedSection> = emptyList(),
     val featuredStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
@@ -237,6 +242,11 @@ data class CadenceShellUiState(
     val podcastSearchStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val activePodcastShowId: String? = null,
     val isPodcastShowLoading: Boolean = false,
+    val ytdlpPodcastShows: List<UiPodcastShow> = emptyList(),
+    val ytdlpPodcastEpisodes: List<UiPodcastEpisode> = emptyList(),
+    val activeYtdlpPodcastShowId: String? = null,
+    val isYtdlpPodcastShowLoading: Boolean = false,
+    val ytdlpPodcastStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val quickPicksStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val featuredSections: List<UiFeaturedSection> = emptyList(),
     val featuredStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
@@ -489,6 +499,11 @@ class CadenceShellViewModel(
             podcastSearchStatus = shell.podcastSearchStatus,
             activePodcastShowId = shell.activePodcastShowId,
             isPodcastShowLoading = shell.isPodcastShowLoading,
+            ytdlpPodcastShows = shell.ytdlpPodcastShows,
+            ytdlpPodcastEpisodes = shell.ytdlpPodcastEpisodes,
+            activeYtdlpPodcastShowId = shell.activeYtdlpPodcastShowId,
+            isYtdlpPodcastShowLoading = shell.isYtdlpPodcastShowLoading,
+            ytdlpPodcastStatus = shell.ytdlpPodcastStatus,
             quickPicksStatus = shell.quickPicksStatus,
             featuredSections = shell.featuredSections,
             featuredStatus = shell.featuredStatus,
@@ -579,6 +594,9 @@ class CadenceShellViewModel(
 
     init {
         CadenceDiagnosticsLog.init(application)
+        // E11: scoped OkHttp interceptor adds the optional yt-dlp backend
+        // bearer token to /v1/* requests only (no-op when unset).
+        BackendClientFactory.installYtdlpTokenProvider(application)
         viewModelScope.launch(Dispatchers.IO) {
             libraryRepo.seedInitialDataIfEmpty()
             val restoredQueue = libraryRepo.loadRestoredQueue()
@@ -919,7 +937,7 @@ class CadenceShellViewModel(
 
     fun toggleTrackDownload(track: UiTrack) {
         if (track.id.startsWith("local:")) return
-        if (OfflineDownloadManager.isDisallowedYouTubeDownload(track.id)) {
+        if (OfflineDownloadManager.isDownloadBlocked(track.id)) {
             localState.update {
                 it.copy(
                     userNoticeMessage = getApplication<Application>().getString(R.string.download_metadata_only_notice),
@@ -941,10 +959,10 @@ class CadenceShellViewModel(
     fun downloadAlbum(album: UiAlbum) {
         if (album.tracks.isEmpty()) return
         val downloadable = album.tracks.filter {
-            !it.id.startsWith("local:") && !OfflineDownloadManager.isDisallowedYouTubeDownload(it.id)
+            !it.id.startsWith("local:") && !OfflineDownloadManager.isDownloadBlocked(it.id)
         }
         if (downloadable.isEmpty()) {
-            if (album.tracks.any { OfflineDownloadManager.isDisallowedYouTubeDownload(it.id) }) {
+            if (album.tracks.any { OfflineDownloadManager.isDownloadBlocked(it.id) }) {
                 localState.update {
                     it.copy(
                         userNoticeMessage = getApplication<Application>().getString(R.string.download_metadata_only_notice),
@@ -1636,6 +1654,34 @@ class CadenceShellViewModel(
         }
     }
 
+    fun playYtdlpSearchItem(item: UiYtdlpSearchItem) {
+        // yt-dlp items are played via StreamResolver which handles yt: prefixed track IDs
+        val uiTrack = item.toYtdlpUiTrack()
+        localState.update { it.copy(fallbackQueue = listOf(uiTrack), fallbackTrackIndex = 0) }
+        playbackConnection.playTracks(listOf(uiTrack), 0)
+    }
+
+    fun downloadYtdlpSearchItem(item: UiYtdlpSearchItem) {
+        // Playlists are opened as shows (episodes downloaded individually); single
+        // tracks/episodes download through the backend yt-dlp Range proxy.
+        if (item.resultType == YtdlpResultType.PLAYLIST || item.id.startsWith("yt:playlist:")) return
+        toggleTrackDownload(item.toYtdlpUiTrack())
+    }
+
+    private fun UiYtdlpSearchItem.toYtdlpUiTrack(): UiTrack = UiTrack(
+        id = id,
+        title = title,
+        artistId = "yt_channel",
+        artistName = artistName,
+        albumId = if (resultType == YtdlpResultType.PLAYLIST) id else "yt_album",
+        albumTitle = if (resultType == YtdlpResultType.PLAYLIST) title else "YouTube Music",
+        durationSeconds = durationSeconds ?: 0,
+        artworkRes = artworkRes,
+        artworkUrl = artworkUrl,
+        qualityLabel = "YouTube",
+        isPodcastEpisode = kind == YtdlpItemKind.PODCAST,
+    )
+
     fun shuffleAll(tracks: List<UiTrack> = uiState.value.filteredSortedSongs.ifEmpty { uiState.value.tracks }) {
         if (tracks.isEmpty()) return
         val shuffled = tracks.shuffled()
@@ -2158,8 +2204,34 @@ class CadenceShellViewModel(
         }
     }
 
-    fun closePodcastShow() {
-        localState.update { it.copy(activePodcastShowId = null) }
+    fun openYtdlpPodcastShow(playlistId: String) {
+        val showId = "yt:playlist:$playlistId"
+        localState.update { it.copy(activeYtdlpPodcastShowId = showId) }
+        val prefs = PlaybackPreferencesStore.state.value
+        if (prefs.offlineModeEnabled) return
+        viewModelScope.launch {
+            localState.update { it.copy(isYtdlpPodcastShowLoading = true, ytdlpPodcastStatus = CatalogSyncStatus.Loading) }
+            val ytdlpToken = tokenVault.getSecret(KeystoreTokenVault.KEY_YTDLP_API_TOKEN)
+                ?: tokenVault.getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN)
+            val authorization = ytdlpToken?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                if (it.startsWith("Bearer ", ignoreCase = true)) it else "Bearer $it"
+            }
+            val result = catalogRepository.fetchYtdlpPodcastEpisodes(prefs.backendBaseUrl, playlistId, authorizationHeader = authorization)
+            result.onSuccess { (show, episodes) ->
+                localState.update { it.copy(
+                    ytdlpPodcastShows = it.ytdlpPodcastShows + show,
+                    ytdlpPodcastEpisodes = it.ytdlpPodcastEpisodes + episodes,
+                    ytdlpPodcastStatus = CatalogSyncStatus.LiveBackend("2026.12.6"),
+                )}
+            }.onFailure { err ->
+                localState.update { it.copy(ytdlpPodcastStatus = CatalogSyncStatus.OfflineFallback(err.message ?: "Failed to load yt-dlp podcast")) }
+            }
+            localState.update { it.copy(isYtdlpPodcastShowLoading = false) }
+        }
+    }
+
+    fun closeYtdlpPodcastShow() {
+        localState.update { it.copy(activeYtdlpPodcastShowId = null) }
     }
 
     fun playPodcastEpisode(episode: UiPodcastEpisode) {
@@ -2184,6 +2256,22 @@ class CadenceShellViewModel(
                 ),
             )
         }
+        val resumeMs = if (episode.isPlayed) 0L else episode.resumePositionMs.coerceAtLeast(0L)
+        val uiTrack = episode.toUiTrack()
+        localState.update {
+            it.copy(fallbackQueue = listOf(uiTrack), fallbackTrackIndex = 0)
+        }
+        playbackConnection.playTracks(listOf(uiTrack), 0, startPositionMs = resumeMs)
+    }
+
+    fun playYtdlpPodcastEpisode(episode: UiPodcastEpisode) {
+        // yt-dlp episodes are metadata-only until resolved via StreamResolver
+        // The trackId will be "yt:<video_id>" which StreamResolver handles
+        val showSpeed = uiState.value.ytdlpPodcastShows.firstOrNull { it.id == episode.showId }?.preferredSpeed ?: 1.0f
+        if (savedMusicSpeedBeforePodcast == null) {
+            savedMusicSpeedBeforePodcast = PlaybackPreferencesStore.state.value.dsp.playbackSpeed
+        }
+        PlaybackPreferencesStore.setPlaybackSpeed(showSpeed)
         val resumeMs = if (episode.isPlayed) 0L else episode.resumePositionMs.coerceAtLeast(0L)
         val uiTrack = episode.toUiTrack()
         localState.update {
@@ -2329,10 +2417,10 @@ class CadenceShellViewModel(
     fun downloadPlaylist(playlist: UiPlaylist) {
         if (playlist.tracks.isEmpty()) return
         val downloadable = playlist.tracks.filter {
-            !it.id.startsWith("local:") && !OfflineDownloadManager.isDisallowedYouTubeDownload(it.id)
+            !it.id.startsWith("local:") && !OfflineDownloadManager.isDownloadBlocked(it.id)
         }
         if (downloadable.isEmpty()) {
-            if (playlist.tracks.any { OfflineDownloadManager.isDisallowedYouTubeDownload(it.id) }) {
+            if (playlist.tracks.any { OfflineDownloadManager.isDownloadBlocked(it.id) }) {
                 localState.update {
                     it.copy(
                         userNoticeMessage = getApplication<Application>().getString(R.string.download_metadata_only_notice),
@@ -2712,12 +2800,20 @@ class CadenceShellViewModel(
             localState.update { it.copy(searchYtdlpStatus = CatalogSyncStatus.Loading) }
             val acceptCodecs = CodecCapabilityMatrix.inspect(getApplication()).acceptCodecsParam()
             val result = runCatching {
+                // E11: forward the yt-dlp backend token explicitly (the scoped
+                // OkHttp interceptor in BackendClientFactory also covers this).
+                val ytdlpToken = tokenVault.getSecret(KeystoreTokenVault.KEY_YTDLP_API_TOKEN)
+                    ?: tokenVault.getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN)
+                val authorization = ytdlpToken?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    if (it.startsWith("Bearer ", ignoreCase = true)) it else "Bearer $it"
+                }
                 catalogRepository.serviceProvider(prefs.backendBaseUrl).searchYtdlp(
                     query = query,
                     kind = "all",
                     limit = 20,
                     sort = "relevance",
                     acceptCodecs = acceptCodecs,
+                    authorization = authorization,
                 )
             }
             localState.update { state ->

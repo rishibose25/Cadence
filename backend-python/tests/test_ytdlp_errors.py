@@ -27,6 +27,7 @@ from yt_dlp.networking.exceptions import (
 from app.services.ytdlp.errors import (
     YtdlpErrorCode,
     TypedYtdlpError,
+    YtdlpWorkerError,
     map_ytdlp_exception,
     raise_typed_error,
     RETRY_LATER,
@@ -152,6 +153,35 @@ class TestMapYtdlpException:
         assert typed.http_status == 429
         assert typed.retryable is True
 
+    def test_download_error_bot_check_live_verified(self):
+        # E9 E2E live message, wrapped in DownloadError (not ExtractorError).
+        exc = DownloadError(
+            "ERROR: [youtube] YE7VzlLtp-4: Sign in to confirm you're not a bot. "
+            "Use --cookies-from-browser or --cookies for the authentication."
+        )
+        typed = map_ytdlp_exception(exc, video_id="YE7VzlLtp-4", operation="resolve")
+        assert typed.code == YtdlpErrorCode.BOT_CHECK
+        assert typed.http_status == 503
+        assert typed.retryable is True
+
+    def test_download_error_unavailable_live_verified(self):
+        exc = DownloadError("ERROR: [youtube] aaaaaaaaaaa: This video is unavailable")
+        typed = map_ytdlp_exception(exc, video_id="aaaaaaaaaaa", operation="resolve")
+        assert typed.code == YtdlpErrorCode.UNAVAILABLE
+        assert typed.http_status == 404
+
+    def test_download_error_playlist_does_not_exist_live_verified(self):
+        exc = DownloadError("ERROR: [youtube:tab] PLxxx: YouTube said: The playlist does not exist.")
+        typed = map_ytdlp_exception(exc, operation="episodes")
+        assert typed.code == YtdlpErrorCode.UNAVAILABLE
+        assert typed.http_status == 404
+
+    def test_download_error_private(self):
+        exc = DownloadError("ERROR: [youtube] abc: Private video. Sign in if you've been granted access")
+        typed = map_ytdlp_exception(exc, video_id="TEST1234567", operation="resolve")
+        assert typed.code == YtdlpErrorCode.PRIVATE
+        assert typed.http_status == 403
+
     def test_post_processing_error(self):
         exc = PostProcessingError("FFmpeg failed")
         typed = map_ytdlp_exception(exc, video_id="TEST1234567", operation="resolve")
@@ -245,3 +275,111 @@ class TestRaiseTypedError:
         assert detail["recovery_action"] == "show_geo_blocked"
         assert detail["retryable"] is False
         assert detail["request_id"] == "req_123"
+
+    def test_string_code_is_coerced_not_crash(self):
+        # Regression (E9 E2E): raw string codes (code="InvalidInput") crashed
+        # raise_typed_error with AttributeError: 'str' object has no attribute 'value'.
+        from fastapi import HTTPException
+        typed = TypedYtdlpError(
+            code="InvalidInput",  # type: ignore[arg-type]
+            http_status=400,
+            message="bad id",
+            recovery_action="fix_input",
+            retryable=False,
+        )
+        assert typed.code is YtdlpErrorCode.INVALID_INPUT
+        with pytest.raises(HTTPException) as exc_info:
+            raise_typed_error(typed, "req_str")
+        assert exc_info.value.detail["code"] == "InvalidInput"
+
+    def test_unknown_string_code_coerces_to_unknown(self):
+        typed = TypedYtdlpError(
+            code="NotACode",  # type: ignore[arg-type]
+            http_status=500,
+            message="x",
+            recovery_action="generic_retry",
+            retryable=False,
+        )
+        assert typed.code is YtdlpErrorCode.UNKNOWN
+
+
+class TestYtdlpWorkerErrorPickling:
+    """Regression (E9 E2E): raw yt-dlp exceptions don't pickle across the
+    ProcessPoolExecutor boundary (unpicklable _YDLLogger refs in the context
+    chain), so worker entry points must map to YtdlpWorkerError(child-side)."""
+
+    def test_pickle_round_trip(self):
+        import pickle
+        typed = TypedYtdlpError(
+            code=YtdlpErrorCode.NETWORK,
+            http_status=503,
+            message="Network failure.",
+            recovery_action=RETRY_LATER,
+            retryable=True,
+            original_message="ssl fail",
+        )
+        err = YtdlpWorkerError.from_typed(typed)
+        restored = pickle.loads(pickle.dumps(err))
+        assert isinstance(restored, YtdlpWorkerError)
+        assert restored.code == "Network"
+        assert restored.http_status == 503
+        assert restored.to_typed().code is YtdlpErrorCode.NETWORK
+
+    def test_raised_from_none_excludes_unpicklable_context(self):
+        import pickle
+
+        class Bad(Exception):
+            def __init__(self, msg):
+                super().__init__(msg)
+                self.junk = lambda: None  # unpicklable, like yt-dlp logger refs
+
+        caught = None
+        try:
+            try:
+                raise Bad("boom")
+            except Bad:
+                typed = TypedYtdlpError(
+                    code=YtdlpErrorCode.UNKNOWN,
+                    http_status=500,
+                    message="Unexpected backend error.",
+                    recovery_action="generic_retry",
+                    retryable=False,
+                )
+                raise YtdlpWorkerError.from_typed(typed) from None
+        except YtdlpWorkerError as exc:
+            caught = exc
+        assert caught is not None
+        restored = pickle.loads(pickle.dumps(caught))
+        assert restored.code == "Unknown"
+        assert restored.__context__ is None
+
+    def test_map_ytdlp_exception_unpacks_worker_error(self):
+        err = YtdlpWorkerError.from_typed(
+            TypedYtdlpError(
+                code=YtdlpErrorCode.NO_AUDIO_FORMAT,
+                http_status=422,
+                message="No audio-only stream available for this video.",
+                recovery_action="show_no_audio",
+                retryable=False,
+            )
+        )
+        typed = map_ytdlp_exception(err, video_id="TEST1234567", operation="resolve")
+        assert typed.code is YtdlpErrorCode.NO_AUDIO_FORMAT
+        assert typed.http_status == 422
+
+    def test_guarded_extract_maps_unpicklable_yt_dlp_error(self):
+        # End-to-end of the child-side guard used by resolve/search/episodes.
+        from app.services.ytdlp.client import _guarded_extract
+
+        def boom():
+            exc = DownloadError("Unable to download webpage: This video is unavailable")
+            exc.junk = lambda: None  # type: ignore[attr-defined]
+            raise exc
+
+        with pytest.raises(YtdlpWorkerError) as exc_info:
+            _guarded_extract("resolve", "TEST1234567", boom)
+        assert exc_info.value.http_status in (404, 500)
+        # And it must survive the process boundary pickle:
+        import pickle
+        restored = pickle.loads(pickle.dumps(exc_info.value))
+        assert restored.code == exc_info.value.code

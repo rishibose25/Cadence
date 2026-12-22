@@ -11,6 +11,7 @@ import com.example.data.contract.YtdlpSearchResponseDto
 import com.example.data.contract.YtdlpEpisodeItemDto
 import com.example.data.contract.YtdlpEpisodeListResponseDto
 import com.example.data.contract.YtdlpResolvedStreamDto
+import com.example.data.contract.YtdlpResultTypeDto
 import com.example.data.contract.StreamKindDto
 import com.example.data.contract.SearchKindDto
 import com.example.data.contract.SearchSortDto
@@ -332,23 +333,21 @@ object FakeCatalogRepository {
         sort = SearchSortDto.RELEVANCE,
         items = listOf(
             YtdlpSearchItemDto(
-                source = SourceType.YOUTUBE_MUSIC,
-                sourceId = "YE7VzlLtp-4",
-                resultType = ResultType.SONG,
+                videoId = "YE7VzlLtp-4",
+                resultType = YtdlpResultTypeDto.TRACK,
                 title = "Radiohead - Creep",
                 channelOrAuthor = "Radiohead",
-                durationSeconds = 235,
+                durationS = 235f,
                 publishedAt = "2009-06-16T00:00:00Z",
                 thumbnailUrl = "https://i.ytimg.com/vi/YE7VzlLtp-4/hqdefault.jpg",
                 kind = StreamKindDto.MUSIC,
             ),
             YtdlpSearchItemDto(
-                source = SourceType.YOUTUBE_MUSIC,
-                sourceId = "dQw4w9WgXcQ",
-                resultType = ResultType.SONG,
+                videoId = "dQw4w9WgXcQ",
+                resultType = YtdlpResultTypeDto.TRACK,
                 title = "Rick Astley - Never Gonna Give You Up",
                 channelOrAuthor = "RickAstleyVEVO",
-                durationSeconds = 213,
+                durationS = 213f,
                 publishedAt = "2009-10-25T00:00:00Z",
                 thumbnailUrl = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
                 kind = StreamKindDto.MUSIC,
@@ -359,20 +358,20 @@ object FakeCatalogRepository {
     )
 
     val ytdlpEpisodeListResponse: YtdlpEpisodeListResponseDto = YtdlpEpisodeListResponseDto(
-        playlistId = "PLrAXtmErMPwOxq2jJkqV8jZjQjKqKqKqK",
-        title = "The Joe Rogan Experience",
+        playlistId = "RDCLAK5uy_kb7EBi6y3GrtJri4_ZH56Ms786DFEimbM",
+        title = "Lofi Loft",
         episodes = listOf(
             YtdlpEpisodeItemDto(
                 videoId = "ep1_abc123",
                 title = "Joe Rogan Experience #1 - Brian Redban",
-                durationSeconds = 7200,
+                durationS = 7200f,
                 publishedAt = "2009-12-24T00:00:00Z",
                 channelOrAuthor = "PowerfulJRE",
             ),
             YtdlpEpisodeItemDto(
                 videoId = "ep2_def456",
                 title = "Joe Rogan Experience #2 - Eddie Bravo",
-                durationSeconds = 6800,
+                durationS = 6800f,
                 publishedAt = "2010-01-14T00:00:00Z",
                 channelOrAuthor = "PowerfulJRE",
             ),
