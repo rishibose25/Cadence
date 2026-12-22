@@ -594,6 +594,9 @@ class CadenceShellViewModel(
 
     init {
         CadenceDiagnosticsLog.init(application)
+        // E11: scoped OkHttp interceptor adds the optional yt-dlp backend
+        // bearer token to /v1/* requests only (no-op when unset).
+        BackendClientFactory.installYtdlpTokenProvider(application)
         viewModelScope.launch(Dispatchers.IO) {
             libraryRepo.seedInitialDataIfEmpty()
             val restoredQueue = libraryRepo.loadRestoredQueue()
@@ -2208,7 +2211,12 @@ class CadenceShellViewModel(
         if (prefs.offlineModeEnabled) return
         viewModelScope.launch {
             localState.update { it.copy(isYtdlpPodcastShowLoading = true, ytdlpPodcastStatus = CatalogSyncStatus.Loading) }
-            val result = catalogRepository.fetchYtdlpPodcastEpisodes(prefs.backendBaseUrl, playlistId)
+            val ytdlpToken = tokenVault.getSecret(KeystoreTokenVault.KEY_YTDLP_API_TOKEN)
+                ?: tokenVault.getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN)
+            val authorization = ytdlpToken?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                if (it.startsWith("Bearer ", ignoreCase = true)) it else "Bearer $it"
+            }
+            val result = catalogRepository.fetchYtdlpPodcastEpisodes(prefs.backendBaseUrl, playlistId, authorizationHeader = authorization)
             result.onSuccess { (show, episodes) ->
                 localState.update { it.copy(
                     ytdlpPodcastShows = it.ytdlpPodcastShows + show,
@@ -2792,12 +2800,20 @@ class CadenceShellViewModel(
             localState.update { it.copy(searchYtdlpStatus = CatalogSyncStatus.Loading) }
             val acceptCodecs = CodecCapabilityMatrix.inspect(getApplication()).acceptCodecsParam()
             val result = runCatching {
+                // E11: forward the yt-dlp backend token explicitly (the scoped
+                // OkHttp interceptor in BackendClientFactory also covers this).
+                val ytdlpToken = tokenVault.getSecret(KeystoreTokenVault.KEY_YTDLP_API_TOKEN)
+                    ?: tokenVault.getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN)
+                val authorization = ytdlpToken?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    if (it.startsWith("Bearer ", ignoreCase = true)) it else "Bearer $it"
+                }
                 catalogRepository.serviceProvider(prefs.backendBaseUrl).searchYtdlp(
                     query = query,
                     kind = "all",
                     limit = 20,
                     sort = "relevance",
                     acceptCodecs = acceptCodecs,
+                    authorization = authorization,
                 )
             }
             localState.update { state ->

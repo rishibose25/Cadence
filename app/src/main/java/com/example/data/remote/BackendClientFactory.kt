@@ -1,9 +1,12 @@
 package com.example.data.remote
 
+import android.content.Context
 import android.util.Log
 import com.example.BuildConfig
 import com.example.diagnostics.CadenceDiagnosticsLog
+import com.example.security.KeystoreTokenVault
 import kotlinx.serialization.json.Json
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
@@ -15,6 +18,44 @@ object BackendClientFactory {
     private val json = Json {
         ignoreUnknownKeys = true
         explicitNulls = false
+    }
+
+    /**
+     * Optional bearer token for the self-hosted yt-dlp backend (/v1/*), supplied
+     * by [installYtdlpTokenProvider]. Read at request time; null/blank = no header
+     * (default deployment has CADENCE_YTDLP_API_TOKEN unset on the server).
+     */
+    @Volatile
+    var ytdlpTokenProvider: (() -> String?)? = null
+
+    fun installYtdlpTokenProvider(context: Context) {
+        val appContext = context.applicationContext
+        ytdlpTokenProvider = {
+            runCatching {
+                KeystoreTokenVault(appContext).getSecret(KeystoreTokenVault.KEY_YTDLP_API_TOKEN)
+            }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    /**
+     * Adds `Authorization: Bearer <ytdlp token>` only to backend /v1/* requests
+     * that don't already carry Authorization. Path-scoped so the token can never
+     * leak to third-party licensed/stream hosts sharing these OkHttp clients.
+     */
+    private val ytdlpAuthInterceptor = Interceptor { chain ->
+        val request = chain.request()
+        val token = if (request.header("Authorization") == null && request.url.encodedPath.startsWith("/v1/")) {
+            ytdlpTokenProvider?.invoke()
+        } else {
+            null
+        }
+        if (token.isNullOrBlank()) {
+            chain.proceed(request)
+        } else {
+            chain.proceed(
+                request.newBuilder().header("Authorization", "Bearer $token").build(),
+            )
+        }
     }
 
     private val sensitiveQueryRegex =
@@ -43,6 +84,7 @@ object BackendClientFactory {
     }
 
     fun createStreamingOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor(ytdlpAuthInterceptor)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -54,6 +96,7 @@ object BackendClientFactory {
 
     fun createOkHttpClient(isDebug: Boolean = BuildConfig.DEBUG): OkHttpClient {
         val builder = OkHttpClient.Builder()
+            .addInterceptor(ytdlpAuthInterceptor)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

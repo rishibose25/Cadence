@@ -10,9 +10,10 @@ from app.db.session import BackendStorage
 from app.schemas.ytdlp import ResolvedStream, ErrorEnvelope
 from app.services.ytdlp import YtdlpResolveService, YtdlpWorkerPool
 from app.services.ytdlp.cache import YtdlpSearchCache, YtdlpResolveCache
+from app.services.ytdlp.rate_limit import require_ytdlp_access
 from app.services.ytdlp.ytdlp_proxy import YtdlpRangeProxy, UpstreamProxyError, InvalidRangeError
 
-router = APIRouter(prefix="/v1", tags=["yt-dlp stream"])
+router = APIRouter(prefix="/v1", tags=["yt-dlp stream"], dependencies=[Depends(require_ytdlp_access)])
 
 
 def get_worker_pool(request: Request) -> YtdlpWorkerPool:
@@ -109,13 +110,15 @@ async def get_stream(
     if metadata_only:
         if cached:
             return cached
-        return await service.resolve(
+        resolved_meta = await service.resolve(
             video_id=video_id,
             kind=kind,
             quality=quality,
             accept_codecs=accept_codecs,
             request_id=x_request_id,
         )
+        await resolve_cache.set(video_id, kind, quality, accept_codecs, resolved_meta)
+        return resolved_meta
 
     # Streaming path
     if cached:

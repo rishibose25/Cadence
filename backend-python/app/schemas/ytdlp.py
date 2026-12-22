@@ -200,6 +200,13 @@ class YtdlpHealthBlock(BaseModel):
     last_upgrade_at: datetime | None = None
     canary_status: str | None = None
     workers_busy: int = 0
+    # E11 additive pool stats (defaults keep older clients/contracts valid)
+    workers_total: int = 0
+    total_calls: int = 0
+    timeouts: int = 0
+    errors: int = 0
+    singleflight_hits: int = 0
+    pool_recycles: int = 0
     cache: dict[str, int] = Field(default_factory=dict)
 
 

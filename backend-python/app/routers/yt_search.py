@@ -7,10 +7,12 @@ from app.dependencies import get_storage
 from app.db.session import BackendStorage
 from app.schemas.ytdlp import SearchResponse, ErrorEnvelope
 from app.services.ytdlp import YtdlpSearchService, YtdlpWorkerPool
+from app.services.ytdlp.cache import YtdlpSearchCache
+from app.services.ytdlp.rate_limit import require_ytdlp_access
 from app.services.ytdlp.validation import SearchKind, SearchSort
 from app.services.playback_trace import emit_server_trace
 
-router = APIRouter(prefix="/v1", tags=["yt-dlp search"])
+router = APIRouter(prefix="/v1", tags=["yt-dlp search"], dependencies=[Depends(require_ytdlp_access)])
 
 
 def get_worker_pool(request: Request) -> YtdlpWorkerPool:
@@ -25,6 +27,20 @@ def get_search_service(
     settings: Settings = Depends(get_settings),
 ) -> YtdlpSearchService:
     return YtdlpSearchService(settings=settings, worker_pool=worker_pool)
+
+
+def get_search_cache(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> YtdlpSearchCache:
+    # Same lazy app.state pattern as yt_stream.get_search_cache so health
+    # reporting and both routers share one cache instance.
+    storage: BackendStorage | None = getattr(request.app.state, "backend_storage", None)
+    cache: YtdlpSearchCache | None = getattr(request.app.state, "ytdlp_search_cache", None)
+    if cache is None:
+        cache = YtdlpSearchCache(settings=settings, storage=storage)
+        request.app.state.ytdlp_search_cache = cache
+    return cache
 
 
 @router.get(
@@ -45,6 +61,7 @@ async def search(
     sort: SearchSort = Query(SearchSort.RELEVANCE, description="Sort order (recent UNVERIFIED)"),
     x_request_id: str = Header(default="unknown", alias="X-Request-Id"),
     service: YtdlpSearchService = Depends(get_search_service),
+    search_cache: YtdlpSearchCache = Depends(get_search_cache),
     storage: BackendStorage | None = Depends(get_storage),
 ) -> SearchResponse:
     """Searches YouTube via yt-dlp and returns structured results.
@@ -68,10 +85,20 @@ async def search(
             },
         )
 
-    return await service.search(
+    # E3 cache: short-TTL search cache (key normalized in cache._make_key).
+    cached_payload = await search_cache.get(q, kind.value, sort.value, limit)
+    if cached_payload is not None:
+        cached_response = SearchResponse.model_validate(cached_payload)
+        return cached_response.model_copy(update={"cached": True})
+
+    response = await service.search(
         query=q,
         kind=kind.value,
         limit=limit,
         sort=sort.value,
         request_id=x_request_id,
     )
+    await search_cache.set(
+        q, kind.value, sort.value, limit, response.model_dump(mode="json"),
+    )
+    return response

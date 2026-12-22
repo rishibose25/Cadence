@@ -14,7 +14,7 @@ from app.services.ytdlp.validation import ValidatedResolveParams
 from app.services.ytdlp.worker import YtdlpWorkerPool
 from app.services.ytdlp.client import resolve_video
 from app.services.ytdlp.mapping import map_resolved_stream, ResolveContext
-from app.services.ytdlp.errors import map_ytdlp_exception, raise_typed_error, TypedYtdlpError
+from app.services.ytdlp.errors import map_ytdlp_exception, raise_typed_error, TypedYtdlpError, YtdlpErrorCode
 from app.schemas.ytdlp import ResolvedStream
 from app.services.playback_trace import emit_server_trace
 
@@ -50,7 +50,7 @@ class YtdlpResolveService:
         except ValueError as exc:
             raise_typed_error(
                 TypedYtdlpError(
-                    code="InvalidInput",
+                    code=YtdlpErrorCode.INVALID_INPUT,
                     http_status=400,
                     message=str(exc),
                     recovery_action="fix_input",
@@ -89,10 +89,10 @@ class YtdlpResolveService:
         except ValueError as exc:
             # Mapping/integrity failures -> typed errors
             msg = str(exc).lower()
-            if "no audio-only format" in msg:
+            if "audio format" in msg and ("no audio" in msg or "no suitable" in msg):
                 raise_typed_error(
                     TypedYtdlpError(
-                        code="NoAudioFormat",
+                        code=YtdlpErrorCode.NO_AUDIO_FORMAT,
                         http_status=422,
                         message="No audio-only stream available for this video.",
                         recovery_action="show_no_audio",
@@ -103,7 +103,7 @@ class YtdlpResolveService:
             if "live" in msg or "upcoming" in msg:
                 raise_typed_error(
                     TypedYtdlpError(
-                        code="LiveStream",
+                        code=YtdlpErrorCode.LIVE_STREAM,
                         http_status=422,
                         message="Live/upcoming streams are not supported.",
                         recovery_action="show_live_unsupported",
@@ -114,7 +114,7 @@ class YtdlpResolveService:
             if "private" in msg:
                 raise_typed_error(
                     TypedYtdlpError(
-                        code="Private",
+                        code=YtdlpErrorCode.PRIVATE,
                         http_status=403,
                         message="Video is private.",
                         recovery_action="show_private",
@@ -125,7 +125,7 @@ class YtdlpResolveService:
             if "preview" in msg or "clip" in msg or "50%" in msg:
                 raise_typed_error(
                     TypedYtdlpError(
-                        code="Unavailable",
+                        code=YtdlpErrorCode.UNAVAILABLE,
                         http_status=404,
                         message="Video appears to be a preview/clip, not full content.",
                         recovery_action="remove_from_queue",
@@ -135,7 +135,7 @@ class YtdlpResolveService:
                 )
             raise_typed_error(
                 TypedYtdlpError(
-                    code="Unavailable",
+                    code=YtdlpErrorCode.UNAVAILABLE,
                     http_status=404,
                     message="Video is not available.",
                     recovery_action="remove_from_queue",

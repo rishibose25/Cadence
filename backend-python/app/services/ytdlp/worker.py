@@ -29,7 +29,8 @@ class WorkerStats:
     total_calls: int = 0
     timeouts: int = 0
     errors: int = 0
-    active_workers: int = 0
+    active_workers: int = 0  # pool size (configured workers)
+    in_flight: int = 0  # currently executing extractions (reported as workers_busy)
     pool_recycles: int = 0
     singleflight_hits: int = 0
 
@@ -136,9 +137,13 @@ class YtdlpWorkerPool:
 
         async def _do() -> dict[str, Any]:
             self._stats.total_calls += 1
+            self._stats.in_flight += 1
             loop = asyncio.get_running_loop()
             func = partial(resolve_video, params, self._settings)
-            return await loop.run_in_executor(self._executor, func)
+            try:
+                return await loop.run_in_executor(self._executor, func)
+            finally:
+                self._stats.in_flight -= 1
 
         try:
             result = await asyncio.wait_for(
@@ -177,13 +182,17 @@ class YtdlpWorkerPool:
 
         async def _do() -> dict[str, Any]:
             self._stats.total_calls += 1
+            self._stats.in_flight += 1
             loop = asyncio.get_running_loop()
             func = partial(
                 search_music_url if use_music_url else search_ytsearch,
                 query,
                 self._settings,
             )
-            return await loop.run_in_executor(self._executor, func)
+            try:
+                return await loop.run_in_executor(self._executor, func)
+            finally:
+                self._stats.in_flight -= 1
 
         try:
             result = await asyncio.wait_for(
@@ -215,9 +224,13 @@ class YtdlpWorkerPool:
 
         async def _do() -> dict[str, Any]:
             self._stats.total_calls += 1
+            self._stats.in_flight += 1
             loop = asyncio.get_running_loop()
             func = partial(list_playlist_episodes, pid, self._settings)
-            return await loop.run_in_executor(self._executor, func)
+            try:
+                return await loop.run_in_executor(self._executor, func)
+            finally:
+                self._stats.in_flight -= 1
 
         try:
             result = await asyncio.wait_for(

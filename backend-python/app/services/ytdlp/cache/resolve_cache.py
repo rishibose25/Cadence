@@ -115,6 +115,13 @@ class YtdlpResolveCache:
         key = self._make_key(video_id, kind, quality, accept_codecs)
         ttl = self._compute_ttl(resolved)
         payload = resolved.model_dump(mode="json")
+        # upstream_url/headers are Field(exclude=True) so they never serialize to
+        # clients — but the cache is server-internal and the streaming proxy
+        # needs them. Store them explicitly (E9 E2E: cached resolves streamed
+        # with "ResolvedStream missing upstream_url"). API responses built from
+        # the cached model still exclude them via the schema.
+        payload["upstream_url"] = resolved.upstream_url
+        payload["upstream_headers"] = resolved.upstream_headers
         entry = CacheEntry(payload=payload, cached_at=time.time(), ttl_seconds=ttl)
 
         # Write to Redis

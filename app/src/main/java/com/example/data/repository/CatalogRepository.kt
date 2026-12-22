@@ -473,6 +473,7 @@ class CatalogRepository(
         kind = kind,
         quality = quality,
         acceptCodecs = acceptCodecs,
+        authorization = authorizationHeader?.trim()?.takeIf { it.isNotEmpty() },
         requestId = java.util.UUID.randomUUID().toString(),
     )
 
@@ -485,6 +486,7 @@ class CatalogRepository(
         val dto: YtdlpEpisodeListResponseDto = serviceProvider(baseUrl).getYtdlpPodcastEpisodes(
             playlistId = playlistId,
             limit = limit,
+            authorization = authorizationHeader?.trim()?.takeIf { it.isNotEmpty() },
             requestId = java.util.UUID.randomUUID().toString(),
         )
         dto.toUiPodcastShowWithEpisodes()

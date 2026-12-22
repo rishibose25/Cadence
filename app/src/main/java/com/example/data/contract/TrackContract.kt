@@ -392,6 +392,17 @@ data class YtdlpHealthBlockDto(
     val canaryStatus: String? = null,
     @SerialName("workers_busy")
     val workersBusy: Int = 0,
+    // E11 additive pool stats (all defaulted; older backends omit them)
+    @SerialName("workers_total")
+    val workersTotal: Int = 0,
+    @SerialName("total_calls")
+    val totalCalls: Int = 0,
+    val timeouts: Int = 0,
+    val errors: Int = 0,
+    @SerialName("singleflight_hits")
+    val singleflightHits: Int = 0,
+    @SerialName("pool_recycles")
+    val poolRecycles: Int = 0,
     val cache: Map<String, Int> = emptyMap(),
 )
 
@@ -528,22 +539,42 @@ data class ClipResolutionDto(
 )
 
 /**
- * yt-dlp search result item.
+ * yt-dlp search result_type values (server `ResultType` in app/schemas/ytdlp.py).
+ * Distinct from the licensed-catalog [ResultType] enum above.
+ */
+@Serializable
+enum class YtdlpResultTypeDto {
+    @SerialName("track")
+    TRACK,
+
+    @SerialName("episode")
+    EPISODE,
+
+    @SerialName("playlist")
+    PLAYLIST,
+
+    @SerialName("show")
+    SHOW,
+}
+
+/**
+ * yt-dlp search result item. Field names mirror the server SearchItem schema
+ * exactly (`video_id`/`duration_s`); the earlier `source_id`/`duration_seconds`
+ * shape never matched the live backend and yielded empty track ids.
  */
 @Serializable
 data class YtdlpSearchItemDto(
-    val source: SourceType = SourceType.YOUTUBE_MUSIC,
-    @SerialName("source_id")
-    val sourceId: String? = null,
+    @SerialName("video_id")
+    val videoId: String? = null,
     @SerialName("playlist_id")
     val playlistId: String? = null,
     @SerialName("result_type")
-    val resultType: ResultType = ResultType.SONG,
+    val resultType: YtdlpResultTypeDto = YtdlpResultTypeDto.TRACK,
     val title: String,
     @SerialName("channel_or_author")
     val channelOrAuthor: String? = null,
-    @SerialName("duration_seconds")
-    val durationSeconds: Int? = null,
+    @SerialName("duration_s")
+    val durationS: Float? = null,
     @SerialName("published_at")
     val publishedAt: String? = null,
     @SerialName("thumbnail_url")
@@ -551,7 +582,13 @@ data class YtdlpSearchItemDto(
     val kind: StreamKindDto = StreamKindDto.MUSIC,
     @SerialName("schema_version")
     val schemaVersion: String = CONTRACT_VERSION,
-)
+) {
+    /** Legacy accessor kept for existing callers: video id, else playlist id. */
+    val sourceId: String? get() = videoId ?: playlistId
+
+    /** Legacy accessor: whole-second duration for UI models expecting Int?. */
+    val durationSeconds: Int? get() = durationS?.toInt()
+}
 
 @Serializable
 enum class StreamKindDto {
@@ -603,15 +640,20 @@ data class YtdlpEpisodeItemDto(
     @SerialName("video_id")
     val videoId: String,
     val title: String,
-    @SerialName("duration_seconds")
-    val durationSeconds: Int? = null,
+    // Server EpisodeItem uses duration_s (float); `duration_seconds` was a
+    // fictional field that silently deserialized to null against the live API.
+    @SerialName("duration_s")
+    val durationS: Float? = null,
     @SerialName("published_at")
     val publishedAt: String? = null,
     @SerialName("channel_or_author")
     val channelOrAuthor: String? = null,
     @SerialName("schema_version")
     val schemaVersion: String = CONTRACT_VERSION,
-)
+) {
+    /** Legacy accessor: whole-second duration for existing callers. */
+    val durationSeconds: Int? get() = durationS?.toInt()
+}
 
 /**
  * yt-dlp podcast episodes response.

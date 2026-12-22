@@ -128,8 +128,11 @@ class StreamResolver(
         PlaybackPreferencesStore.state.value.resolutionStrategy
     },
     private val authorizationTokenProvider: () -> String? = {
-        KeystoreTokenVault(context.applicationContext)
-            .getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN)
+        // E11: prefer the dedicated yt-dlp backend token; fall back to the
+        // licensed provider token for backends that expect a single bearer.
+        val vault = KeystoreTokenVault(context.applicationContext)
+        vault.getSecret(KeystoreTokenVault.KEY_YTDLP_API_TOKEN)
+            ?: vault.getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN)
     },
 ) {
     private val cacheLock = Any()

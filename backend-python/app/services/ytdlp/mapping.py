@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any
 import re
 
+from app.services.ytdlp.errors import normalized_ytdlp_version
 from app.services.ytdlp.formats import AudioFormat, filter_audio_only, select_best_format
 from app.services.ytdlp.validation import ValidatedResolveParams
 from app.schemas.ytdlp import ResolvedStream, SearchItem, EpisodeItem, Chapter
@@ -174,18 +175,17 @@ def map_resolved_stream(
     chapters = _map_chapters(info.get("chapters"))
 
     # Resolver version (V13)
-    try:
-        import yt_dlp.version
-        resolver_version = getattr(yt_dlp.version, "__version__", "unknown")
-    except Exception:
-        resolver_version = "unknown"
+    resolver_version = normalized_ytdlp_version()
 
     return ResolvedStream(
         video_id=video_id,
         kind=ctx.params.kind,  # type: ignore[arg-type]
         codec=chosen.codec_family,
         container=chosen.container,
-        bitrate_kbps=chosen.effective_bitrate,
+        # yt-dlp reports fractional bitrates (e.g. 131.462); schema is int kbps.
+        # Passing the float raised a pydantic ValidationError that resolve.py
+        # mis-mapped to 404 Unavailable (found in E9 E2E live resolve).
+        bitrate_kbps=int(round(chosen.effective_bitrate)) if chosen.effective_bitrate else None,
         sample_rate=chosen.asr,
         channels=chosen.channels,
         duration_s=duration,

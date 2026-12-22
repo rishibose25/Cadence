@@ -126,6 +126,7 @@ interface CadenceApiService {
         @Query("limit") limit: Int = 20,
         @Query("sort") sort: String = "relevance",
         @Query("accept_codecs") acceptCodecs: String? = null,
+        @Header("Authorization") authorization: String? = null,
     ): YtdlpSearchResponseDto
 
     @GET("v1/stream/{video_id}")
@@ -135,6 +136,7 @@ interface CadenceApiService {
         @Query("kind") kind: String = "music",
         @Query("quality") quality: String = "high",
         @Query("accept_codecs") acceptCodecs: String? = null,
+        @Header("Authorization") authorization: String? = null,
         @Header("X-Request-Id") requestId: String = "android",
     ): YtdlpResolvedStreamDto
 
@@ -145,6 +147,7 @@ interface CadenceApiService {
         @Query("quality") quality: String = "high",
         @Query("accept_codecs") acceptCodecs: String? = null,
         @Header("Range") rangeHeader: String? = null,
+        @Header("Authorization") authorization: String? = null,
         @Header("X-Request-Id") requestId: String = "android",
     ): retrofit2.Response<Unit>
 
@@ -152,6 +155,7 @@ interface CadenceApiService {
     suspend fun getYtdlpPodcastEpisodes(
         @Path("id") playlistId: String,
         @Query("limit") limit: Int = 50,
+        @Header("Authorization") authorization: String? = null,
         @Header("X-Request-Id") requestId: String = "android",
     ): YtdlpEpisodeListResponseDto
 }

@@ -22,6 +22,42 @@ BACKEND_URL = os.environ.get("BACKEND_URL", "http://localhost:8000")
 TIMEOUT = 30.0
 
 
+def _typed_detail(resp):
+    """Typed error envelope nested under FastAPI 'detail' (or top-level)."""
+    try:
+        body = resp.json()
+    except Exception:
+        return {}
+    if isinstance(body, dict) and isinstance(body.get("detail"), dict):
+        return body["detail"]
+    return body if isinstance(body, dict) else {}
+
+
+def _skip_if_env_blocked(resp, context="resolve"):
+    """Skip full-flow assertions when the hosting IP is bot-walled / network-blocked.
+
+    Live full extraction (resolve/stream) is environment-dependent: datacenter IPs
+    routinely get the YouTube bot wall. In that case the backend must still return
+    a well-formed typed envelope (BotCheck/Network/...); assert that, then skip.
+    On a residential/self-hosted deployment extraction succeeds and the full
+    assertions in the calling test run.
+
+    HEAD responses carry no body, so an unparseable 5xx is treated as environmental
+    (upstream/gateway failure typical of the sandbox proxy).
+    """
+    detail = _typed_detail(resp)
+    code = detail.get("code", "")
+    if resp.status_code == 200:
+        return
+    if code in ("BotCheck", "Network", "RateLimited") and "code" in detail and "message" in detail:
+        pytest.skip(f"Upstream {code} in this environment ({context}): {detail.get('message')}")
+    # HEAD requests carry no body; treat 5xx upstream/gateway as environmental.
+    if resp.status_code in (502, 503, 504) and not detail:
+        pytest.skip(f"Upstream HTTP {resp.status_code} in this environment ({context})")
+    # Fall through: calling test assertion will fail with full body.
+
+
+
 class TestHealthEndpoints:
     """Test health and readiness endpoints."""
 
@@ -70,12 +106,11 @@ class TestYtdlpSearch:
             assert "items" in data
             assert len(data["items"]) > 0
 
-            # Verify first item structure
+            # Verify first item structure (SearchItem schema in app/schemas/ytdlp.py)
             item = data["items"][0]
-            assert item["source"] == "youtube_music"
-            assert item["source_id"] is not None
-            assert len(item["source_id"]) == 11  # YouTube video ID
-            assert item["result_type"] == "song"
+            assert item["video_id"] is not None
+            assert len(item["video_id"]) == 11  # YouTube video ID
+            assert item["result_type"] in ("track", "episode")
             assert item["kind"] == "music"
             assert item["title"]
             print(f"Music search: found {len(data['items'])} items, first={item['title']}")
@@ -138,6 +173,7 @@ class TestYtdlpResolve:
                 f"{BACKEND_URL}/v1/stream/{video_id}",
                 params={"metadata_only": "true", "kind": "music", "quality": "high"},
             )
+            _skip_if_env_blocked(resp, "resolve")
             assert resp.status_code == 200, f"Resolve failed: {resp.text}"
 
             data = resp.json()
@@ -160,6 +196,7 @@ class TestYtdlpResolve:
                 f"{BACKEND_URL}/v1/stream/{video_id}",
                 params={"metadata_only": "true", "kind": "podcast", "quality": "high"},
             )
+            _skip_if_env_blocked(resp, "resolve podcast kind")
             assert resp.status_code == 200
             data = resp.json()
             assert data["kind"] == "podcast"
@@ -175,6 +212,7 @@ class TestYtdlpResolve:
                     f"{BACKEND_URL}/v1/stream/{video_id}",
                     params={"metadata_only": "true", "quality": quality},
                 )
+                _skip_if_env_blocked(resp, f"resolve quality={quality}")
                 assert resp.status_code == 200, f"Quality {quality} failed"
                 data = resp.json()
                 assert data["quality"] == quality
@@ -193,6 +231,7 @@ class TestYtdlpStream:
                 f"{BACKEND_URL}/v1/stream/{video_id}",
                 params={"kind": "music", "quality": "high"},
             )
+            _skip_if_env_blocked(resp, "stream HEAD")
             # HEAD may return 200 or 206 depending on implementation
             assert resp.status_code in (200, 206), f"HEAD probe failed: {resp.status_code}"
             assert "content-type" in resp.headers
@@ -210,6 +249,7 @@ class TestYtdlpStream:
                 f"{BACKEND_URL}/v1/stream/{video_id}",
                 params={"metadata_only": "true"},
             )
+            _skip_if_env_blocked(meta_resp, "stream metadata")
             assert meta_resp.status_code == 200
             content_length = meta_resp.json().get("content_length")
             if not content_length:
@@ -238,6 +278,7 @@ class TestYtdlpStream:
                 f"{BACKEND_URL}/v1/stream/{video_id}",
                 params={"metadata_only": "true"},
             )
+            _skip_if_env_blocked(meta_resp, "stream resume metadata")
             content_length = meta_resp.json().get("content_length")
             if not content_length or content_length < 50000:
                 pytest.skip("Content too short for resume test")
@@ -267,8 +308,10 @@ class TestYtdlpPodcastEpisodes:
 
     def test_podcast_episodes(self):
         """Fetch episodes for a known playlist."""
-        # Using a popular podcast playlist
-        playlist_id = "PLrAXtmErMPwOxq2jJkqV8jZjQjKqKqKqK"
+        # Real playlist verified live 2026-12-15 via flat extraction
+        # ("Lofi Loft", RDCLAK5uy_kb...). The previous PLrAXtm... ID was fabricated
+        # and correctly returned "The playlist does not exist".
+        playlist_id = "RDCLAK5uy_kb7EBi6y3GrtJri4_ZH56Ms786DFEimbM"
 
         with httpx.Client(timeout=TIMEOUT) as client:
             resp = client.get(
@@ -278,6 +321,7 @@ class TestYtdlpPodcastEpisodes:
             # May fail if playlist is region-locked or private
             if resp.status_code == 404:
                 pytest.skip("Playlist not found or region-locked")
+            _skip_if_env_blocked(resp, "podcast episodes")
             assert resp.status_code == 200, f"Episodes failed: {resp.status_code} {resp.text}"
 
             data = resp.json()
@@ -290,8 +334,8 @@ class TestYtdlpPodcastEpisodes:
                 ep = data["episodes"][0]
                 assert ep["video_id"]
                 assert ep["title"]
-                assert ep["duration_seconds"] is not None
-                print(f"  First episode: {ep['title']} ({ep['duration_seconds']}s)")
+                assert "duration_s" in ep  # EpisodeItem schema field (may be null for flat entries)
+                print(f"  First episode: {ep['title']} ({ep.get('duration_s')}s)")
 
 
 class TestErrorHandling:
@@ -305,7 +349,8 @@ class TestErrorHandling:
                 params={"metadata_only": "true"},
             )
             assert resp.status_code in (400, 422)
-            data = resp.json()
+            # Typed errors are FastAPI HTTPExceptions: envelope nested under "detail".
+            data = resp.json().get("detail", resp.json())
             assert "code" in data
             assert "message" in data
             assert "recovery_action" in data
@@ -322,7 +367,7 @@ class TestErrorHandling:
             )
             # Could be 404 or 422 depending on yt-dlp behavior
             assert resp.status_code in (404, 422, 503)
-            data = resp.json()
+            data = resp.json().get("detail", resp.json())
             assert "code" in data
             print(f"Not found error: {data['code']} - {data['message']}")
 
@@ -356,6 +401,7 @@ class TestCacheBehavior:
                 f"{BACKEND_URL}/v1/stream/{video_id}",
                 params={"metadata_only": "true"},
             )
+            _skip_if_env_blocked(resp, "resolve cache")
             assert resp.status_code == 200
             data = resp.json()
             assert "expires_at" in data

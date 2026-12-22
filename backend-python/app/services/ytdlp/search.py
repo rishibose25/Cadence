@@ -13,7 +13,7 @@ from app.config import Settings
 from app.services.ytdlp.validation import ValidatedSearchQuery, SearchKind
 from app.services.ytdlp.worker import YtdlpWorkerPool
 from app.services.ytdlp.mapping import map_search_results
-from app.services.ytdlp.errors import map_ytdlp_exception, raise_typed_error, TypedYtdlpError, YtdlpErrorCode
+from app.services.ytdlp.errors import map_ytdlp_exception, normalized_ytdlp_version, raise_typed_error, TypedYtdlpError, YtdlpErrorCode
 from app.schemas.ytdlp import SearchResponse, SearchItem
 from app.services.playback_trace import emit_server_trace
 
@@ -99,7 +99,7 @@ class YtdlpSearchService:
             logger.exception("Search result mapping failed")
             raise_typed_error(
                 TypedYtdlpError(
-                    code="Unknown",
+                    code=YtdlpErrorCode.UNKNOWN,
                     http_status=500,
                     message="Failed to process search results.",
                     recovery_action="generic_retry",
@@ -132,8 +132,4 @@ def _hash_query(query: str) -> str:
 
 
 def _get_resolver_version() -> str:
-    try:
-        import yt_dlp.version
-        return getattr(yt_dlp.version, "__version__", "unknown")
-    except Exception:
-        return "unknown"
+    return normalized_ytdlp_version()

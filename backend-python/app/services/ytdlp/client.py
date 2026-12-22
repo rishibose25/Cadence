@@ -16,6 +16,7 @@ from typing import Any
 from yt_dlp import YoutubeDL
 
 from app.config import Settings
+from app.services.ytdlp.errors import YtdlpWorkerError, map_ytdlp_exception
 from app.services.ytdlp.validation import ValidatedResolveParams, ValidatedSearchQuery
 
 logger = logging.getLogger(__name__)
@@ -181,14 +182,33 @@ def extract_info(
                 os.environ.pop("HOME", None)
 
 
+def _guarded_extract(operation: str, video_id: str | None, fn) -> dict[str, Any]:
+    """Runs a worker entry point, mapping any failure to a picklable YtdlpWorkerError.
+
+    Raw yt-dlp exceptions cannot pickle across the ProcessPoolExecutor boundary
+    (unpicklable context refs -> PicklingError in the parent; found in E9 E2E).
+    Mapping here (in the child) and raising `from None` keeps only plain scalars
+    in the exception that crosses back to the parent.
+    """
+    try:
+        return fn()
+    except YtdlpWorkerError:
+        raise
+    except Exception as exc:
+        typed = map_ytdlp_exception(exc, video_id=video_id, operation=operation)
+        raise YtdlpWorkerError.from_typed(typed) from None
+
+
 def resolve_video(
     params: ValidatedResolveParams,
     settings: Settings,
 ) -> dict[str, Any]:
     """Resolves a single video (extract_flat=False)."""
-    opts = build_ytdlp_options(settings, for_search=False)
-    url = params.canonical_url()
-    return extract_info(url, opts, download=False)
+    def _run() -> dict[str, Any]:
+        opts = build_ytdlp_options(settings, for_search=False)
+        url = params.canonical_url()
+        return extract_info(url, opts, download=False)
+    return _guarded_extract("resolve", params.video_id, _run)
 
 
 def search_ytsearch(
@@ -196,9 +216,11 @@ def search_ytsearch(
     settings: Settings,
 ) -> dict[str, Any]:
     """Performs search via ytsearch prefix (V8)."""
-    opts = build_ytdlp_options(settings, for_search=True)
-    search_url = query.ytsearch_prefix()
-    return extract_info(search_url, opts, download=False)
+    def _run() -> dict[str, Any]:
+        opts = build_ytdlp_options(settings, for_search=True)
+        search_url = query.ytsearch_prefix()
+        return extract_info(search_url, opts, download=False)
+    return _guarded_extract("search", None, _run)
 
 
 def search_music_url(
@@ -206,9 +228,11 @@ def search_music_url(
     settings: Settings,
 ) -> dict[str, Any]:
     """Performs search via music.youtube.com URL (V9)."""
-    opts = build_ytdlp_options(settings, for_search=True)
-    search_url = build_music_search_url(query.query)
-    return extract_info(search_url, opts, download=False)
+    def _run() -> dict[str, Any]:
+        opts = build_ytdlp_options(settings, for_search=True)
+        search_url = build_music_search_url(query.query)
+        return extract_info(search_url, opts, download=False)
+    return _guarded_extract("search", None, _run)
 
 
 def list_playlist_episodes(
@@ -216,9 +240,11 @@ def list_playlist_episodes(
     settings: Settings,
 ) -> dict[str, Any]:
     """Extracts flat playlist entries for podcast episodes (E4)."""
-    opts = build_ytdlp_options(settings, for_search=True)
-    url = playlist.canonical_url()
-    return extract_info(url, opts, download=False)
+    def _run() -> dict[str, Any]:
+        opts = build_ytdlp_options(settings, for_search=True)
+        url = playlist.canonical_url()
+        return extract_info(url, opts, download=False)
+    return _guarded_extract("episodes", None, _run)
 
 
 def build_music_search_url(query: str) -> str:
