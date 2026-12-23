@@ -202,7 +202,7 @@ class RustAudioPlaybackCoordinator(
             _status.value = snap
             registerNoisyReceiver()
             lockManager.acquireForActivePlayback(needsNetworkWifiLock = false)
-            if (nextTrackCandidate != null && (dspSettings.gaplessEnabled || dspSettings.crossfadeSeconds > 0)) {
+            if (nextTrackCandidate != null && (dspSettings.gaplessEnabled || dspSettings.crossfadeSeconds > 0 || dspSettings.djModeEnabled)) {
                 RustCoreBridge.queueNextLocalFile(nextTrackCandidate.first, nextTrackCandidate.second)
             }
             startPolling()

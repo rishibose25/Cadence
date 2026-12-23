@@ -42,9 +42,11 @@ class CadenceShellStateTest {
                 SearchCategory.ALBUMS,
                 SearchCategory.ARTISTS,
                 SearchCategory.PLAYLISTS,
+                SearchCategory.YTDLP,
             ),
             SearchCategory.entries,
         )
+        assertTrue(SearchCategory.entries.none { it.name.equals("VIDEOS", ignoreCase = true) })
     }
 
     @Test

@@ -194,6 +194,10 @@ data class DiagnosticsSnapshot(
     val playbackTraceEvents: List<PlaybackTraceEvent> = emptyList(),
     @SerialName("data_api_status")
     val dataApiStatus: DataApiDiagnosticsInfo? = null,
+    @SerialName("scrobbling_enabled")
+    val scrobblingEnabled: Boolean = false,
+    @SerialName("yt_music_sync_enabled")
+    val ytMusicSyncEnabled: Boolean = false,
 )
 
 object DiagnosticsReportBuilder {
@@ -246,6 +250,8 @@ object DiagnosticsReportBuilder {
         context: Context,
         extractorRulesVersion: Int,
         dataApiStatus: DataApiDiagnosticsInfo? = null,
+        scrobblingEnabled: Boolean = false,
+        ytMusicSyncEnabled: Boolean = false,
     ): DiagnosticsSnapshot {
         val appContext = context.applicationContext
         val caps: AudioOutputCapabilitiesSnapshot = AudioOutputCapabilities.inspect(appContext)
@@ -306,6 +312,8 @@ object DiagnosticsReportBuilder {
             recentLogs = logs,
             playbackTraceEvents = PlaybackTrace.snapshot(),
             dataApiStatus = dataApiStatus,
+            scrobblingEnabled = scrobblingEnabled,
+            ytMusicSyncEnabled = ytMusicSyncEnabled,
         )
     }
 

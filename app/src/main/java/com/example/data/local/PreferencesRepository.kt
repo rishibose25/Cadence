@@ -70,6 +70,8 @@ data class PersistedPreferencesSnapshot(
     val djTransitionDurationSeconds: Int = 6,
     val djBpmAwareEnabled: Boolean = true,
     val updaterRepoSlug: String = "cadence-audio/cadence",
+    val lastFmScrobblingEnabled: Boolean = false,
+    val ytMusicSyncEnabled: Boolean = false,
     val allowServerTranscoding: Boolean = false,
     val rustEngineForAllFormats: Boolean = false,
     val resolutionStrategy: String = ResolutionStrategy.SERVER_FIRST.name,
@@ -261,6 +263,8 @@ class PreferencesRepository(private val context: Context) {
             }
         }
         PlaybackPreferencesStore.setUpdaterRepoSlug(snapshot.updaterRepoSlug)
+        PlaybackPreferencesStore.setLastFmScrobblingEnabled(snapshot.lastFmScrobblingEnabled)
+        PlaybackPreferencesStore.setYtMusicSyncEnabled(snapshot.ytMusicSyncEnabled)
         PlaybackPreferencesStore.setAllowServerTranscoding(snapshot.allowServerTranscoding)
         PlaybackPreferencesStore.setRustEngineForAllFormats(snapshot.rustEngineForAllFormats)
         val strategy = ResolutionStrategy.entries.firstOrNull {

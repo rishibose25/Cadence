@@ -49,7 +49,7 @@ sealed interface PlaybackError {
 
     data class UnsupportedSource(
         val detail: String = "",
-        override val userMessage: String = "Metadata-only catalog item. Play a local device audio file instead.",
+        override val userMessage: String = "Source provides metadata only without an authorized playback stream.",
         override val canRetry: Boolean = false,
     ) : PlaybackError
 
@@ -66,7 +66,7 @@ sealed interface PlaybackError {
 
     data class BackendUnreachable(
         val endpoint: String,
-        override val userMessage: String = "Catalog service is temporarily unreachable. Please retry.",
+        override val userMessage: String = "Catalog server is unreachable; check backend URL in Settings.",
         override val canRetry: Boolean = true,
     ) : PlaybackError
 
@@ -101,7 +101,12 @@ sealed interface PlaybackError {
 object PlaybackErrorMapper {
     fun isRecoverableStatusCode(code: Int): Boolean = code == 410
 
+    fun isPolicyOrBlockStatusCode(code: Int): Boolean = code in setOf(401, 403, 429, 451)
+
     fun isRecoverableCause(errorCode: Int, cause: Throwable?): Boolean {
+        if (isPolicyOrBlockCause(errorCode, cause)) {
+            return false
+        }
         if (cause is MediaResolutionException) {
             return cause.state is MediaResolutionState.Expired && cause.state.refreshSupported
         }
@@ -125,6 +130,38 @@ object PlaybackErrorMapper {
         }
         return false
     }
+
+    fun isPolicyOrBlockCause(errorCode: Int, cause: Throwable?): Boolean {
+        if (isAuthorizationDeniedCause(errorCode, cause)) {
+            return true
+        }
+        if (cause is MediaResolutionException) {
+            val state = cause.state
+            if (state is MediaResolutionState.UnsupportedSource) return true
+            if (state is MediaResolutionState.Unavailable && state.errorCode in BLOCK_OR_RATE_LIMIT_CODES) {
+                return true
+            }
+        }
+        if (cause is HttpDataSource.InvalidResponseCodeException) {
+            return isPolicyOrBlockStatusCode(cause.responseCode)
+        }
+        if (errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+            val msg = cause?.message.orEmpty()
+            return msg.contains("429") || msg.contains("451") ||
+                msg.contains("bot_challenge", ignoreCase = true) ||
+                msg.contains("rate_limit", ignoreCase = true)
+        }
+        return false
+    }
+
+    private val BLOCK_OR_RATE_LIMIT_CODES = setOf(
+        "rate_limit_exceeded",
+        "provider_rate_limited",
+        "bot_challenge_detected",
+        "source_blocked",
+        "http_429",
+        "http_451",
+    )
 
     fun isRecoverableHttpExpiry(exception: PlaybackException): Boolean =
         isRecoverableCause(exception.errorCode, exception.cause)
@@ -193,6 +230,19 @@ object PlaybackErrorMapper {
                 statusCode = statusCode,
                 userMessage = statusCode?.let { "Authorization denied by source provider (HTTP $it)." }
                     ?: "Authorization denied by source provider.",
+                canRetry = false,
+            )
+        }
+        if (cause is HttpDataSource.InvalidResponseCodeException && (cause.responseCode == 429 || cause.responseCode == 451)) {
+            val code = cause.responseCode
+            val userMsg = if (code == 429) {
+                "Source provider rate limit active (HTTP 429). Play local files or open the provider app."
+            } else {
+                "Source provider restricted playback (HTTP 451). Play local files or open the provider app."
+            }
+            return PlaybackError.SourceUnavailable(
+                detail = "http_$code",
+                userMessage = userMsg,
                 canRetry = false,
             )
         }

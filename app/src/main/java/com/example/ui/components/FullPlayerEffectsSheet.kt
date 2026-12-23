@@ -49,6 +49,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +81,8 @@ import com.example.playback.EqPresetPortability
 import com.example.playback.ReverbMode
 import com.example.playback.SPATIAL_8D_HEADPHONES_NOTE
 import com.example.playback.Spatial8dDirection
+import com.example.playback.SpatializerMonitor
+import com.example.playback.StudioCrossfadeSettingsStore
 import com.example.playback.SystemSpatializerController
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -1076,13 +1080,43 @@ private fun ToneAndPodcastSection(
         onReset = callbacks.onResetSpeedPitch,
     )
 
-    DjTransitionsCard(
-        dsp = dsp,
-        onToggleDjMode = callbacks.onToggleDjMode,
-        onDurationChange = callbacks.onDjDurationChange,
-        onToggleBpmAware = callbacks.onToggleDjBpmAware,
-        onReset = callbacks.onResetDjMode,
+    val effectsContext = LocalContext.current
+    val studioSettings by StudioCrossfadeSettingsStore.state.collectAsState()
+    val spatialMonitor = remember(effectsContext) {
+        SpatializerMonitor(effectsContext)
+    }
+    val spatialDecision by spatialMonitor.decision.collectAsState()
+    DisposableEffect(spatialMonitor) {
+        spatialMonitor.startListening()
+        onDispose { spatialMonitor.close() }
+    }
+
+    StudioCrossfadeSettingsCard(
+        settings = studioSettings,
+        spatialDecision = spatialDecision,
         effectsDisabled = effectsDisabled,
+        onSettingsChange = { updated ->
+            val prev = studioSettings
+            StudioCrossfadeSettingsStore.set(updated)
+            if (updated.enabled != prev.enabled) {
+                callbacks.onToggleDjMode(updated.enabled)
+                callbacks.onCrossfadeChange(if (updated.enabled) updated.durationSeconds else 0)
+            }
+            if (updated.durationSeconds != prev.durationSeconds) {
+                callbacks.onDjDurationChange(updated.durationSeconds)
+                if (updated.enabled) {
+                    callbacks.onCrossfadeChange(updated.durationSeconds)
+                }
+            }
+            if (updated.beatAlignEnabled != prev.beatAlignEnabled) {
+                callbacks.onToggleDjBpmAware(updated.beatAlignEnabled)
+            }
+        },
+        onResetDefaults = {
+            StudioCrossfadeSettingsStore.resetDefaults()
+            callbacks.onResetDjMode()
+            callbacks.onCrossfadeChange(0)
+        },
     )
 
     GaplessAndCrossfadeCard(
@@ -1092,6 +1126,7 @@ private fun ToneAndPodcastSection(
         onToggleLoudnessNorm = callbacks.onToggleLoudnessNorm,
         autoplayEnabled = autoplayEnabled,
         onToggleAutoplay = callbacks.onToggleAutoplay,
+        showCrossfadeSlider = false,
     )
 }
 

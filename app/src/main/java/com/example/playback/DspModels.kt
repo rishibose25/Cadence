@@ -229,6 +229,16 @@ data class DspSettings(
             crossfeedEnabled ||
             loudnessEnhancerEnabled
 
+    fun effectiveCrossfadeSeconds(): Int =
+        if (djModeEnabled) djTransitionDurationSeconds.coerceIn(2, 12) else crossfadeSeconds.coerceIn(0, 12)
+
+    fun withNormalPlayback(): DspSettings = copy(
+        djModeEnabled = false,
+        crossfadeSeconds = 0,
+    )
+
+    fun withSpatial8dBypassReset(): DspSettings = resetSpatial8d()
+
     fun resetSpatial8d(): DspSettings = copy(
         spatial8dEnabled = false,
         spatial8dIntensity = 0.45f,

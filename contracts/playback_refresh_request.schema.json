@@ -1,0 +1,82 @@
+{
+  "$defs": {
+    "SourceType": {
+      "enum": [
+        "youtube_music",
+        "licensed_catalog",
+        "local"
+      ],
+      "title": "SourceType",
+      "type": "string"
+    },
+    "StreamQuality": {
+      "enum": [
+        "low",
+        "normal",
+        "high",
+        "best"
+      ],
+      "title": "StreamQuality",
+      "type": "string"
+    }
+  },
+  "properties": {
+    "accept_codecs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Accept Codecs",
+      "type": "array"
+    },
+    "allow_transcode": {
+      "default": false,
+      "title": "Allow Transcode",
+      "type": "boolean"
+    },
+    "preferred_codec": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Preferred Codec"
+    },
+    "quality": {
+      "$ref": "#/$defs/StreamQuality",
+      "default": "high"
+    },
+    "request_id": {
+      "maxLength": 64,
+      "minLength": 8,
+      "title": "Request Id",
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/SourceType",
+      "default": "licensed_catalog"
+    },
+    "source_id": {
+      "maxLength": 160,
+      "minLength": 1,
+      "title": "Source Id",
+      "type": "string"
+    },
+    "track_id": {
+      "maxLength": 160,
+      "minLength": 1,
+      "title": "Track Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "source_id",
+    "track_id",
+    "request_id"
+  ],
+  "title": "PlaybackRefreshRequest",
+  "type": "object"
+}

@@ -292,7 +292,9 @@ class YouTubeMusicCatalogSource:
             duration_seconds=duration_seconds,
             artwork_url=pick_best_thumbnail(thumbnails),
             is_audio_only=True,
-            badge_label="Video" if result_type == ResultType.VIDEO else None,
+            metadata_only=True,
+            badge_label="Metadata only · YouTube" if result_type != ResultType.VIDEO else "Video · YouTube",
+            official_watch_url=f"https://www.youtube.com/watch?v={clean_id}",
         )
         if not music_filter.is_allowed(track, is_live=is_live):
             return None
@@ -477,6 +479,7 @@ class YouTubeMusicCatalogSource:
                         host=host,
                         description=raw_show.get("description") if isinstance(raw_show, dict) else None,
                         artwork_url=normalized.artwork_url,
+                        official_watch_url=f"https://www.youtube.com/playlist?list={normalized.source_id}",
                     )
                 )
 
@@ -517,6 +520,8 @@ class YouTubeMusicCatalogSource:
                         published_label=raw_ep.get("date") if isinstance(raw_ep, dict) else None,
                         duration_seconds=normalized.duration_seconds,
                         artwork_url=normalized.artwork_url,
+                        metadata_only=True,
+                        official_watch_url=f"https://www.youtube.com/watch?v={normalized.source_id}",
                     )
                 )
 
@@ -571,6 +576,8 @@ class YouTubeMusicCatalogSource:
                     published_label=raw_ep.get("date"),
                     duration_seconds=normalized.duration_seconds,
                     artwork_url=normalized.artwork_url or show_artwork,
+                    metadata_only=True,
+                    official_watch_url=f"https://www.youtube.com/watch?v={normalized.source_id}",
                 )
             )
 
@@ -582,6 +589,7 @@ class YouTubeMusicCatalogSource:
             host=host,
             description=raw.get("description"),
             artwork_url=show_artwork,
+            official_watch_url=f"https://www.youtube.com/playlist?list={clean_id}",
             episodes=episodes,
             podcast_isolation_active=True,
         )
@@ -714,10 +722,12 @@ class YouTubeMusicCatalogSource:
             accepted_codecs=accepted,
             offline_permitted=False,
             requires_client_resolver=False,
+            metadata_only=True,
+            official_watch_url=f"https://www.youtube.com/watch?v={clean_id}",
             error_code="metadata_only_source",
             error_message=(
-                "YouTube Music provides catalog metadata only; no official authorized "
-                "playback interface is configured."
+                "YouTube Music provides catalog metadata only; watch in the official "
+                "YouTube player or YouTube app."
             ),
         )
 

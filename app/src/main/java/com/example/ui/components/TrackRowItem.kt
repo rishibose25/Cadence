@@ -64,7 +64,10 @@ fun TrackRowItem(
     onMoreClick: (() -> Unit)? = null,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val hasOverflowActions = onPlayNext != null || onAddToQueue != null || onStartRadio != null
+    val effectivePlayNext = if (track.isMetadataOnly) null else onPlayNext
+    val effectiveAddToQueue = if (track.isMetadataOnly) null else onAddToQueue
+    val effectiveStartRadio = if (track.isMetadataOnly) null else onStartRadio
+    val hasOverflowActions = effectivePlayNext != null || effectiveAddToQueue != null || effectiveStartRadio != null
 
     Row(
         modifier = modifier
@@ -122,12 +125,14 @@ fun TrackRowItem(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (isDownloaded) {
+                if (track.isMetadataOnly) {
+                    StatusBadgePill(label = stringResource(R.string.metadata_only_badge))
+                } else if (isDownloaded) {
                     StatusBadgePill(label = stringResource(R.string.badge_offline))
                 } else if (isLocalTrack) {
                     StatusBadgePill(label = stringResource(R.string.badge_local))
                 }
-                if (track.qualityLabel.equals("Video", ignoreCase = true)) {
+                if (!track.isMetadataOnly && track.qualityLabel.equals("Video", ignoreCase = true)) {
                     StatusBadgePill(label = track.qualityLabel)
                 }
             }
@@ -146,7 +151,7 @@ fun TrackRowItem(
                 modifier = Modifier.size(22.dp),
                 strokeWidth = 2.5.dp,
             )
-        } else if (onDownloadClick != null && !isLocalTrack) {
+        } else if (onDownloadClick != null && !isLocalTrack && !track.isMetadataOnly) {
             IconButton(
                 onClick = onDownloadClick,
                 modifier = Modifier
@@ -205,7 +210,7 @@ fun TrackRowItem(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
                     ) {
-                        if (onPlayNext != null) {
+                        if (effectivePlayNext != null) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.action_play_next)) },
                                 leadingIcon = {
@@ -213,12 +218,12 @@ fun TrackRowItem(
                                 },
                                 onClick = {
                                     menuExpanded = false
-                                    onPlayNext()
+                                    effectivePlayNext()
                                 },
                                 modifier = Modifier.testTag("track_menu_play_next_${track.id}"),
                             )
                         }
-                        if (onAddToQueue != null) {
+                        if (effectiveAddToQueue != null) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.action_add_to_queue)) },
                                 leadingIcon = {
@@ -226,12 +231,12 @@ fun TrackRowItem(
                                 },
                                 onClick = {
                                     menuExpanded = false
-                                    onAddToQueue()
+                                    effectiveAddToQueue()
                                 },
                                 modifier = Modifier.testTag("track_menu_add_queue_${track.id}"),
                             )
                         }
-                        if (onStartRadio != null) {
+                        if (effectiveStartRadio != null) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.action_start_radio)) },
                                 leadingIcon = {
@@ -239,7 +244,7 @@ fun TrackRowItem(
                                 },
                                 onClick = {
                                     menuExpanded = false
-                                    onStartRadio()
+                                    effectiveStartRadio()
                                 },
                                 modifier = Modifier.testTag("track_menu_radio_${track.id}"),
                             )

@@ -484,6 +484,7 @@
     <string name="setting_dj_bpm_title">BPM-aware alignment</string>
     <string name="setting_dj_bpm_desc">Aligns beats only when both tracks have reliable tempo data; otherwise falls back cleanly to equal-power crossfade.</string>
     <string name="action_reset_dj">Reset</string>
+    <string name="setting_dj_active_route_fmt">Active transition: %1$s</string>
 
     <!-- Smooth Material 3 Synced Lyrics -->
     <string name="lyrics_badge_word_synced">Word-synced</string>

@@ -28,3 +28,11 @@ uniffi.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 oboe.workspace = true
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "crossfade_bench"
+harness = false
+

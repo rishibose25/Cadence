@@ -91,24 +91,29 @@ class PlaybackControllerConnection(
     }
 
     fun playTracks(tracks: List<UiTrack>, startIndex: Int = 0, startPositionMs: Long = 0L) {
-        if (tracks.isEmpty()) return
-        val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
+        val playableTracks = tracks.filterNot { it.isMetadataOnly }
+        if (playableTracks.isEmpty()) return
+        val requestedId = tracks.getOrNull(startIndex.coerceIn(0, tracks.lastIndex))?.id
+        val safeIndex = playableTracks.indexOfFirst { it.id == requestedId }
+            .takeIf { it >= 0 }
+            ?: startIndex.coerceIn(0, playableTracks.lastIndex)
         val mc = controller ?: run {
             connect()
             scope.launch {
                 val awaited = runCatching { controllerFuture?.await() }.getOrNull() ?: return@launch
-                applyQueueAndPlay(awaited, tracks, safeIndex, startPositionMs)
+                applyQueueAndPlay(awaited, playableTracks, safeIndex, startPositionMs)
             }
             return
         }
-        applyQueueAndPlay(mc, tracks, safeIndex, startPositionMs)
+        applyQueueAndPlay(mc, playableTracks, safeIndex, startPositionMs)
     }
 
     fun enqueueTracks(tracks: List<UiTrack>) {
-        if (tracks.isEmpty()) return
+        val playableTracks = tracks.filterNot { it.isMetadataOnly }
+        if (playableTracks.isEmpty()) return
         val mc = controller ?: return
         val existingIds = (0 until mc.mediaItemCount).map { mc.getMediaItemAt(it).mediaId }.toSet()
-        val items = tracks.filterNot { it.id in existingIds }.map(::toMediaItem)
+        val items = playableTracks.filterNot { it.id in existingIds }.map(::toMediaItem)
         if (items.isNotEmpty()) {
             mc.addMediaItems(items)
             syncFromController(mc)
@@ -116,6 +121,7 @@ class PlaybackControllerConnection(
     }
 
     fun playNext(track: UiTrack) {
+        if (track.isMetadataOnly) return
         val mc = controller ?: return
         if (mc.mediaItemCount == 0) {
             applyQueueAndPlay(mc, listOf(track), 0, 0L)

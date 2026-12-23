@@ -124,4 +124,23 @@ class StreamQualityAndBackoffTest {
         PlaybackPreferencesStore.setWifiQuality(defaults.wifiQuality)
         PlaybackPreferencesStore.setMobileQuality(defaults.mobileQuality)
     }
+
+    @Test
+    fun backoffPolicyRespectsRetryAfterAndBoundedJitter() {
+        val policy = BackoffPolicy(initialDelayMs = 500L, multiplier = 2.0, maxDelayMs = 4_000L)
+        assertEquals(15L, policy.parseRetryAfterSeconds("15"))
+        assertEquals(300L, policy.parseRetryAfterSeconds("9999"))
+        assertNull(policy.parseRetryAfterSeconds("0"))
+        assertNull(policy.parseRetryAfterSeconds("invalid"))
+
+        // Retry-After overrides exponential attempt calculation and caps at maxDelayMs
+        assertEquals(2_000L, policy.delayWithJitterForAttempt(attemptIndex = 0, retryAfterSeconds = 2L))
+        assertEquals(4_000L, policy.delayWithJitterForAttempt(attemptIndex = 0, retryAfterSeconds = 10L))
+
+        // Jitter stays within bounded range [base * (1 - jitterRatio), min(maxDelayMs, base * (1 + jitterRatio))]
+        val lowJitter = policy.delayWithJitterForAttempt(attemptIndex = 1, retryAfterSeconds = null, jitterRatio = 0.2, randomUnit = 0.0)
+        val highJitter = policy.delayWithJitterForAttempt(attemptIndex = 1, retryAfterSeconds = null, jitterRatio = 0.2, randomUnit = 1.0)
+        assertEquals(800L, lowJitter)
+        assertEquals(1_200L, highJitter)
+    }
 }

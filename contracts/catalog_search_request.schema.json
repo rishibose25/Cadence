@@ -1,0 +1,38 @@
+{
+  "properties": {
+    "accept_codecs": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Accept Codecs"
+    },
+    "category": {
+      "default": "songs",
+      "pattern": "^(songs|albums|artists|playlists)$",
+      "title": "Category",
+      "type": "string"
+    },
+    "include_music_videos": {
+      "default": false,
+      "title": "Include Music Videos",
+      "type": "boolean"
+    },
+    "query": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Query",
+      "type": "string"
+    }
+  },
+  "required": [
+    "query"
+  ],
+  "title": "CatalogSearchRequest",
+  "type": "object"
+}

@@ -177,6 +177,7 @@ object MediaItemMapper {
     const val EXTRA_EXPLICIT = "cadence_explicit"
     const val EXTRA_IS_PODCAST_EPISODE = "cadence_is_podcast_episode"
     const val EXTRA_PODCAST_SHOW_ID = "cadence_podcast_show_id"
+    const val EXTRA_IS_METADATA_ONLY = "cadence_is_metadata_only"
 
     fun toMediaItem(
         track: UiTrack,
@@ -194,6 +195,7 @@ object MediaItemMapper {
             putBoolean(EXTRA_EXPLICIT, track.isExplicit)
             putBoolean(EXTRA_IS_PODCAST_EPISODE, track.isPodcastEpisode)
             track.podcastShowId?.let { putString(EXTRA_PODCAST_SHOW_ID, it) }
+            putBoolean(EXTRA_IS_METADATA_ONLY, track.isMetadataOnly)
         }
         val sessionArtworkUri = if (includeLockScreenCover) {
             track.artworkUrl?.let(Uri::parse)
@@ -206,7 +208,7 @@ object MediaItemMapper {
             .setAlbumTitle(track.albumTitle)
             .setArtworkUri(sessionArtworkUri)
             .setIsBrowsable(false)
-            .setIsPlayable(true)
+            .setIsPlayable(!track.isMetadataOnly)
             .setExtras(extras)
             .build()
 
@@ -239,6 +241,8 @@ object MediaItemMapper {
     fun isPodcastMediaItem(item: MediaItem?): Boolean =
         item?.mediaMetadata?.extras?.getBoolean(EXTRA_IS_PODCAST_EPISODE, false) == true ||
             item?.mediaId?.startsWith("sample_pod:") == true
+
+    fun tempoEstimate(item: MediaItem?): TempoEstimate? = null
 
     fun toUiTrack(item: MediaItem, fallbackLookup: ((String) -> UiTrack?)? = null): UiTrack {
         val fallback = fallbackLookup?.invoke(item.mediaId)

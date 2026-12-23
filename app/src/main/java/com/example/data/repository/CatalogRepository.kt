@@ -3,7 +3,9 @@ package com.example.data.repository
 import com.example.R
 import com.example.data.contract.AlbumDetailResponseDto
 import com.example.data.contract.ArtistDetailResponseDto
+import com.example.data.contract.CatalogSearchRequestDto
 import com.example.data.contract.HealthResponseDto
+import com.example.data.contract.PlaybackRefreshRequestDto
 import com.example.data.contract.PlaybackResolutionDto
 import com.example.data.contract.PlaybackResolutionRequestDto
 import com.example.data.contract.PlaylistSummaryDto
@@ -11,6 +13,7 @@ import com.example.data.contract.PodcastEpisodeDto
 import com.example.data.contract.PodcastShowDetailDto
 import com.example.data.contract.PodcastShowSummaryDto
 import com.example.data.contract.ResultType
+import com.example.data.contract.SearchResponseDto
 import com.example.data.contract.SourceType
 import com.example.data.contract.StreamQuality
 import com.example.data.contract.StreamResolutionDto
@@ -18,6 +21,7 @@ import com.example.data.contract.TrackDto
 import com.example.data.contract.YtdlpEpisodeItemDto
 import com.example.data.contract.YtdlpEpisodeListResponseDto
 import com.example.data.contract.YtdlpResolvedStreamDto
+import com.example.data.contract.YtdlpSearchResponseDto
 import com.example.data.fake.FakeCatalogRepository
 import com.example.data.remote.BackendClientFactory
 import com.example.data.remote.CadenceApiService
@@ -195,6 +199,7 @@ class CatalogRepository(
             SearchCategory.ALBUMS -> "albums"
             SearchCategory.ARTISTS -> "artists"
             SearchCategory.PLAYLISTS -> "playlists"
+            SearchCategory.YTDLP -> "songs"
         }
 
         val backendResult = runCatching {
@@ -206,7 +211,8 @@ class CatalogRepository(
             )
             val dtos = response.items.filter { it.isAudioOnly }
             when (category) {
-                SearchCategory.SONGS -> SearchExecutionResult(
+                SearchCategory.SONGS,
+                SearchCategory.YTDLP -> SearchExecutionResult(
                     tracks = dtos.map { it.toCatalogUiTrack() },
                     status = CatalogSyncStatus.LiveBackend(response.schemaVersion),
                 )
@@ -410,9 +416,8 @@ class CatalogRepository(
         limit: Int = 30,
     ): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>> = runCatching {
         runCatching {
-            val dto: PodcastShowDetailDto = serviceProvider(baseUrl).fetchPodcastFeed(
+            val dto: PodcastShowDetailDto = serviceProvider(baseUrl).getRssPodcastFeed(
                 feedUrl = feedUrl.trim(),
-                limit = limit,
             )
             dto.toUiPodcastShowWithEpisodes()
         }.getOrElse { backendErr ->
@@ -444,6 +449,20 @@ class CatalogRepository(
         request = request,
         authorization = authorizationHeader,
     )
+
+    suspend fun refreshPlayback(
+        baseUrl: String,
+        request: PlaybackRefreshRequestDto,
+        authorizationHeader: String? = null,
+    ): PlaybackResolutionDto = serviceProvider(baseUrl).refreshPlayback(
+        request = request,
+        authorization = authorizationHeader,
+    )
+
+    suspend fun searchCatalogV1(
+        baseUrl: String,
+        request: CatalogSearchRequestDto,
+    ): SearchResponseDto = serviceProvider(baseUrl).searchCatalogV1(request = request)
 
     suspend fun resolveStream(
         baseUrl: String,
@@ -492,8 +511,28 @@ class CatalogRepository(
         dto.toUiPodcastShowWithEpisodes()
     }
 
+    suspend fun searchYtdlp(
+        baseUrl: String,
+        query: String,
+        kind: String = "all",
+        limit: Int = 20,
+        sort: String = "relevance",
+        acceptCodecs: String? = null,
+        authorizationHeader: String? = null,
+    ): Result<YtdlpSearchResponseDto> = runCatching {
+        serviceProvider(baseUrl).searchYtdlp(
+            query = query,
+            kind = kind,
+            limit = limit,
+            sort = sort,
+            acceptCodecs = acceptCodecs,
+            authorization = authorizationHeader?.trim()?.takeIf { it.isNotEmpty() },
+        )
+    }
+
     private fun YtdlpEpisodeListResponseDto.toUiPodcastShowWithEpisodes(): Pair<UiPodcastShow, List<UiPodcastEpisode>> {
-        val episodes = episodes.map { ep ->
+        val rawEpisodes = this.episodes
+        val episodes = rawEpisodes.map { ep ->
             UiPodcastEpisode(
                 id = "yt:${ep.videoId}",
                 showId = "yt:playlist:$playlistId",
@@ -506,13 +545,13 @@ class CatalogRepository(
                 artworkUrl = null,
                 resumePositionMs = 0L,
                 isPlayed = false,
-                audioFeedUrl = null, // Will be resolved via yt-dlp stream endpoint
+                enclosureUrl = null, // Will be resolved via yt-dlp stream endpoint
             )
         }
         val show = UiPodcastShow(
             id = "yt:playlist:$playlistId",
             title = title ?: "YouTube Playlist",
-            host = episodes.firstOrNull()?.channelOrAuthor ?: "YouTube",
+            host = rawEpisodes.firstOrNull()?.channelOrAuthor ?: "YouTube",
             artworkRes = com.example.R.drawable.img_album_velvet_static_1795789382118,
             artworkUrl = null,
             description = "YouTube playlist imported via yt-dlp",
@@ -662,7 +701,7 @@ class CatalogRepository(
             durationSeconds = durationSeconds ?: 0,
             artworkRes = R.drawable.img_album_velvet_static_1795789382118,
             artworkUrl = artworkUrl,
-            audioFeedUrl = audioFeedUrl,
+            enclosureUrl = audioFeedUrl,
         )
     }
 }

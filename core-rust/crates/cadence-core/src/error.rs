@@ -20,4 +20,6 @@ pub enum CoreError {
     InvalidDspConfig { detail: String },
     #[error("serialization failure: {detail}")]
     Serialization { detail: String },
+    #[error("engine state error: {0}")]
+    EngineState(String),
 }

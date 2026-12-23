@@ -64,11 +64,31 @@ class Spatial8dProcessor(
     private var lpRightState: Float = 0f
     private var lpAlpha: Float = computeLowPassAlpha(sampleRate)
 
+    private var wetMix: Float = 0f
+    private val scratchStereoFrame = FloatArray(2)
+
     val isActive: Boolean
         get() = config.isActive
 
     val currentConfig: Spatial8dConfig
         get() = config
+
+    fun configure(enabled: Boolean, intensity: Float, speedHz: Float, monoOutput: Boolean = false) {
+        updateConfig(
+            Spatial8dConfig(
+                enabled = enabled,
+                intensity = intensity,
+                speedHz = speedHz,
+                monoOutput = monoOutput,
+            ),
+        )
+    }
+
+    fun isActiveOrRamping(): Boolean = config.isActive || wetMix > 0.001f
+
+    fun currentWetMix(): Float = wetMix
+
+    fun currentPhaseRad(): Double = lfoPhase.toDouble()
 
     fun setSampleRate(sampleRateHz: Int) {
         val clampedRate = sampleRateHz.coerceAtLeast(8_000).toFloat()
@@ -93,8 +113,11 @@ class Spatial8dProcessor(
         reset()
     }
 
+    fun bypassReset() = bypassAndReset()
+
     fun reset() {
         lfoPhase = 0f
+        wetMix = 0f
         delayWriteIndex = 0
         delayLeft.fill(0f)
         delayRight.fill(0f)
@@ -113,6 +136,22 @@ class Spatial8dProcessor(
             val s = samples[i]
             samples[i] = if (s.isFinite()) softLimit(s) else 0f
         }
+    }
+
+    fun processMonoInPlace(samples: FloatArray, sampleCount: Int = samples.size) {
+        processMono(samples, sampleCount)
+    }
+
+    fun processStereoFrame(left: Float, right: Float): Pair<Float, Float> {
+        scratchStereoFrame[0] = left
+        scratchStereoFrame[1] = right
+        if (config.isActive) {
+            wetMix = (wetMix + 0.01f).coerceAtMost(1.0f)
+            processInterleavedStereo(scratchStereoFrame, 2)
+        } else {
+            wetMix = 0f
+        }
+        return scratchStereoFrame[0] to scratchStereoFrame[1]
     }
 
     /**

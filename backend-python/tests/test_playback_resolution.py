@@ -377,3 +377,141 @@ def test_multi_format_provider_negotiates_native_codec_over_transcode() -> None:
         assert body["playback_uri"] == "https://cdn.licensed-catalog.example/tracks/multi.opus"
         assert body["is_transcoded"] is False
 
+
+def test_rate_limit_429_respects_retry_after_and_blocks_repeated_probes() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "15"},
+            json={"error": "rate_limit_exceeded"},
+        )
+
+    with _client_with_mock_provider(handler) as client:
+        first = client.post(
+            "/v1/playback/resolve",
+            json={
+                "source": "licensed_catalog",
+                "source_id": "lic_rl_01",
+                "track_id": "licensed:lic_rl_01",
+                "quality": "high",
+                "request_id": "req_rl_0001",
+            },
+        )
+        assert first.status_code == 200
+        assert first.json()["status"] == "unavailable"
+        assert first.json()["error_code"] == "rate_limit_exceeded"
+        assert len(calls) == 1
+
+        # Subsequent call during cooldown must not probe upstream again
+        second = client.post(
+            "/v1/playback/resolve",
+            json={
+                "source": "licensed_catalog",
+                "source_id": "lic_rl_02",
+                "track_id": "licensed:lic_rl_02",
+                "quality": "high",
+                "request_id": "req_rl_0002",
+            },
+        )
+        assert second.status_code == 200
+        assert second.json()["status"] == "unavailable"
+        assert second.json()["error_code"] == "rate_limit_exceeded"
+        assert len(calls) == 1
+
+
+def test_bot_challenge_and_451_stop_retries_and_mark_cooldown() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(
+            451,
+            headers={"X-Provider-Challenge": "captcha_required"},
+            json={"error_code": "bot_challenge_detected"},
+        )
+
+    with _client_with_mock_provider(handler) as client:
+        first = client.post(
+            "/v1/playback/resolve",
+            json={
+                "source": "licensed_catalog",
+                "source_id": "lic_chal_01",
+                "track_id": "licensed:lic_chal_01",
+                "quality": "high",
+                "request_id": "req_chal_001",
+            },
+        )
+        assert first.status_code == 200
+        assert first.json()["status"] == "unavailable"
+        assert first.json()["error_code"] == "bot_challenge_detected"
+        assert len(calls) == 1
+
+        second = client.post(
+            "/v1/playback/refresh",
+            json={
+                "source": "licensed_catalog",
+                "source_id": "lic_chal_01",
+                "track_id": "licensed:lic_chal_01",
+                "request_id": "req_chal_002",
+                "quality": "high",
+            },
+        )
+        assert second.status_code == 200
+        assert second.json()["status"] == "unavailable"
+        assert second.json()["error_code"] == "bot_challenge_detected"
+        assert len(calls) == 1
+
+
+def test_v1_mock_playback_route_and_v1_refresh_endpoint() -> None:
+    calls: list[str] = []
+    future_expiry = int((time.time() + 1800) * 1000)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(
+            200,
+            json={
+                "entitled": True,
+                "playback_uri": "https://cdn.licensed-catalog.example/tracks/v1_refresh.opus",
+                "mime_type": "audio/webm",
+                "codec": "opus",
+                "bitrate_kbps": 160,
+                "expires_at_epoch_ms": future_expiry,
+                "refresh_supported": True,
+            },
+        )
+
+    with _client_with_mock_provider(handler) as client:
+        mock_resp = client.post(
+            "/v1/playback/resolve",
+            json={
+                "source": "licensed_catalog",
+                "source_id": "mock_track_001",
+                "track_id": "mock:mock_track_001",
+                "quality": "high",
+                "request_id": "req_mock_v1_01",
+            },
+        )
+        assert mock_resp.status_code == 200
+        assert mock_resp.json()["status"] == "ready"
+        assert mock_resp.json()["codec"] == "opus"
+        assert calls == []
+
+        refresh_resp = client.post(
+            "/v1/playback/refresh",
+            json={
+                "source": "licensed_catalog",
+                "source_id": "lic_ref_99",
+                "track_id": "licensed:lic_ref_99",
+                "request_id": "req_v1_ref_01",
+                "quality": "high",
+            },
+        )
+        assert refresh_resp.status_code == 200
+        assert refresh_resp.json()["status"] == "ready"
+        assert calls == ["/v1/playback/refresh"]
+
+

@@ -1,8 +1,8 @@
 package com.example
 
 import com.example.data.contract.*
+import com.example.playback.InvalidPlaybackUriException
 import com.example.playback.PlaybackUriValidator
-import com.example.playback.PlaybackUriValidator.InvalidPlaybackUriException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
@@ -103,7 +103,7 @@ class YtdlpIntegrationTest {
 
         val dto = json.decodeFromString<YtdlpEpisodeListResponseDto>(jsonStr)
         assertEquals("RDCLAK5uy_kb7EBi6y3GrtJri4_ZH56Ms786DFEimbM", dto.playlistId)
-        assertEquals("The Joe Rogan Experience", dto.title)
+        assertEquals("Lofi Loft", dto.title)
         assertEquals(1, dto.episodes.size)
         assertEquals("dQw4w9WgXcQ", dto.episodes[0].videoId)
         assertEquals(7200, dto.episodes[0].durationSeconds)
@@ -146,7 +146,8 @@ class YtdlpIntegrationTest {
         assertEquals(2, dto.channels)
         assertEquals(235.5f, dto.durationS, 0.01f)
         assertEquals(3780000L, dto.contentLength)
-        assertEquals(-14.5f, dto.loudness, 0.01f)
+        assertNotNull(dto.loudness)
+        assertEquals(-14.5f, dto.loudness!!, 0.01f)
         assertEquals(2, dto.chapters?.size ?: 0)
         assertEquals("Intro", dto.chapters!![0].title)
         assertEquals(StreamQuality.HIGH, dto.quality)

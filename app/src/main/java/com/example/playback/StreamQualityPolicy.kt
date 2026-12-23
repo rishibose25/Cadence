@@ -5,8 +5,10 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.example.data.contract.SourceType
 import com.example.data.contract.StreamQuality
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.random.Random
 
 enum class NetworkTransport(val label: String) {
     WIFI_UNMETERED("Wi-Fi"),
@@ -27,11 +29,34 @@ data class BackoffPolicy(
     val multiplier: Double = 2.5,
     val maxDelayMs: Long = 8_000L,
     val maxAttempts: Int = 3,
+    val maxRetryAfterSeconds: Long = 300L,
 ) {
     fun delayForAttempt(attemptIndex: Int): Long {
         if (attemptIndex <= 0) return initialDelayMs
         val scaled = initialDelayMs * multiplier.pow(attemptIndex.toDouble())
         return min(maxDelayMs, scaled.toLong())
+    }
+
+    fun delayWithJitterForAttempt(
+        attemptIndex: Int,
+        retryAfterSeconds: Long? = null,
+        jitterRatio: Double = 0.2,
+        randomUnit: Double = Random.nextDouble(),
+    ): Long {
+        if (retryAfterSeconds != null && retryAfterSeconds > 0L) {
+            val boundedSeconds = min(retryAfterSeconds, maxRetryAfterSeconds)
+            return min(maxDelayMs, boundedSeconds * 1_000L)
+        }
+        val base = delayForAttempt(attemptIndex)
+        val clampedRatio = jitterRatio.coerceIn(0.0, 0.5)
+        val factor = 1.0 + ((randomUnit.coerceIn(0.0, 1.0) * 2.0 - 1.0) * clampedRatio)
+        return max(0L, min(maxDelayMs, (base * factor).toLong()))
+    }
+
+    fun parseRetryAfterSeconds(rawHeader: String?): Long? {
+        val parsed = rawHeader?.trim()?.toLongOrNull() ?: return null
+        if (parsed <= 0L) return null
+        return min(parsed, maxRetryAfterSeconds)
     }
 }
 

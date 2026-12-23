@@ -224,7 +224,12 @@ class MusicFilter:
             album = AlbumRef(title=raw_album.strip())
 
         artwork_url = pick_best_thumbnail(raw_item.get("thumbnails"))
-        badge_label = "Video" if result_type == ResultType.VIDEO else None
+        badge_label = "Video · YouTube" if result_type == ResultType.VIDEO else "Metadata only · YouTube"
+        watch_url = (
+            f"https://www.youtube.com/playlist?list={source_id}"
+            if result_type in (ResultType.PLAYLIST, ResultType.PODCAST_SHOW)
+            else f"https://www.youtube.com/watch?v={source_id}"
+        )
 
         track = Track(
             id=f"ytm:{source_id}",
@@ -238,7 +243,9 @@ class MusicFilter:
             artwork_url=artwork_url,
             is_explicit=bool(raw_item.get("isExplicit", False)),
             is_audio_only=True,
+            metadata_only=True,
             badge_label=badge_label,
+            official_watch_url=watch_url,
         )
         if not self.is_allowed(track, is_live=is_live, category=category):
             return None

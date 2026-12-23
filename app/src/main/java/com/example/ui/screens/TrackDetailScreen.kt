@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
@@ -37,16 +38,12 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -141,7 +138,10 @@ fun TrackDetailScreen(
                     shape = RoundedCornerShape(14.dp),
                 )
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Text(
                         text = track.title,
                         style = MaterialTheme.typography.titleLarge,
@@ -153,45 +153,22 @@ fun TrackDetailScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
-                }
-
-                val isYouTubeItem = track.isMetadataOnly
-                if (isYouTubeItem) {
-                    val context = LocalContext.current
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.metadata_only_badge),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                                .testTag("track_detail_metadata_only_badge"),
-                        )
+                    if (track.isMetadataOnly) {
+                        androidx.compose.material3.Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.metadata_only_effects_disabled_notice),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("track_detail_metadata_only_banner"),
+                            )
+                        }
                     }
-                    OutlinedButton(
-                        onClick = {
-                            val watchUrl = track.youtubeWatchUrl() ?: return@OutlinedButton
-                            runCatching {
-                                val intent = Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse(watchUrl),
-                                )
-                                context.startActivity(intent)
-                            }
-                        },
-                        modifier = Modifier.testTag("track_detail_open_youtube_button"),
-                    ) {
-                        Text(stringResource(R.string.metadata_only_open_youtube))
-                    }
-                    Text(
-                        text = stringResource(R.string.metadata_only_detail_notice),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
                 }
 
                 FlowRow(
@@ -200,21 +177,28 @@ fun TrackDetailScreen(
                 ) {
                     Button(
                         onClick = { onPlayTrack(track) },
-                        enabled = !isYouTubeItem,
                         modifier = Modifier.testTag("track_detail_play_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
+                            imageVector = if (track.isMetadataOnly) {
+                                Icons.AutoMirrored.Rounded.OpenInNew
+                            } else {
+                                Icons.Rounded.PlayArrow
+                            },
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.size(6.dp))
-                        Text(text = stringResource(R.string.cd_play))
+                        Text(
+                            text = stringResource(
+                                if (track.isMetadataOnly) R.string.metadata_only_open_youtube else R.string.cd_play,
+                            ),
+                        )
                     }
 
                     FilledTonalButton(
                         onClick = { onPlayNext(track) },
-                        enabled = !isYouTubeItem,
+                        enabled = !track.isMetadataOnly,
                         modifier = Modifier.testTag("track_detail_play_next_button"),
                     ) {
                         Icon(
@@ -228,7 +212,7 @@ fun TrackDetailScreen(
 
                     FilledTonalButton(
                         onClick = { onAddToQueue(track) },
-                        enabled = !isYouTubeItem,
+                        enabled = !track.isMetadataOnly,
                         modifier = Modifier.testTag("track_detail_add_queue_button"),
                     ) {
                         Icon(
@@ -240,10 +224,9 @@ fun TrackDetailScreen(
                         Text(text = stringResource(R.string.action_add_to_queue))
                     }
 
-                    if (!track.isPodcastEpisode) {
+                    if (!track.isPodcastEpisode && !track.isMetadataOnly) {
                         FilledTonalButton(
                             onClick = { onStartRadio(track) },
-                            enabled = !isYouTubeItem,
                             modifier = Modifier.testTag("track_detail_start_radio_button"),
                         ) {
                             Icon(
@@ -256,17 +239,19 @@ fun TrackDetailScreen(
                         }
                     }
 
-                    FilledTonalButton(
-                        onClick = onOpenSyncedLyrics,
-                        modifier = Modifier.testTag("track_detail_lyrics_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lyrics,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.size(6.dp))
-                        Text(text = stringResource(R.string.lyrics_open_button))
+                    if (!track.isMetadataOnly) {
+                        FilledTonalButton(
+                            onClick = onOpenSyncedLyrics,
+                            modifier = Modifier.testTag("track_detail_lyrics_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lyrics,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text(text = stringResource(R.string.lyrics_open_button))
+                        }
                     }
 
                     FilledTonalButton(
@@ -282,7 +267,7 @@ fun TrackDetailScreen(
                         Text(text = stringResource(R.string.action_add_to_playlist))
                     }
 
-                    if (!track.id.startsWith("local:") && !isYouTubeItem) {
+                    if (!track.id.startsWith("local:") && !track.isMetadataOnly) {
                         FilledTonalButton(
                             onClick = onToggleDownload,
                             modifier = Modifier.testTag("track_detail_download_button"),

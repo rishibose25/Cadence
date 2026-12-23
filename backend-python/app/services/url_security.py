@@ -131,6 +131,63 @@ def validate_authorized_tls_uri(
     return trimmed
 
 
+_YOUTUBE_HOST_SUFFIXES = (
+    "youtube.com",
+    "youtu.be",
+    "googlevideo.com",
+    "youtube-nocookie.com",
+    "ytimg.com",
+    "youtube.googleapis.com",
+    "youtubei.googleapis.com",
+)
+
+
+def is_youtube_watch_or_media_host(hostname: str) -> bool:
+    lowered = hostname.strip().lower().rstrip(".")
+    if not lowered:
+        return False
+    return any(lowered == domain or lowered.endswith(f".{domain}") for domain in _YOUTUBE_HOST_SUFFIXES)
+
+
+def validate_https_enclosure_uri(
+    uri: str,
+    *,
+    allowed_hosts: frozenset[str] | set[str] | None = None,
+    allow_http_for_local_dev: bool = False,
+) -> str:
+    """Validate a publisher podcast feed or audio enclosure URI over HTTPS, blocking
+    SSRF targets and YouTube watch/media hosts."""
+    trimmed = uri.strip()
+    if not trimmed:
+        raise InvalidPlaybackHostError("Enclosure URI cannot be empty.")
+
+    parsed = urlparse(trimmed)
+    scheme = (parsed.scheme or "").lower()
+    if scheme != "https" and not (allow_http_for_local_dev and scheme == "http"):
+        raise InvalidPlaybackHostError(
+            f"Enclosure URI scheme '{scheme or 'missing'}' is not permitted; HTTPS is required."
+        )
+
+    if parsed.username or parsed.password:
+        raise InvalidPlaybackHostError("Enclosure URI must not contain embedded credentials.")
+
+    allowed_ports = (None, 80, 443) if (allow_http_for_local_dev and scheme == "http") else (None, 443)
+    if parsed.port not in allowed_ports:
+        raise InvalidPlaybackHostError(f"Enclosure URI port {parsed.port} is not permitted.")
+
+    hostname = (parsed.hostname or "").strip().lower()
+    if _is_forbidden_hostname(hostname):
+        raise InvalidPlaybackHostError("Enclosure host is loopback, private, IP-literal, or disallowed.")
+
+    if is_youtube_watch_or_media_host(hostname):
+        raise InvalidPlaybackHostError("YouTube watch or media hosts are not permitted as podcast audio enclosures.")
+
+    if allowed_hosts is not None and not _host_matches_allowlist(hostname, allowed_hosts):
+        raise InvalidPlaybackHostError(f"Enclosure host '{hostname}' is not in the authorized host allowlist.")
+
+    return trimmed
+
+
 def redact_sensitive_text(raw: str) -> str:
     sanitized = _BEARER_PATTERN.sub("Bearer [REDACTED]", raw)
     sanitized = _GOOGLE_API_KEY_PATTERN.sub("[REDACTED_API_KEY]", sanitized)

@@ -3,12 +3,15 @@ package com.example
 import com.example.data.contract.AlbumDetailResponseDto
 import com.example.data.contract.ArtistDetailResponseDto
 import com.example.data.contract.ArtistRefDto
+import com.example.data.contract.CatalogSearchRequestDto
 import com.example.data.contract.ClipResolutionDto
 import com.example.data.contract.FeaturedResponseDto
 import com.example.data.contract.HealthResponseDto
+import com.example.data.contract.PlaybackRefreshRequestDto
 import com.example.data.contract.PlaybackResolutionDto
 import com.example.data.contract.PlaybackResolutionRequestDto
 import com.example.data.contract.PlaylistSummaryDto
+import com.example.data.contract.PodcastShowDetailDto
 import com.example.data.contract.ResultType
 import com.example.data.contract.SearchResponseDto
 import com.example.data.contract.SourceType
@@ -384,15 +387,28 @@ class Phase7PlaylistAndMatcherTest {
             limit: Int,
         ): com.example.data.contract.PodcastShowDetailDto = error("Unused")
 
-        override suspend fun fetchPodcastFeed(
+        override suspend fun getRssPodcastFeed(
             feedUrl: String,
-            limit: Int,
-        ): com.example.data.contract.PodcastShowDetailDto = error("Unused")
+        ): PodcastShowDetailDto = error("Unused")
+
+        override suspend fun searchYtdlp(query: String, kind: String, limit: Int, sort: String, acceptCodecs: String?, authorization: String?): com.example.data.contract.YtdlpSearchResponseDto = error("Unused")
+        override suspend fun resolveYtdlpMetadata(videoId: String, metadataOnly: Boolean, kind: String, quality: String, acceptCodecs: String?, authorization: String?, requestId: String): com.example.data.contract.YtdlpResolvedStreamDto = error("Unused")
+        override suspend fun probeYtdlpStream(videoId: String, kind: String, quality: String, acceptCodecs: String?, rangeHeader: String?, authorization: String?, requestId: String): retrofit2.Response<Unit> = error("Unused")
+        override suspend fun getYtdlpPodcastEpisodes(playlistId: String, limit: Int, authorization: String?, requestId: String): com.example.data.contract.YtdlpEpisodeListResponseDto = error("Unused")
 
         override suspend fun resolvePlayback(
             request: PlaybackResolutionRequestDto,
             authorization: String?,
         ): PlaybackResolutionDto = error("Unused")
+
+        override suspend fun refreshPlayback(
+            request: PlaybackRefreshRequestDto,
+            authorization: String?,
+        ): PlaybackResolutionDto = error("Unused")
+
+        override suspend fun searchCatalogV1(
+            request: CatalogSearchRequestDto,
+        ): SearchResponseDto = error("Unused")
 
         override suspend fun resolveStream(
             trackId: String,

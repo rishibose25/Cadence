@@ -3,8 +3,10 @@ package com.example.data.remote
 import com.example.data.contract.AlbumDetailResponseDto
 import com.example.data.contract.ArtistDetailResponseDto
 import com.example.data.contract.ClipResolutionDto
+import com.example.data.contract.CatalogSearchRequestDto
 import com.example.data.contract.FeaturedResponseDto
 import com.example.data.contract.HealthResponseDto
+import com.example.data.contract.PlaybackRefreshRequestDto
 import com.example.data.contract.PlaybackResolutionDto
 import com.example.data.contract.PlaybackResolutionRequestDto
 import com.example.data.contract.PlaylistSummaryDto
@@ -90,16 +92,15 @@ interface CadenceApiService {
         @Query("limit") limit: Int = 20,
     ): PodcastSearchResponseDto
 
-    @GET("podcasts/feed")
-    suspend fun fetchPodcastFeed(
-        @Query("feed_url") feedUrl: String,
-        @Query("limit") limit: Int = 30,
-    ): PodcastShowDetailDto
-
     @GET("podcasts/{show_id}")
     suspend fun getPodcastShow(
         @Path("show_id") showId: String,
         @Query("limit") limit: Int = 30,
+    ): PodcastShowDetailDto
+
+    @GET("podcasts/rss")
+    suspend fun getRssPodcastFeed(
+        @Query("feed_url") feedUrl: String,
     ): PodcastShowDetailDto
 
     @POST("playback/resolve")
@@ -107,6 +108,17 @@ interface CadenceApiService {
         @Body request: PlaybackResolutionRequestDto,
         @Header("Authorization") authorization: String? = null,
     ): PlaybackResolutionDto
+
+    @POST("v1/playback/refresh")
+    suspend fun refreshPlayback(
+        @Body request: PlaybackRefreshRequestDto,
+        @Header("Authorization") authorization: String? = null,
+    ): PlaybackResolutionDto
+
+    @POST("v1/catalog/search")
+    suspend fun searchCatalogV1(
+        @Body request: CatalogSearchRequestDto,
+    ): SearchResponseDto
 
     @GET("stream/{track_id}")
     suspend fun resolveStream(

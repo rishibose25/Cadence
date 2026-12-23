@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import math
+import random
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -30,6 +32,99 @@ from app.services.url_security import (
 )
 
 logger = logging.getLogger("cadence.playback_resolver")
+
+_MAX_RETRY_AFTER_SECONDS = 300
+_DEFAULT_CHALLENGE_COOLDOWN_SECONDS = 60
+_DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 30
+
+
+@dataclass(frozen=True)
+class CooldownState:
+    """Represents a temporary provider-level rate limit or restriction window."""
+
+    until_monotonic: float
+    error_code: str
+    error_message: str
+
+
+class ProviderCooldownTracker:
+    """Tracks temporary rate limits, bot challenges, and blocks per source without probing repeatedly."""
+
+    def __init__(self) -> None:
+        self._active: dict[SourceType, CooldownState] = {}
+
+    def get_active(self, source: SourceType, now_monotonic: float | None = None) -> CooldownState | None:
+        now = time.monotonic() if now_monotonic is None else now_monotonic
+        state = self._active.get(source)
+        if state is None:
+            return None
+        if now >= state.until_monotonic:
+            self._active.pop(source, None)
+            return None
+        return state
+
+    def record(
+        self,
+        source: SourceType,
+        duration_seconds: int,
+        error_code: str,
+        error_message: str,
+        now_monotonic: float | None = None,
+    ) -> None:
+        now = time.monotonic() if now_monotonic is None else now_monotonic
+        clamped = max(1, min(duration_seconds, _MAX_RETRY_AFTER_SECONDS))
+        self._active[source] = CooldownState(
+            until_monotonic=now + float(clamped),
+            error_code=error_code,
+            error_message=error_message,
+        )
+
+    def clear(self, source: SourceType) -> None:
+        self._active.pop(source, None)
+
+
+def parse_retry_after_seconds(raw_value: str | None) -> int | None:
+    """Parse integer Retry-After seconds header, clamped safely."""
+    if not raw_value:
+        return None
+    stripped = raw_value.strip()
+    if stripped.isdigit():
+        return max(1, min(int(stripped), _MAX_RETRY_AFTER_SECONDS))
+    return None
+
+
+def compute_jittered_backoff_seconds(
+    attempt: int,
+    base_seconds: float = 0.05,
+    max_seconds: float = 1.0,
+    jitter_ratio: float = 0.2,
+    retry_after_seconds: int | None = None,
+) -> float:
+    """Bounded exponential backoff with symmetric jitter, respecting short Retry-After."""
+    if retry_after_seconds is not None and retry_after_seconds > 0:
+        return min(float(retry_after_seconds), max_seconds)
+    raw = base_seconds * math.pow(2.0, max(0, attempt))
+    capped = min(raw, max_seconds)
+    jitter = capped * jitter_ratio * (random.random() * 2.0 - 1.0)
+    return max(0.0, capped + jitter)
+
+
+def is_bot_challenge_response(response: httpx.Response) -> bool:
+    """Detect explicit provider bot-challenge or restriction indicators without evasion."""
+    if response.status_code == 451:
+        return True
+    challenge_hdr = response.headers.get("x-provider-challenge") or response.headers.get("x-bot-challenge")
+    if challenge_hdr and challenge_hdr.strip():
+        return True
+    try:
+        payload = response.json()
+        if isinstance(payload, dict):
+            code = str(payload.get("error_code") or payload.get("error") or "").strip().lower()
+            if code in {"bot_challenge", "bot_challenge_detected", "challenge_required", "source_blocked"}:
+                return True
+    except ValueError:
+        pass
+    return False
 
 
 @dataclass(frozen=True)
@@ -85,8 +180,9 @@ class YouTubeMusicMetadataOnlyAdapter:
     """YouTube Music adapter strictly scoped to catalog metadata (`MusicFilter`).
 
     Does NOT spoof internal clients, decipher signatures, or extract undocumented
-    playable media URLs. Returns a typed `unsupported_source` descriptor unless an
-    official documented YouTube Music playback interface is integrated and authorized.
+    playable media URLs. Returns a typed `unsupported_source` descriptor with
+    an official YouTube watch URL unless an official documented playback interface
+    permits playback.
     """
 
     source_type = SourceType.YOUTUBE_MUSIC
@@ -97,6 +193,7 @@ class YouTubeMusicMetadataOnlyAdapter:
         req: PlaybackResolutionRequest,
         auth_context: ProviderAuthContext,
     ) -> PlaybackResolution:
+        clean_id = req.source_id.removeprefix("ytm:").removeprefix("yt:").removeprefix("youtube:")
         return PlaybackResolution(
             request_id=req.request_id,
             track_id=req.track_id,
@@ -109,10 +206,12 @@ class YouTubeMusicMetadataOnlyAdapter:
             quality=req.quality,
             offline_permitted=False,
             refresh_supported=False,
+            metadata_only=True,
+            official_watch_url=f"https://www.youtube.com/watch?v={clean_id}",
             error_code="metadata_only_source",
             error_message=(
-                "YouTube Music provides catalog metadata only; no official authorized "
-                "playback interface is configured."
+                "YouTube Music provides catalog metadata only; watch in the official "
+                "YouTube player or YouTube app."
             ),
         )
 
@@ -252,9 +351,11 @@ class LicensedCatalogPlaybackAdapter:
         self,
         settings: Settings,
         http_client: httpx.AsyncClient | None = None,
+        cooldown_tracker: ProviderCooldownTracker | None = None,
     ) -> None:
         self._settings = settings
         self._http_client = http_client
+        self._cooldown_tracker = cooldown_tracker or ProviderCooldownTracker()
         self.allowed_playback_hosts: frozenset[str] = settings.allowed_licensed_hosts()
 
     def _resolve_bearer_token(self, auth_context: ProviderAuthContext) -> str | None:
@@ -268,6 +369,28 @@ class LicensedCatalogPlaybackAdapter:
         req: PlaybackResolutionRequest,
         auth_context: ProviderAuthContext,
     ) -> PlaybackResolution:
+        active_cooldown = self._cooldown_tracker.get_active(self.source_type)
+        if active_cooldown is not None:
+            logger.info(
+                "Skipping probe while source cooldown active request_id=%s source=%s category=%s",
+                req.request_id,
+                self.source_type.value,
+                active_cooldown.error_code,
+            )
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                offline_permitted=False,
+                refresh_supported=False,
+                error_code=active_cooldown.error_code,
+                error_message=active_cooldown.error_message,
+            )
+
         base_url = (self._settings.licensed_api_base_url or "").strip().rstrip("/")
         if not base_url:
             return PlaybackResolution(
@@ -345,21 +468,33 @@ class LicensedCatalogPlaybackAdapter:
             try:
                 response = await self._execute_provider_post(target_url, headers=headers, json_body=payload)
                 last_network_exc = None
-                # Never retry 401/403 or other client/access controls.
+                # Stop immediately on policy, auth, rate-limit, or challenge controls.
+                if is_bot_challenge_response(response) or response.status_code in (401, 403, 410, 429, 451):
+                    break
                 if response.status_code in (502, 503, 504) and attempt + 1 < max_transient_attempts:
-                    await asyncio.sleep(0.05 * (attempt + 1))
+                    retry_after = parse_retry_after_seconds(response.headers.get("Retry-After"))
+                    if retry_after is not None and retry_after > 2:
+                        break
+                    await asyncio.sleep(
+                        compute_jittered_backoff_seconds(
+                            attempt=attempt,
+                            base_seconds=0.05,
+                            max_seconds=1.0,
+                            retry_after_seconds=retry_after,
+                        )
+                    )
                     continue
                 break
             except httpx.RequestError as exc:
                 last_network_exc = exc
                 if attempt + 1 < max_transient_attempts:
-                    await asyncio.sleep(0.05 * (attempt + 1))
+                    await asyncio.sleep(compute_jittered_backoff_seconds(attempt=attempt))
                     continue
 
         if last_network_exc is not None or response is None:
             safe_detail = redact_sensitive_text(str(last_network_exc or "network error"))
             logger.warning(
-                "Provider network failure request_id=%s source=%s detail=%s",
+                "Provider network failure request_id=%s source=%s category=network_failure detail=%s",
                 req.request_id,
                 req.source.value,
                 safe_detail,
@@ -378,6 +513,12 @@ class LicensedCatalogPlaybackAdapter:
 
         # Never retry 401/403; return typed access denial immediately.
         if response.status_code in (401, 403):
+            logger.warning(
+                "Provider auth denied request_id=%s source=%s status=%s category=not_authorized",
+                req.request_id,
+                req.source.value,
+                response.status_code,
+            )
             return PlaybackResolution(
                 request_id=req.request_id,
                 track_id=req.track_id,
@@ -390,6 +531,37 @@ class LicensedCatalogPlaybackAdapter:
                 refresh_supported=False,
                 error_code=f"http_{response.status_code}",
                 error_message="Playback denied by provider authorization controls.",
+            )
+
+        if is_bot_challenge_response(response):
+            msg = (
+                "Provider flagged a restriction or verification challenge; playback stopped "
+                "temporarily. Use local tracks or open the provider app."
+            )
+            self._cooldown_tracker.record(
+                self.source_type,
+                duration_seconds=_DEFAULT_CHALLENGE_COOLDOWN_SECONDS,
+                error_code="bot_challenge_detected",
+                error_message=msg,
+            )
+            logger.warning(
+                "Provider challenge/block detected request_id=%s source=%s status=%s category=bot_challenge_detected",
+                req.request_id,
+                req.source.value,
+                response.status_code,
+            )
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                offline_permitted=False,
+                refresh_supported=False,
+                error_code="bot_challenge_detected",
+                error_message=msg,
             )
 
         if response.status_code == 410:
@@ -407,8 +579,21 @@ class LicensedCatalogPlaybackAdapter:
                 error_message="Playback descriptor expired; refresh through authorized provider flow.",
             )
 
-        if response.status_code in (404, 429, 451) or response.status_code >= 500:
-            code = "provider_rate_limited" if response.status_code == 429 else f"http_{response.status_code}"
+        if response.status_code == 429:
+            retry_after = parse_retry_after_seconds(response.headers.get("Retry-After")) or _DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS
+            msg = f"Provider rate limit exceeded; try again after {retry_after}s or play local tracks."
+            self._cooldown_tracker.record(
+                self.source_type,
+                duration_seconds=retry_after,
+                error_code="rate_limit_exceeded",
+                error_message=msg,
+            )
+            logger.warning(
+                "Provider rate limited request_id=%s source=%s status=429 retry_after=%s category=rate_limit_exceeded",
+                req.request_id,
+                req.source.value,
+                retry_after,
+            )
             return PlaybackResolution(
                 request_id=req.request_id,
                 track_id=req.track_id,
@@ -418,7 +603,37 @@ class LicensedCatalogPlaybackAdapter:
                 playback_mode=PlaybackMode.NONE,
                 quality=req.quality,
                 offline_permitted=False,
-                error_code=code,
+                refresh_supported=False,
+                error_code="rate_limit_exceeded",
+                error_message=msg,
+            )
+
+        if response.status_code == 404 or response.status_code >= 500:
+            retry_after = parse_retry_after_seconds(response.headers.get("Retry-After"))
+            if response.status_code == 503 and retry_after is not None:
+                msg = f"Provider temporarily unavailable; Retry-After {retry_after}s."
+                self._cooldown_tracker.record(
+                    self.source_type,
+                    duration_seconds=retry_after,
+                    error_code="provider_temporarily_unavailable",
+                    error_message=msg,
+                )
+            logger.warning(
+                "Provider unavailable request_id=%s source=%s status=%s category=unavailable",
+                req.request_id,
+                req.source.value,
+                response.status_code,
+            )
+            return PlaybackResolution(
+                request_id=req.request_id,
+                track_id=req.track_id,
+                source=SourceType.LICENSED_CATALOG,
+                source_id=req.source_id,
+                status=PlaybackStatus.UNAVAILABLE,
+                playback_mode=PlaybackMode.NONE,
+                quality=req.quality,
+                offline_permitted=False,
+                error_code=f"http_{response.status_code}",
                 error_message=f"Provider playback unavailable (HTTP {response.status_code}).",
             )
 

@@ -10,155 +10,193 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.IOException
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.StringReader
+import java.security.MessageDigest
 
 /**
- * Dedicated client for fetching and parsing publisher-provided Podcast RSS/Atom XML feeds
- * strictly over validated HTTPS.
- *
- * Scoped exclusively to the opt-in Podcasts section — never used for music catalog search
- * or music playback.
+ * Direct HTTPS RSS/Atom fallback client for publisher-provided podcast feeds.
+ * Strictly validates both feed and enclosure URLs as public HTTPS audio endpoints
+ * and never logs credentials or disallowed URLs.
  */
 class PodcastRssFeedClient(
-    private val httpClient: OkHttpClient = BackendClientFactory.sharedOkHttpClient,
+    private val httpClientProvider: () -> OkHttpClient = { BackendClientFactory.sharedOkHttpClient },
 ) {
     suspend fun fetchRssPodcastFeed(
         feedUrl: String,
         limit: Int = 30,
-    ): Pair<UiPodcastShow, List<UiPodcastEpisode>> {
-        val safeFeedUrl = PlaybackUriValidator.validatePublicHttpsAudioUri(feedUrl)
-        val xml = executeGet(safeFeedUrl)
-        return parseRssPodcastFeedXml(xml = xml, feedUrl = safeFeedUrl, limit = limit)
-    }
-
-    private suspend fun executeGet(url: String): String = withContext(Dispatchers.IO) {
+    ): Pair<UiPodcastShow, List<UiPodcastEpisode>> = withContext(Dispatchers.IO) {
+        val validatedFeedUrl = PlaybackUriValidator.validatePublicHttpsAudioUri(feedUrl)
         val request = Request.Builder()
-            .url(url)
-            .header("Accept", "application/rss+xml, application/xml, text/xml")
-            .header("User-Agent", "CadenceAndroid/0.1.0")
+            .url(validatedFeedUrl)
+            .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml")
             .build()
-        httpClient.newCall(request).execute().use { response ->
+
+        val xml = httpClientProvider().newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
-                throw IOException("HTTP ${response.code} from ${request.url.host}")
+                error("RSS feed request failed with HTTP ${response.code}")
             }
-            response.body?.string() ?: throw IOException("Empty response body from ${request.url.host}")
+            response.body?.string().orEmpty()
         }
+        require(xml.isNotBlank()) { "RSS feed response was empty." }
+        parseFeedXml(feedUrl = validatedFeedUrl, xml = xml, limit = limit.coerceIn(1, 200))
     }
 
-    internal fun parseRssPodcastFeedXml(
-        xml: String,
+    private fun parseFeedXml(
         feedUrl: String,
-        limit: Int = 30,
+        xml: String,
+        limit: Int,
     ): Pair<UiPodcastShow, List<UiPodcastEpisode>> {
-        val channelTitle = extractXmlTag(xml, "title") ?: "Podcast"
-        val channelAuthor = extractXmlTag(xml, "itunes:author")
-            ?: extractXmlTag(xml, "author")
-            ?: "Publisher Feed"
-        val channelDesc = stripHtmlTags(extractXmlTag(xml, "description").orEmpty())
-        val channelArt = Regex("""<itunes:image[^>]+href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            .find(xml)?.groupValues?.getOrNull(1)?.let(::upgradeToHttps)
+        val factory = XmlPullParserFactory.newInstance().apply {
+            isNamespaceAware = true
+        }
+        val parser = factory.newPullParser()
+        parser.setInput(StringReader(xml))
 
-        val showHash = feedUrl.hashCode().toUInt().toString(16)
-        val showId = "rss:$showHash"
-        val itemRegex = Regex("""<item\b[^>]*>(.*?)</item>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-        val enclosureRegex = Regex("""<enclosure\b([^>]+)/?>""", RegexOption.IGNORE_CASE)
-        val urlAttrRegex = Regex("""url=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        val typeAttrRegex = Regex("""type=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val showId = "rss_show:${shortHash(feedUrl)}"
+        var showTitle = "Podcast"
+        var showHost = "Podcast"
+        var showDescription: String? = null
+        var showArtworkUrl: String? = null
 
-        val episodes = itemRegex.findAll(xml).take(limit).mapIndexedNotNull { idx, match ->
-            val block = match.groupValues[1]
-            val encMatch = enclosureRegex.find(block) ?: return@mapIndexedNotNull null
-            val attrs = encMatch.groupValues[1]
-            val audioUrl = upgradeToHttps(urlAttrRegex.find(attrs)?.groupValues?.getOrNull(1))
-                ?: return@mapIndexedNotNull null
-            val mimeType = typeAttrRegex.find(attrs)?.groupValues?.getOrNull(1)?.lowercase() ?: "audio/mpeg"
-            if (!mimeType.startsWith("audio/")) return@mapIndexedNotNull null
-            if (runCatching { PlaybackUriValidator.validatePublicHttpsAudioUri(audioUrl) }.isFailure) {
-                return@mapIndexedNotNull null
+        var inItem = false
+        var itemTitle = ""
+        var itemDescription: String? = null
+        var itemPubDate: String? = null
+        var itemDurationSec = 0
+        var itemGuid: String? = null
+        var itemArtworkUrl: String? = null
+        var itemEnclosureUrl: String? = null
+        var itemEnclosureMime: String? = null
+
+        val episodes = mutableListOf<UiPodcastEpisode>()
+        var eventType = parser.eventType
+        while (eventType != XmlPullParser.END_DOCUMENT && episodes.size < limit) {
+            when (eventType) {
+                XmlPullParser.START_TAG -> {
+                    val tag = parser.name?.lowercase().orEmpty()
+                    if (tag == "item" || tag == "entry") {
+                        inItem = true
+                        itemTitle = ""
+                        itemDescription = null
+                        itemPubDate = null
+                        itemDurationSec = 0
+                        itemGuid = null
+                        itemArtworkUrl = null
+                        itemEnclosureUrl = null
+                        itemEnclosureMime = null
+                    } else if (tag == "enclosure" && inItem) {
+                        val rawUrl = parser.getAttributeValue(null, "url")?.trim()
+                        val rawType = parser.getAttributeValue(null, "type")?.trim()
+                        if (!rawUrl.isNullOrBlank()) {
+                            runCatching { PlaybackUriValidator.validatePublicHttpsAudioUri(rawUrl) }
+                                .getOrNull()?.let { validUrl ->
+                                    itemEnclosureUrl = validUrl
+                                    itemEnclosureMime = rawType
+                                }
+                        }
+                    } else if (tag == "image" && !inItem) {
+                        val href = parser.getAttributeValue(null, "href")?.trim()
+                        if (!href.isNullOrBlank() && href.startsWith("https://")) {
+                            showArtworkUrl = href
+                        }
+                    } else if (tag == "image" && inItem) {
+                        val href = parser.getAttributeValue(null, "href")?.trim()
+                        if (!href.isNullOrBlank() && href.startsWith("https://")) {
+                            itemArtworkUrl = href
+                        }
+                    } else if (tag == "title") {
+                        val text = safeNextText(parser).trim()
+                        if (text.isNotEmpty()) {
+                            if (inItem) itemTitle = text else showTitle = text
+                        }
+                    } else if (tag == "author") {
+                        val text = safeNextText(parser).trim()
+                        if (text.isNotEmpty() && !inItem) showHost = text
+                    } else if (tag == "description" || tag == "summary") {
+                        val text = safeNextText(parser).trim()
+                        if (text.isNotEmpty()) {
+                            if (inItem) itemDescription = text else showDescription = text
+                        }
+                    } else if ((tag == "pubdate" || tag == "published") && inItem) {
+                        itemPubDate = safeNextText(parser).trim().takeIf { it.isNotEmpty() }
+                    } else if (tag == "duration" && inItem) {
+                        itemDurationSec = parseDurationSeconds(safeNextText(parser))
+                    } else if ((tag == "guid" || tag == "id") && inItem) {
+                        itemGuid = safeNextText(parser).trim().takeIf { it.isNotEmpty() }
+                    }
+                }
+
+                XmlPullParser.END_TAG -> {
+                    val tag = parser.name?.lowercase().orEmpty()
+                    if ((tag == "item" || tag == "entry") && inItem) {
+                        inItem = false
+                        val audioUrl = itemEnclosureUrl
+                        if (audioUrl != null && itemTitle.isNotBlank()) {
+                            val epId = "rss_ep:${shortHash(itemGuid ?: audioUrl)}"
+                            AuthorizedPlaybackUriRegistry.register(
+                                AuthorizedStreamDescriptor(
+                                    trackId = epId,
+                                    playbackUri = audioUrl,
+                                    qualityLabel = "Podcast · RSS Audio",
+                                    codec = if (audioUrl.contains(".m4a", ignoreCase = true)) "aac" else "mp3",
+                                    mimeType = itemEnclosureMime
+                                        ?: if (audioUrl.contains(".m4a", ignoreCase = true)) "audio/mp4" else "audio/mpeg",
+                                    offlinePermitted = true,
+                                ),
+                            )
+                            episodes += UiPodcastEpisode(
+                                id = epId,
+                                showId = showId,
+                                showTitle = showTitle,
+                                title = itemTitle,
+                                description = itemDescription,
+                                publishedLabel = itemPubDate,
+                                durationSeconds = itemDurationSec,
+                                artworkRes = R.drawable.img_album_velvet_static_1795789382118,
+                                artworkUrl = itemArtworkUrl ?: showArtworkUrl,
+                                enclosureUrl = audioUrl,
+                                enclosureMimeType = itemEnclosureMime,
+                                feedUrl = feedUrl,
+                            )
+                        }
+                    }
+                }
             }
-
-            val epTitle = extractXmlTag(block, "title") ?: "Episode ${idx + 1}"
-            val epDesc = stripHtmlTags(extractXmlTag(block, "description").orEmpty()).take(400)
-            val pubDate = extractXmlTag(block, "pubDate")?.take(16)
-            val durationSec = parseDurationSeconds(extractXmlTag(block, "itunes:duration"))
-            val epId = "rss_ep:${showHash}_${idx}_${audioUrl.hashCode().toUInt().toString(16)}"
-
-            AuthorizedPlaybackUriRegistry.register(
-                AuthorizedStreamDescriptor(
-                    trackId = epId,
-                    playbackUri = audioUrl,
-                    qualityLabel = "Podcast · RSS Audio",
-                    codec = if ("mp4" in mimeType || "aac" in mimeType || "m4a" in audioUrl) "aac" else "mp3",
-                    mimeType = mimeType,
-                    offlinePermitted = true,
-                ),
-            )
-
-            UiPodcastEpisode(
-                id = epId,
-                showId = showId,
-                showTitle = channelTitle,
-                title = epTitle,
-                description = epDesc.ifBlank { null },
-                publishedLabel = pubDate,
-                durationSeconds = durationSec,
-                artworkRes = R.drawable.img_album_velvet_static_1795789382118,
-                artworkUrl = channelArt,
-                audioFeedUrl = audioUrl,
-            )
-        }.toList()
+            eventType = parser.next()
+        }
 
         val show = UiPodcastShow(
             id = showId,
-            title = channelTitle,
-            host = channelAuthor,
+            title = showTitle,
+            host = showHost,
             artworkRes = R.drawable.img_album_velvet_static_1795789382118,
-            artworkUrl = channelArt,
-            description = channelDesc.ifBlank { null },
+            artworkUrl = showArtworkUrl,
+            description = showDescription?.takeIf { it.isNotBlank() }?.let { "$it\nRSS: $feedUrl" } ?: "RSS: $feedUrl",
             episodeCount = episodes.size,
             latestEpisodeTitle = episodes.firstOrNull()?.title.orEmpty(),
         )
         return show to episodes
     }
 
-    private fun upgradeToHttps(raw: String?): String? {
-        val trimmed = raw?.trim().orEmpty()
-        if (trimmed.isEmpty()) return null
-        return when {
-            trimmed.startsWith("https://", ignoreCase = true) -> trimmed
-            trimmed.startsWith("http://", ignoreCase = true) -> "https://" + trimmed.removePrefix("http://")
-            else -> null
+    private fun safeNextText(parser: XmlPullParser): String =
+        runCatching { parser.nextText() }.getOrDefault("")
+
+    private fun parseDurationSeconds(raw: String): Int {
+        val cleaned = raw.trim()
+        if (cleaned.isEmpty()) return 0
+        cleaned.toIntOrNull()?.let { return it.coerceAtLeast(0) }
+        val parts = cleaned.split(':').mapNotNull { it.trim().toIntOrNull() }
+        return when (parts.size) {
+            3 -> (parts[0] * 3600 + parts[1] * 60 + parts[2]).coerceAtLeast(0)
+            2 -> (parts[0] * 60 + parts[1]).coerceAtLeast(0)
+            else -> 0
         }
     }
 
-    private fun extractXmlTag(xml: String, tag: String): String? {
-        val escaped = Regex.escape(tag)
-        val regex = Regex("""<$escaped\b[^>]*>(.*?)</$escaped>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-        val raw = regex.find(xml)?.groupValues?.getOrNull(1)?.trim() ?: return null
-        return raw
-            .removePrefix("<![CDATA[")
-            .removeSuffix("]]>")
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .trim()
-            .takeIf { it.isNotEmpty() }
-    }
-
-    private fun stripHtmlTags(raw: String): String =
-        raw.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
-
-    private fun parseDurationSeconds(raw: String?): Int {
-        val clean = raw?.trim().orEmpty()
-        if (clean.isEmpty()) return 0
-        clean.toIntOrNull()?.let { return it.coerceAtLeast(0) }
-        val parts = clean.split(':').mapNotNull { it.trim().toIntOrNull() }
-        return when (parts.size) {
-            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
-            2 -> parts[0] * 60 + parts[1]
-            else -> 0
-        }.coerceAtLeast(0)
+    private fun shortHash(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        return digest.take(6).joinToString("") { "%02x".format(it) }
     }
 }

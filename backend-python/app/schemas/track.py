@@ -49,7 +49,7 @@ class AlbumRef(BaseModel):
     artwork_url: str | None = None
 
 
-class MusicTrack(BaseModel):
+class Track(BaseModel):
     id: str = Field(min_length=1, description="Canonical source-qualified identifier")
     source: SourceType
     source_id: str = Field(min_length=1, description="Upstream catalog identifier")
@@ -61,13 +61,13 @@ class MusicTrack(BaseModel):
     artwork_url: str | None = None
     is_explicit: bool = False
     is_audio_only: bool = True
+    metadata_only: bool = False
     badge_label: str | None = None
     playback_uri: str | None = None
+    official_watch_url: str | None = None
+    bpm: float | None = Field(default=None, ge=0.0, le=300.0)
+    bpm_reliable: bool = False
     schema_version: str = CONTRACT_VERSION
-
-
-class Track(MusicTrack):
-    pass
 
 
 class SearchResponse(BaseModel):
@@ -188,6 +188,8 @@ class PlaybackResolution(BaseModel):
     expires_at_epoch_ms: int | None = None
     offline_permitted: bool = False
     refresh_supported: bool = False
+    metadata_only: bool = False
+    official_watch_url: str | None = None
     is_transcoded: bool = False
     transcode_source_codec: str | None = None
     accepted_codecs: list[str] = Field(default_factory=list)
@@ -216,6 +218,8 @@ class StreamResolution(BaseModel):
     accepted_codecs: list[str] = Field(default_factory=list)
     offline_permitted: bool = False
     requires_client_resolver: bool = False
+    metadata_only: bool = False
+    official_watch_url: str | None = None
     error_code: str | None = None
     error_message: str | None = None
     schema_version: str = CONTRACT_VERSION
@@ -259,7 +263,7 @@ class HealthResponse(BaseModel):
     ytdlp: YtdlpHealthBlock | None = None
 
 
-class PodcastEpisode(BaseModel):
+class PodcastEpisodeItem(BaseModel):
     id: str
     source: SourceType = SourceType.YOUTUBE_MUSIC
     source_id: str
@@ -271,12 +275,12 @@ class PodcastEpisode(BaseModel):
     duration_seconds: int | None = Field(default=None, ge=0)
     artwork_url: str | None = None
     is_audio_only: bool = True
-    audio_feed_url: str | None = None
+    metadata_only: bool = False
+    enclosure_url: str | None = None
+    enclosure_mime_type: str | None = None
+    feed_url: str | None = None
+    official_watch_url: str | None = None
     schema_version: str = CONTRACT_VERSION
-
-
-class PodcastEpisodeItem(PodcastEpisode):
-    pass
 
 
 class PodcastShowSummary(BaseModel):
@@ -287,6 +291,8 @@ class PodcastShowSummary(BaseModel):
     host: str | None = None
     description: str | None = None
     artwork_url: str | None = None
+    feed_url: str | None = None
+    official_watch_url: str | None = None
     schema_version: str = CONTRACT_VERSION
 
 
@@ -306,6 +312,8 @@ class PodcastShowDetailResponse(BaseModel):
     host: str | None = None
     description: str | None = None
     artwork_url: str | None = None
+    feed_url: str | None = None
+    official_watch_url: str | None = None
     episodes: list[PodcastEpisodeItem] = Field(default_factory=list)
     podcast_isolation_active: bool = True
     schema_version: str = CONTRACT_VERSION

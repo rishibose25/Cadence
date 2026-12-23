@@ -94,6 +94,13 @@ data class TrackDto(
     val badgeLabel: String? = null,
     @SerialName("playback_uri")
     val playbackUri: String? = null,
+    @SerialName("metadata_only")
+    val metadataOnly: Boolean = false,
+    @SerialName("official_watch_url")
+    val officialWatchUrl: String? = null,
+    val bpm: Float? = null,
+    @SerialName("bpm_reliable")
+    val bpmReliable: Boolean = false,
     @SerialName("schema_version")
     val schemaVersion: String = CONTRACT_VERSION,
 )
@@ -232,6 +239,34 @@ data class PlaybackResolutionRequestDto(
     val preferredCodec: String? = null,
     @SerialName("metadata_duration_seconds")
     val metadataDurationSeconds: Int? = null,
+)
+
+@Serializable
+data class PlaybackRefreshRequestDto(
+    val source: SourceType = SourceType.LICENSED_CATALOG,
+    @SerialName("source_id")
+    val sourceId: String,
+    @SerialName("track_id")
+    val trackId: String,
+    @SerialName("request_id")
+    val requestId: String,
+    val quality: StreamQuality = StreamQuality.HIGH,
+    @SerialName("accept_codecs")
+    val acceptCodecs: List<String> = emptyList(),
+    @SerialName("allow_transcode")
+    val allowTranscode: Boolean = false,
+    @SerialName("preferred_codec")
+    val preferredCodec: String? = null,
+)
+
+@Serializable
+data class CatalogSearchRequestDto(
+    val query: String,
+    val category: String = "songs",
+    @SerialName("include_music_videos")
+    val includeMusicVideos: Boolean = false,
+    @SerialName("accept_codecs")
+    val acceptCodecs: String? = null,
 )
 
 @Serializable

@@ -7,9 +7,11 @@ import android.net.Uri
 import com.example.data.contract.AlbumDetailResponseDto
 import com.example.data.contract.ArtistDetailResponseDto
 import com.example.data.contract.ArtistRefDto
+import com.example.data.contract.CatalogSearchRequestDto
 import com.example.data.contract.ClipResolutionDto
 import com.example.data.contract.FeaturedResponseDto
 import com.example.data.contract.HealthResponseDto
+import com.example.data.contract.PlaybackRefreshRequestDto
 import com.example.data.contract.PlaybackResolutionDto
 import com.example.data.contract.PlaybackResolutionRequestDto
 import com.example.data.contract.PlaylistSummaryDto
@@ -121,13 +123,57 @@ private class FakeCadenceApiService(
     override suspend fun getPodcastShow(showId: String, limit: Int): PodcastShowDetailDto =
         throw UnsupportedOperationException()
 
-    override suspend fun fetchPodcastFeed(feedUrl: String, limit: Int): PodcastShowDetailDto =
+    override suspend fun getRssPodcastFeed(feedUrl: String): PodcastShowDetailDto =
         throw UnsupportedOperationException()
+
+    override suspend fun searchYtdlp(
+        query: String,
+        kind: String,
+        limit: Int,
+        sort: String,
+        acceptCodecs: String?,
+        authorization: String?,
+    ): com.example.data.contract.YtdlpSearchResponseDto = throw UnsupportedOperationException()
+
+    override suspend fun resolveYtdlpMetadata(
+        videoId: String,
+        metadataOnly: Boolean,
+        kind: String,
+        quality: String,
+        acceptCodecs: String?,
+        authorization: String?,
+        requestId: String,
+    ): com.example.data.contract.YtdlpResolvedStreamDto = throw UnsupportedOperationException()
+
+    override suspend fun probeYtdlpStream(
+        videoId: String,
+        kind: String,
+        quality: String,
+        acceptCodecs: String?,
+        rangeHeader: String?,
+        authorization: String?,
+        requestId: String,
+    ): retrofit2.Response<Unit> = throw UnsupportedOperationException()
+
+    override suspend fun getYtdlpPodcastEpisodes(
+        playlistId: String,
+        limit: Int,
+        authorization: String?,
+        requestId: String,
+    ): com.example.data.contract.YtdlpEpisodeListResponseDto = throw UnsupportedOperationException()
 
     override suspend fun resolvePlayback(
         request: PlaybackResolutionRequestDto,
         authorization: String?,
     ): PlaybackResolutionDto = throw UnsupportedOperationException()
+
+    override suspend fun refreshPlayback(
+        request: PlaybackRefreshRequestDto,
+        authorization: String?,
+    ): PlaybackResolutionDto = throw UnsupportedOperationException()
+
+    override suspend fun searchCatalogV1(request: CatalogSearchRequestDto): SearchResponseDto =
+        throw UnsupportedOperationException()
 
     override suspend fun resolveStream(
         trackId: String,

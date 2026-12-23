@@ -2204,6 +2204,10 @@ class CadenceShellViewModel(
         }
     }
 
+    fun closePodcastShow() {
+        localState.update { it.copy(activePodcastShowId = null) }
+    }
+
     fun openYtdlpPodcastShow(playlistId: String) {
         val showId = "yt:playlist:$playlistId"
         localState.update { it.copy(activeYtdlpPodcastShowId = showId) }
@@ -2244,7 +2248,7 @@ class CadenceShellViewModel(
             savedMusicSpeedBeforePodcast = PlaybackPreferencesStore.state.value.dsp.playbackSpeed
         }
         PlaybackPreferencesStore.setPlaybackSpeed(showSpeed)
-        episode.audioFeedUrl?.trim()?.takeIf { it.startsWith("https://") }?.let { feedAudioUrl ->
+        episode.enclosureUrl?.trim()?.takeIf { it.startsWith("https://") }?.let { feedAudioUrl ->
             AuthorizedPlaybackUriRegistry.register(
                 AuthorizedStreamDescriptor(
                     trackId = episode.id,
@@ -2799,27 +2803,26 @@ class CadenceShellViewModel(
 
             localState.update { it.copy(searchYtdlpStatus = CatalogSyncStatus.Loading) }
             val acceptCodecs = CodecCapabilityMatrix.inspect(getApplication()).acceptCodecsParam()
-            val result = runCatching {
-                // E11: forward the yt-dlp backend token explicitly (the scoped
-                // OkHttp interceptor in BackendClientFactory also covers this).
-                val ytdlpToken = tokenVault.getSecret(KeystoreTokenVault.KEY_YTDLP_API_TOKEN)
-                    ?: tokenVault.getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN)
-                val authorization = ytdlpToken?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                    if (it.startsWith("Bearer ", ignoreCase = true)) it else "Bearer $it"
-                }
-                catalogRepository.serviceProvider(prefs.backendBaseUrl).searchYtdlp(
-                    query = query,
-                    kind = "all",
-                    limit = 20,
-                    sort = "relevance",
-                    acceptCodecs = acceptCodecs,
-                    authorization = authorization,
-                )
+            val ytdlpToken = tokenVault.getSecret(KeystoreTokenVault.KEY_YTDLP_API_TOKEN)
+                ?: tokenVault.getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN)
+            val authorization = ytdlpToken?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                if (it.startsWith("Bearer ", ignoreCase = true)) it else "Bearer $it"
             }
+            val result = catalogRepository.searchYtdlp(
+                baseUrl = prefs.backendBaseUrl,
+                query = query,
+                kind = "all",
+                limit = 20,
+                sort = "relevance",
+                acceptCodecs = acceptCodecs,
+                authorizationHeader = authorization,
+            )
             localState.update { state ->
+                val failure = result.exceptionOrNull()
                 when {
                     result.isSuccess -> {
-                        val items = result.getOrThrow().items.map { dto ->
+                        val response = result.getOrThrow()
+                        val items = response.items.map { dto ->
                             val (kind, resultType) = when (dto.kind) {
                                 com.example.data.contract.StreamKindDto.MUSIC -> YtdlpItemKind.MUSIC to YtdlpResultType.SONG
                                 com.example.data.contract.StreamKindDto.PODCAST -> YtdlpItemKind.PODCAST to YtdlpResultType.PODCAST_EPISODE
@@ -2840,20 +2843,19 @@ class CadenceShellViewModel(
                         }
                         state.copy(
                             searchYtdlpItems = items,
-                            searchYtdlpStatus = CatalogSyncStatus.LiveBackend(result.getOrThrow().resolverVersion),
+                            searchYtdlpStatus = CatalogSyncStatus.LiveBackend(response.resolverVersion),
                         )
                     }
-                    result.exception is retrofit2.HttpException -> {
-                        val httpErr = result.exception as retrofit2.HttpException
+                    failure is retrofit2.HttpException -> {
                         state.copy(
                             searchYtdlpItems = emptyList(),
-                            searchYtdlpStatus = CatalogSyncStatus.OfflineFallback("yt-dlp search failed: HTTP ${httpErr.code()}"),
+                            searchYtdlpStatus = CatalogSyncStatus.OfflineFallback("yt-dlp search failed: HTTP ${failure.code()}"),
                         )
                     }
                     else -> {
                         state.copy(
                             searchYtdlpItems = emptyList(),
-                            searchYtdlpStatus = CatalogSyncStatus.OfflineFallback(result.exceptionOrNull()?.message ?: "yt-dlp search failed"),
+                            searchYtdlpStatus = CatalogSyncStatus.OfflineFallback(failure?.message ?: "yt-dlp search failed"),
                         )
                     }
                 }

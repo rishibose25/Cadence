@@ -77,7 +77,6 @@ import com.example.playback.ResolutionStrategy
 import com.example.playback.SpatializerMonitor
 import com.example.playback.StudioCrossfadeSettingsStore
 import com.example.ui.components.AudioOutputRouteCard
-import com.example.ui.components.DjTransitionsCard
 import com.example.ui.components.EqualizerDspCard
 import com.example.ui.components.GaplessAndCrossfadeCard
 import com.example.ui.components.SideTabItem
@@ -291,31 +290,11 @@ fun SettingsScreen(
                         item {
                             Spatial8dCard(
                                 dsp = uiState.dspSettings,
-                                onToggleSpatial8d = onToggleSpatial8d,
+                                onToggleEnabled = onToggleSpatial8d,
                                 onIntensityChange = onSpatial8dIntensityChange,
                                 onSpeedChange = onSpatial8dSpeedChange,
                                 onBypassReset = onResetSpatial8d,
                                 effectsDisabled = uiState.currentTrack?.isMetadataOnly == true,
-                            )
-                        }
-                        item {
-                            DjTransitionsCard(
-                                dsp = uiState.dspSettings,
-                                onToggleDjMode = onToggleDjMode,
-                                onDurationChange = onDjDurationChange,
-                                onToggleBpmAware = onToggleDjBpmAware,
-                                onReset = onResetDjMode,
-                                effectsDisabled = uiState.currentTrack?.isMetadataOnly == true,
-                            )
-                        }
-                        item {
-                            GaplessAndCrossfadeCard(
-                                dsp = uiState.dspSettings,
-                                onToggleGapless = onToggleGapless,
-                                onCrossfadeChange = onCrossfadeChange,
-                                onToggleLoudnessNorm = onToggleLoudnessNorm,
-                                autoplayEnabled = uiState.autoplayEnabled,
-                                onToggleAutoplay = onToggleAutoplay,
                             )
                         }
                         item {
@@ -332,12 +311,40 @@ fun SettingsScreen(
                             StudioCrossfadeSettingsCard(
                                 settings = studioSettings,
                                 spatialDecision = spatialDecision,
+                                effectsDisabled = uiState.currentTrack?.isMetadataOnly == true,
                                 onSettingsChange = { updated ->
+                                    val prev = studioSettings
                                     StudioCrossfadeSettingsStore.set(updated)
+                                    if (updated.enabled != prev.enabled) {
+                                        onToggleDjMode(updated.enabled)
+                                        onCrossfadeChange(if (updated.enabled) updated.durationSeconds else 0)
+                                    }
+                                    if (updated.durationSeconds != prev.durationSeconds) {
+                                        onDjDurationChange(updated.durationSeconds)
+                                        if (updated.enabled) {
+                                            onCrossfadeChange(updated.durationSeconds)
+                                        }
+                                    }
+                                    if (updated.beatAlignEnabled != prev.beatAlignEnabled) {
+                                        onToggleDjBpmAware(updated.beatAlignEnabled)
+                                    }
                                 },
                                 onResetDefaults = {
                                     StudioCrossfadeSettingsStore.resetDefaults()
+                                    onResetDjMode()
+                                    onCrossfadeChange(0)
                                 },
+                            )
+                        }
+                        item {
+                            GaplessAndCrossfadeCard(
+                                dsp = uiState.dspSettings,
+                                onToggleGapless = onToggleGapless,
+                                onCrossfadeChange = onCrossfadeChange,
+                                onToggleLoudnessNorm = onToggleLoudnessNorm,
+                                autoplayEnabled = uiState.autoplayEnabled,
+                                onToggleAutoplay = onToggleAutoplay,
+                                showCrossfadeSlider = false,
                             )
                         }
                         item {

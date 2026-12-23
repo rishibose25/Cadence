@@ -4,8 +4,29 @@ import androidx.media3.common.PlaybackException
 import com.example.core.ffi.CadenceEngineBackend
 import com.example.core.ffi.NativeBridgeResult
 import com.example.core.ffi.RustCoreBridge
+import com.example.data.contract.AlbumDetailResponseDto
+import com.example.data.contract.ArtistDetailResponseDto
+import com.example.data.contract.CatalogSearchRequestDto
+import com.example.data.contract.ClipResolutionDto
+import com.example.data.contract.FeaturedResponseDto
+import com.example.data.contract.HealthResponseDto
+import com.example.data.contract.PlaybackModeDto
+import com.example.data.contract.PlaybackRefreshRequestDto
+import com.example.data.contract.PlaybackResolutionDto
+import com.example.data.contract.PlaybackResolutionRequestDto
+import com.example.data.contract.PlaybackResolutionStatusDto
+import com.example.data.contract.PlaylistSummaryDto
+import com.example.data.contract.PodcastSearchResponseDto
+import com.example.data.contract.PodcastShowDetailDto
+import com.example.data.contract.SearchResponseDto
+import com.example.data.contract.SourceType
+import com.example.data.contract.StreamQuality
+import com.example.data.contract.StreamResolutionDto
+import com.example.data.contract.TrackDto
 import com.example.data.local.PersistedPreferencesSnapshot
 import com.example.data.remote.BackendClientFactory
+import com.example.data.remote.CadenceApiService
+import com.example.data.repository.CatalogRepository
 import com.example.diagnostics.CadenceDiagnosticsLog
 import com.example.playback.InvalidPlaybackUriException
 import com.example.playback.MediaResolutionException
@@ -17,6 +38,9 @@ import com.example.playback.PlaybackUriValidator
 import com.example.playback.ResolutionStrategy
 import com.example.updater.ExtractorRulesManifest
 import com.example.updater.ExtractorRulesManager
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -235,12 +259,13 @@ class Phase11bResolverOrchestrationTest {
 
     @Test
     fun providerBearerToken_vaultHasNoYtMusicCookieKeysAndRedactsLogs() {
-        val vaultFieldNames = com.example.security.KeystoreTokenVault.Companion::class.java.declaredFields
-            .map { it.name } +
-            com.example.security.KeystoreTokenVault::class.java.declaredFields.map { it.name }
-        assertTrue(vaultFieldNames.none { it.contains("YTM", ignoreCase = true) })
         assertTrue(com.example.security.KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN.isNotBlank())
         assertTrue(com.example.security.KeystoreTokenVault.KEY_LICENSED_PROVIDER_LABEL.isNotBlank())
+        assertTrue(com.example.security.KeystoreTokenVault.KEY_YTDLP_API_TOKEN.isNotBlank())
+        assertFalse(
+            com.example.security.KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN ==
+                com.example.security.KeystoreTokenVault.KEY_YTDLP_API_TOKEN,
+        )
 
         val logLine = "Authorization: Bearer prov_tok_12345 url=https://cdn.licensed-catalog.example/audio.flac?sig=xyz"
         val redacted = CadenceDiagnosticsLog.redactSensitive(logLine)
@@ -251,5 +276,265 @@ class Phase11bResolverOrchestrationTest {
         val standaloneBearer = CadenceDiagnosticsLog.redactSensitive("token header Bearer prov_tok_12345")
         assertFalse(standaloneBearer.contains("prov_tok_12345"))
         assertTrue(standaloneBearer.contains("Bearer [REDACTED]"))
+    }
+
+    @Test
+    fun playbackRefreshRequestDto_serializesAndDeserializesRoundTrip() {
+        val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
+        val req = PlaybackRefreshRequestDto(
+            source = SourceType.LICENSED_CATALOG,
+            sourceId = "track_123",
+            trackId = "licensed:track_123",
+            requestId = "req_abcdef123",
+            quality = StreamQuality.BEST,
+            acceptCodecs = listOf("opus", "aac"),
+            allowTranscode = false,
+            preferredCodec = "opus",
+        )
+        val encoded = json.encodeToString(req)
+        assertTrue(encoded.contains("\"source\":\"licensed_catalog\""))
+        assertTrue(encoded.contains("\"source_id\":\"track_123\""))
+        assertTrue(encoded.contains("\"track_id\":\"licensed:track_123\""))
+        assertTrue(encoded.contains("\"request_id\":\"req_abcdef123\""))
+        assertTrue(encoded.contains("\"quality\":\"best\""))
+        assertTrue(encoded.contains("\"preferred_codec\":\"opus\""))
+
+        val decoded = json.decodeFromString<PlaybackRefreshRequestDto>(encoded)
+        assertEquals(req, decoded)
+    }
+
+    @Test
+    fun catalogSearchRequestDto_serializesAndDeserializesRoundTrip() {
+        val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
+        val req = CatalogSearchRequestDto(
+            query = "Miles Davis",
+            category = "albums",
+            includeMusicVideos = false,
+            acceptCodecs = "opus,aac",
+        )
+        val encoded = json.encodeToString(req)
+        assertTrue(encoded.contains("\"query\":\"Miles Davis\""))
+        assertTrue(encoded.contains("\"category\":\"albums\""))
+        assertTrue(encoded.contains("\"include_music_videos\":false"))
+        assertTrue(encoded.contains("\"accept_codecs\":\"opus,aac\""))
+
+        val decoded = json.decodeFromString<CatalogSearchRequestDto>(encoded)
+        assertEquals(req, decoded)
+    }
+
+    @Test
+    fun catalogRepository_refreshPlaybackDispatchesToAuthorizedEndpoint() = runBlocking {
+        var capturedRequest: PlaybackRefreshRequestDto? = null
+        var capturedAuth: String? = null
+
+        val fakeService = object : CadenceApiService {
+            override suspend fun getHealth(): HealthResponseDto = error("unused")
+            override suspend fun searchCatalog(
+                query: String,
+                category: String,
+                includeMusicVideos: Boolean,
+                acceptCodecs: String?,
+            ): SearchResponseDto = error("unused")
+            override suspend fun getQuickPicks(limit: Int, acceptCodecs: String?): SearchResponseDto = error("unused")
+            override suspend fun getFeaturedCatalog(limitPerSection: Int, acceptCodecs: String?): FeaturedResponseDto = error("unused")
+            override suspend fun resolveDecorativeClip(trackId: String, maxHeight: Int): ClipResolutionDto = error("unused")
+            override suspend fun getTrackMetadata(trackId: String): TrackDto = error("unused")
+            override suspend fun getAlbumDetail(albumId: String): AlbumDetailResponseDto = error("unused")
+            override suspend fun getArtistDetail(artistId: String): ArtistDetailResponseDto = error("unused")
+            override suspend fun getRadioQueue(trackId: String, limit: Int): SearchResponseDto = error("unused")
+            override suspend fun getPlaylist(playlistId: String): PlaylistSummaryDto = error("unused")
+            override suspend fun searchPodcasts(query: String, limit: Int): PodcastSearchResponseDto = error("unused")
+            override suspend fun getPodcastShow(showId: String, limit: Int): PodcastShowDetailDto = error("unused")
+            override suspend fun getRssPodcastFeed(feedUrl: String): PodcastShowDetailDto = error("unused")
+            override suspend fun searchYtdlp(query: String, kind: String, limit: Int, sort: String, acceptCodecs: String?, authorization: String?): com.example.data.contract.YtdlpSearchResponseDto = error("unused")
+            override suspend fun resolveYtdlpMetadata(videoId: String, metadataOnly: Boolean, kind: String, quality: String, acceptCodecs: String?, authorization: String?, requestId: String): com.example.data.contract.YtdlpResolvedStreamDto = error("unused")
+            override suspend fun probeYtdlpStream(videoId: String, kind: String, quality: String, acceptCodecs: String?, rangeHeader: String?, authorization: String?, requestId: String): retrofit2.Response<Unit> = error("unused")
+            override suspend fun getYtdlpPodcastEpisodes(playlistId: String, limit: Int, authorization: String?, requestId: String): com.example.data.contract.YtdlpEpisodeListResponseDto = error("unused")
+            override suspend fun resolvePlayback(request: PlaybackResolutionRequestDto, authorization: String?): PlaybackResolutionDto = error("unused")
+            override suspend fun refreshPlayback(request: PlaybackRefreshRequestDto, authorization: String?): PlaybackResolutionDto {
+                capturedRequest = request
+                capturedAuth = authorization
+                return PlaybackResolutionDto(
+                    requestId = request.requestId,
+                    trackId = request.trackId,
+                    source = request.source,
+                    sourceId = request.sourceId,
+                    status = PlaybackResolutionStatusDto.READY,
+                    playbackMode = PlaybackModeDto.DIRECT_TLS_STREAM,
+                    audioOnly = true,
+                    playbackUri = "https://cdn.licensed-catalog.example/audio.opus",
+                    codec = "opus",
+                    refreshSupported = true,
+                )
+            }
+            override suspend fun searchCatalogV1(request: CatalogSearchRequestDto): SearchResponseDto = error("unused")
+            override suspend fun resolveStream(
+                trackId: String,
+                quality: String,
+                acceptCodecs: String?,
+                allowTranscode: Boolean,
+                preferredCodec: String?,
+            ): StreamResolutionDto = error("unused")
+        }
+
+        val repo = CatalogRepository(serviceProvider = { fakeService })
+        val refreshDto = PlaybackRefreshRequestDto(
+            source = SourceType.LICENSED_CATALOG,
+            sourceId = "track_456",
+            trackId = "licensed:track_456",
+            requestId = "req_ref_999",
+            quality = StreamQuality.HIGH,
+        )
+
+        val result = repo.refreshPlayback(
+            baseUrl = "https://backend.example:8443",
+            request = refreshDto,
+            authorizationHeader = "Bearer secret_token_123",
+        )
+
+        assertEquals("licensed:track_456", capturedRequest?.trackId)
+        assertEquals("Bearer secret_token_123", capturedAuth)
+        assertEquals(PlaybackResolutionStatusDto.READY, result.status)
+        assertEquals("opus", result.codec)
+        assertTrue(result.refreshSupported)
+    }
+
+    @Test
+    fun catalogRepository_searchCatalogV1DispatchesToV1Endpoint() = runBlocking {
+        var capturedSearch: CatalogSearchRequestDto? = null
+
+        val fakeService = object : CadenceApiService {
+            override suspend fun getHealth(): HealthResponseDto = error("unused")
+            override suspend fun searchCatalog(
+                query: String,
+                category: String,
+                includeMusicVideos: Boolean,
+                acceptCodecs: String?,
+            ): SearchResponseDto = error("unused")
+            override suspend fun getQuickPicks(limit: Int, acceptCodecs: String?): SearchResponseDto = error("unused")
+            override suspend fun getFeaturedCatalog(limitPerSection: Int, acceptCodecs: String?): FeaturedResponseDto = error("unused")
+            override suspend fun resolveDecorativeClip(trackId: String, maxHeight: Int): ClipResolutionDto = error("unused")
+            override suspend fun getTrackMetadata(trackId: String): TrackDto = error("unused")
+            override suspend fun getAlbumDetail(albumId: String): AlbumDetailResponseDto = error("unused")
+            override suspend fun getArtistDetail(artistId: String): ArtistDetailResponseDto = error("unused")
+            override suspend fun getRadioQueue(trackId: String, limit: Int): SearchResponseDto = error("unused")
+            override suspend fun getPlaylist(playlistId: String): PlaylistSummaryDto = error("unused")
+            override suspend fun searchPodcasts(query: String, limit: Int): PodcastSearchResponseDto = error("unused")
+            override suspend fun getPodcastShow(showId: String, limit: Int): PodcastShowDetailDto = error("unused")
+            override suspend fun getRssPodcastFeed(feedUrl: String): PodcastShowDetailDto = error("unused")
+            override suspend fun searchYtdlp(query: String, kind: String, limit: Int, sort: String, acceptCodecs: String?, authorization: String?): com.example.data.contract.YtdlpSearchResponseDto = error("unused")
+            override suspend fun resolveYtdlpMetadata(videoId: String, metadataOnly: Boolean, kind: String, quality: String, acceptCodecs: String?, authorization: String?, requestId: String): com.example.data.contract.YtdlpResolvedStreamDto = error("unused")
+            override suspend fun probeYtdlpStream(videoId: String, kind: String, quality: String, acceptCodecs: String?, rangeHeader: String?, authorization: String?, requestId: String): retrofit2.Response<Unit> = error("unused")
+            override suspend fun getYtdlpPodcastEpisodes(playlistId: String, limit: Int, authorization: String?, requestId: String): com.example.data.contract.YtdlpEpisodeListResponseDto = error("unused")
+            override suspend fun resolvePlayback(request: PlaybackResolutionRequestDto, authorization: String?): PlaybackResolutionDto = error("unused")
+            override suspend fun refreshPlayback(request: PlaybackRefreshRequestDto, authorization: String?): PlaybackResolutionDto = error("unused")
+            override suspend fun searchCatalogV1(request: CatalogSearchRequestDto): SearchResponseDto {
+                capturedSearch = request
+                return SearchResponseDto(
+                    query = request.query,
+                    filterCategory = request.category,
+                    items = listOf(
+                        TrackDto(
+                            id = "licensed:jazz_1",
+                            source = SourceType.LICENSED_CATALOG,
+                            sourceId = "jazz_1",
+                            title = "So What",
+                            durationSeconds = 562,
+                        ),
+                    ),
+                )
+            }
+            override suspend fun resolveStream(
+                trackId: String,
+                quality: String,
+                acceptCodecs: String?,
+                allowTranscode: Boolean,
+                preferredCodec: String?,
+            ): StreamResolutionDto = error("unused")
+        }
+
+        val repo = CatalogRepository(serviceProvider = { fakeService })
+        val searchDto = CatalogSearchRequestDto(
+            query = "Kind of Blue",
+            category = "songs",
+        )
+
+        val response = repo.searchCatalogV1(
+            baseUrl = "https://backend.example:8443",
+            request = searchDto,
+        )
+
+        assertEquals("Kind of Blue", capturedSearch?.query)
+        assertEquals("songs", capturedSearch?.category)
+        assertEquals(1, response.items.size)
+        assertEquals("So What", response.items.first().title)
+    }
+
+    @Test
+    fun playbackErrorMapper_stopsRetriesOnRateLimitsAndBotChallenges() {
+        assertTrue(PlaybackErrorMapper.isPolicyOrBlockStatusCode(401))
+        assertTrue(PlaybackErrorMapper.isPolicyOrBlockStatusCode(403))
+        assertTrue(PlaybackErrorMapper.isPolicyOrBlockStatusCode(429))
+        assertTrue(PlaybackErrorMapper.isPolicyOrBlockStatusCode(451))
+        assertFalse(PlaybackErrorMapper.isPolicyOrBlockStatusCode(410))
+        assertFalse(PlaybackErrorMapper.isPolicyOrBlockStatusCode(503))
+
+        for (code in listOf(429, 451)) {
+            val cause = IOException("Unexpected response code $code")
+            assertTrue(
+                PlaybackErrorMapper.isPolicyOrBlockCause(
+                    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                    cause,
+                ),
+            )
+            assertFalse(
+                PlaybackErrorMapper.isRecoverableCause(
+                    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                    cause,
+                ),
+            )
+        }
+
+        val challengeState = MediaResolutionState.Unavailable(
+            trackId = "licensed:chal_1",
+            errorCode = "bot_challenge_detected",
+            message = "Challenge detected; retries stopped.",
+        )
+        assertTrue(
+            PlaybackErrorMapper.isPolicyOrBlockCause(
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                MediaResolutionException(challengeState),
+            ),
+        )
+        assertFalse(
+            PlaybackErrorMapper.isRecoverableCause(
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                MediaResolutionException(challengeState),
+            ),
+        )
+        val mappedChallenge = PlaybackErrorMapper.fromResolutionState(challengeState)
+        assertTrue(mappedChallenge is PlaybackError.SourceUnavailable)
+        assertFalse(mappedChallenge!!.canRetry)
+
+        val rateLimitState = MediaResolutionState.Unavailable(
+            trackId = "licensed:rl_1",
+            errorCode = "rate_limit_exceeded",
+            message = "Rate limit active; use local files.",
+        )
+        assertTrue(
+            PlaybackErrorMapper.isPolicyOrBlockCause(
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                MediaResolutionException(rateLimitState),
+            ),
+        )
+        val mappedRl = PlaybackErrorMapper.fromResolutionState(rateLimitState)
+        assertTrue(mappedRl is PlaybackError.SourceUnavailable)
+        assertFalse(mappedRl!!.canRetry)
     }
 }

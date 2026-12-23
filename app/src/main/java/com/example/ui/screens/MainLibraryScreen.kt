@@ -1202,13 +1202,19 @@ private fun SongGridCard(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = if (isDownloaded) {
+            text = if (track.isMetadataOnly) {
+                "${track.artistName} · ${stringResource(R.string.metadata_only_badge)}"
+            } else if (isDownloaded) {
                 "${track.artistName} · Offline"
             } else {
                 track.artistName
             },
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (track.isMetadataOnly) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1823,6 +1829,22 @@ private fun PodcastEpisodeCardRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (episode.isMetadataOnly) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.metadata_only_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .testTag("podcast_metadata_only_badge_${episode.id}"),
+                            )
+                        }
+                    }
                 }
                 IconButton(
                     onClick = onTogglePlayed,
@@ -1846,25 +1868,27 @@ private fun PodcastEpisodeCardRow(
                         },
                     )
                 }
-                IconButton(
-                    onClick = onDownload,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("podcast_download_${episode.id}"),
-                ) {
-                    Icon(
-                        imageVector = if (isDownloaded) {
-                            Icons.Rounded.DownloadDone
-                        } else {
-                            Icons.Rounded.DownloadForOffline
-                        },
-                        contentDescription = stringResource(R.string.action_download),
-                        tint = if (isDownloaded) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
+                if (!episode.isMetadataOnly) {
+                    IconButton(
+                        onClick = onDownload,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("podcast_download_${episode.id}"),
+                    ) {
+                        Icon(
+                            imageVector = if (isDownloaded) {
+                                Icons.Rounded.DownloadDone
+                            } else {
+                                Icons.Rounded.DownloadForOffline
+                            },
+                            contentDescription = stringResource(R.string.action_download),
+                            tint = if (isDownloaded) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                 }
             }
             if (downloadProgressPercent != null) {

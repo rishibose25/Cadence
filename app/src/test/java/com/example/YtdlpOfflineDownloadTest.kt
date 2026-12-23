@@ -39,9 +39,10 @@ class YtdlpOfflineDownloadTest {
             title = "Episode 1",
             durationSeconds = 1800,
             artworkRes = FakeCatalogRepository.tracks.first().artworkRes,
-            audioFeedUrl = null,
+            isMetadataOnly = true,
+            enclosureUrl = null,
         )
-        assertTrue(episode.isMetadataOnly)
+        assertTrue(episode.effectiveMetadataOnly)
         val track = episode.toUiTrack()
         assertEquals("yt:dQw4w9WgXcQ", track.id)
         assertFalse(OfflineDownloadManager.isDownloadBlocked(track.id))

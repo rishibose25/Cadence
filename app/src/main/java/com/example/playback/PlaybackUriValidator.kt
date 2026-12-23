@@ -23,6 +23,9 @@ object PlaybackUriValidator {
         return cleaned
     }
 
+    fun validateSafeIdentifierOrNull(value: String, fieldName: String): Boolean =
+        runCatching { validateSafeIdentifier(value, fieldName) }.isSuccess
+
     fun isForbiddenHost(rawHost: String?): Boolean {
         val host = rawHost?.trim()?.lowercase(Locale.US)?.trimEnd('.') ?: return true
         if (host.isEmpty()) return true
@@ -102,6 +105,8 @@ object PlaybackUriValidator {
 
         return trimmed
     }
+
+    fun validateHttpsEnclosureUri(rawUri: String): String = validatePublicHttpsAudioUri(rawUri)
 
     fun validateAuthorizedHttpsUri(
         rawUri: String,

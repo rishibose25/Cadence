@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -38,10 +44,11 @@ import com.example.playback.SpatializerBusDecision
 import kotlin.math.roundToInt
 
 /**
- * Material 3 settings card for Cadence Studio Crossfade (Deliverables 1–6).
+ * Unified Material 3 settings card for Cadence Studio Crossfade and DJ transitions.
  *
  * Exposes:
- * - Master enable toggle
+ * - Master enable toggle with active transition badge
+ * - Metadata-only source guard when effects are disabled
  * - 3–12 s duration slider (planner adapts up to ±25% within 3–12 s)
  * - Beat-matched downbeat trigger toggle
  * - LR4 low-end policy chips (Auto / Bass swap / Simple delay / Full band)
@@ -58,8 +65,18 @@ fun StudioCrossfadeSettingsCard(
     onSettingsChange: (StudioCrossfadeSettings) -> Unit,
     onResetDefaults: () -> Unit,
     modifier: Modifier = Modifier,
+    effectsDisabled: Boolean = false,
+    activeTransitionLabel: String? = null,
+    reducedMotion: Boolean = false,
 ) {
     val clamped = settings.clamped()
+    val controlsEnabled = !effectsDisabled
+    val statusLabel = activeTransitionLabel ?: if (clamped.enabled && controlsEnabled) {
+        if (clamped.beatAlignEnabled) "Studio Crossfade (Beat-matched)" else "Studio Crossfade"
+    } else {
+        stringResource(R.string.dj_mode_normal)
+    }
+    val expandAnimDuration = if (reducedMotion) 0 else 220
 
     Card(
         modifier = modifier
@@ -84,7 +101,11 @@ fun StudioCrossfadeSettingsCard(
                 Icon(
                     imageVector = Icons.Rounded.GraphicEq,
                     contentDescription = stringResource(R.string.cd_studio_crossfade_icon),
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = if (controlsEnabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.size(24.dp),
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -100,13 +121,53 @@ fun StudioCrossfadeSettingsCard(
                     )
                 }
                 Switch(
-                    checked = clamped.enabled,
+                    checked = clamped.enabled && controlsEnabled,
+                    enabled = controlsEnabled,
                     onCheckedChange = { enabled ->
                         onSettingsChange(clamped.copy(enabled = enabled))
                     },
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .testTag("studio_crossfade_enabled_switch"),
+                )
+            }
+
+            if (effectsDisabled) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("studio_crossfade_disabled_notice"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.metadata_only_effects_disabled_notice),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                }
+            }
+
+            // Active Transition Status Chip
+            Surface(
+                color = if (clamped.enabled && controlsEnabled) {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.testTag("studio_crossfade_active_route_badge"),
+            ) {
+                Text(
+                    text = stringResource(R.string.setting_dj_active_route_fmt, statusLabel),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (clamped.enabled && controlsEnabled) {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
 
@@ -160,7 +221,17 @@ fun StudioCrossfadeSettingsCard(
                 }
             }
 
-            if (clamped.enabled) {
+            AnimatedVisibility(
+                visible = clamped.enabled && controlsEnabled,
+                enter = fadeIn(animationSpec = tween(expandAnimDuration)) +
+                    expandVertically(animationSpec = tween(expandAnimDuration)),
+                exit = fadeOut(animationSpec = tween(expandAnimDuration)) +
+                    shrinkVertically(animationSpec = tween(expandAnimDuration)),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 // Duration Slider (3..12 s)
@@ -323,6 +394,7 @@ fun StudioCrossfadeSettingsCard(
                         .testTag("studio_crossfade_reset_button"),
                 ) {
                     Text(stringResource(R.string.studio_crossfade_reset))
+                }
                 }
             }
         }

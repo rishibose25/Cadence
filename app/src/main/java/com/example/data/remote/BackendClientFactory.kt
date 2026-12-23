@@ -21,7 +21,7 @@ object BackendClientFactory {
     }
 
     /**
-     * Optional bearer token for the self-hosted yt-dlp backend (/v1/*), supplied
+     * Optional bearer token for the self-hosted yt-dlp backend (`/v1/` routes), supplied
      * by [installYtdlpTokenProvider]. Read at request time; null/blank = no header
      * (default deployment has CADENCE_YTDLP_API_TOKEN unset on the server).
      */
@@ -38,7 +38,7 @@ object BackendClientFactory {
     }
 
     /**
-     * Adds `Authorization: Bearer <ytdlp token>` only to backend /v1/* requests
+     * Adds `Authorization: Bearer <ytdlp token>` only to backend `/v1/` requests
      * that don't already carry Authorization. Path-scoped so the token can never
      * leak to third-party licensed/stream hosts sharing these OkHttp clients.
      */
@@ -98,10 +98,8 @@ object BackendClientFactory {
         val builder = OkHttpClient.Builder()
             .addInterceptor(ytdlpAuthInterceptor)
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
 
         if (isDebug) {
             builder.addInterceptor(
@@ -121,31 +119,24 @@ object BackendClientFactory {
         return builder.build()
     }
 
-    private val disallowedDirectApiHosts = setOf(
-        "youtube.googleapis.com",
-        "www.googleapis.com",
-        "googleapis.com",
-        "youtube.com",
-        "www.youtube.com",
-        "music.youtube.com",
-    )
-
     fun isDisallowedDirectYouTubeApiUrl(rawUrl: String): Boolean {
-        val host = runCatching { java.net.URI(rawUrl.trim()).host?.lowercase() }.getOrNull()
-            ?: return false
-        return host in disallowedDirectApiHosts || host.endsWith(".googleapis.com")
+        val lower = rawUrl.trim().lowercase()
+        if (lower.isEmpty()) return false
+        return lower.contains("youtube.googleapis.com") ||
+            lower.contains("googleapis.com/youtube") ||
+            lower.contains("://youtube.com") ||
+            lower.contains("://www.youtube.com") ||
+            lower.contains("://m.youtube.com") ||
+            lower.contains("://music.youtube.com")
     }
 
-    fun sanitizeStoredBaseUrl(
-        rawUrl: String?,
-        fallback: String = BuildConfig.BACKEND_BASE_URL,
-    ): String {
-        val candidate = rawUrl?.trim().orEmpty()
-        if (candidate.isEmpty() || isDisallowedDirectYouTubeApiUrl(candidate)) {
+    fun sanitizeStoredBaseUrl(rawUrl: String, fallback: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty() || isDisallowedDirectYouTubeApiUrl(trimmed)) {
             return fallback
         }
-        return if (candidate.startsWith("https://") || candidate.startsWith("http://")) {
-            candidate.removeSuffix("/")
+        return if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+            trimmed.trimEnd('/')
         } else {
             fallback
         }
@@ -157,7 +148,7 @@ object BackendClientFactory {
             "Backend URL must start with https:// or http://"
         }
         require(!isDisallowedDirectYouTubeApiUrl(trimmed)) {
-            "Enter your Cadence FastAPI server URL (not Google's YouTube API URL). The Python backend calls YouTube Data API v3 on your behalf."
+            "Direct Google YouTube API URLs cannot be used as the FastAPI backend base URL"
         }
         return if (trimmed.endsWith('/')) trimmed else "$trimmed/"
     }

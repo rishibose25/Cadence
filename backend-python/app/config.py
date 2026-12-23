@@ -1,35 +1,30 @@
 from functools import lru_cache
-from pathlib import Path
-from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-_ROOT_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="CADENCE_",
-        env_file=(str(_ROOT_ENV_FILE), ".env"),
+        env_file=".env",
         extra="ignore",
     )
 
     env: str = "development"
     service_name: str = "cadence-backend"
-    service_version: str = "0.2.0"
+    service_version: str = "0.1.0"
     contract_version: str = "1.0.0"
     database_url: str | None = None
     redis_url: str | None = None
     log_level: str = "INFO"
     max_music_duration_seconds: int = 720
 
-    # Authorized remote playback provider configuration (set via environment / secret manager)
+    # Authorized remote playback provider configuration (set via environment / Secrets store)
     licensed_api_base_url: str | None = None
-    licensed_api_token: str | None = Field(default=None, repr=False)
-    licensed_allowed_hosts: str = (
-        "audio.licensed-catalog.example,cdn.licensed-catalog.example"
-    )
-    cors_allowed_origins: str = ""
-
+    licensed_api_token: str | None = None
+    licensed_allowed_hosts: str = "audio.licensed-catalog.example,cdn.licensed-catalog.example"
+    youtube_api_key: str | None = None
+    youtube_api_base_url: str = "https://www.googleapis.com/youtube/v3"
+    allow_verified_rss_enclosure_hosts: bool = True
     playback_request_timeout_seconds: float = 8.0
     playback_max_concurrency: int = 8
     playback_rate_limit_per_sec: float = 20.0

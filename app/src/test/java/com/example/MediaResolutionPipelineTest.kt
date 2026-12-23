@@ -10,10 +10,12 @@ import com.example.core.ffi.CadenceEngineBackend
 import com.example.core.ffi.RustCoreBridge
 import com.example.data.contract.AlbumDetailResponseDto
 import com.example.data.contract.ArtistDetailResponseDto
+import com.example.data.contract.CatalogSearchRequestDto
 import com.example.data.contract.ClipResolutionDto
 import com.example.data.contract.FeaturedResponseDto
 import com.example.data.contract.HealthResponseDto
 import com.example.data.contract.PlaybackModeDto
+import com.example.data.contract.PlaybackRefreshRequestDto
 import com.example.data.contract.PlaybackResolutionDto
 import com.example.data.contract.PlaybackResolutionRequestDto
 import com.example.data.contract.PlaybackResolutionStatusDto
@@ -177,13 +179,20 @@ class MediaResolutionPipelineTest {
         }
 
         val resolver = newResolver(api)
-        val state = resolver.resolveTyped("ytm:song_001")
-        assertTrue(state is MediaResolutionState.UnsupportedSource)
-        assertEquals(1, api.resolveCallCount)
+        val ytState = resolver.resolveTyped(
+            trackId = "ytm:song_001",
+            excludedResolvers = setOf(StreamResolver.RESOLVER_YTDLP),
+        )
+        assertTrue(ytState is MediaResolutionState.UnsupportedSource)
+        assertEquals(0, api.resolveCallCount)
 
-        val uiError = PlaybackErrorMapper.fromResolutionState(state)
+        val uiError = PlaybackErrorMapper.fromResolutionState(ytState)
         assertTrue(uiError is PlaybackError.UnsupportedSource)
         assertFalse(uiError!!.canRetry)
+
+        val backendMetadataState = resolver.resolveTyped("licensed:metadata_only_item")
+        assertTrue(backendMetadataState is MediaResolutionState.UnsupportedSource)
+        assertEquals(1, api.resolveCallCount)
     }
 
     @Test
@@ -546,7 +555,10 @@ class MediaResolutionPipelineTest {
         assertTrue(PlaybackErrorMapper.fromResolutionState(unavailState) is PlaybackError.SourceUnavailable)
 
         mode = PlaybackResolutionStatusDto.UNSUPPORTED_SOURCE
-        val unsupportedState = resolver.resolveTyped("ytm:state_unsupported")
+        val unsupportedState = resolver.resolveTyped(
+            trackId = "ytm:state_unsupported",
+            excludedResolvers = setOf(StreamResolver.RESOLVER_YTDLP),
+        )
         assertTrue(unsupportedState is MediaResolutionState.UnsupportedSource)
         assertTrue(PlaybackErrorMapper.fromResolutionState(unsupportedState) is PlaybackError.UnsupportedSource)
 
@@ -602,7 +614,44 @@ class MediaResolutionPipelineTest {
         override suspend fun getPlaylist(playlistId: String): PlaylistSummaryDto = error("Unused")
         override suspend fun searchPodcasts(query: String, limit: Int): PodcastSearchResponseDto = error("Unused")
         override suspend fun getPodcastShow(showId: String, limit: Int): PodcastShowDetailDto = error("Unused")
-        override suspend fun fetchPodcastFeed(feedUrl: String, limit: Int): PodcastShowDetailDto = error("Unused")
+        override suspend fun getRssPodcastFeed(feedUrl: String): PodcastShowDetailDto = error("Unused")
+        override suspend fun searchYtdlp(
+            query: String,
+            kind: String,
+            limit: Int,
+            sort: String,
+            acceptCodecs: String?,
+            authorization: String?,
+        ): com.example.data.contract.YtdlpSearchResponseDto = error("Unused")
+        override suspend fun resolveYtdlpMetadata(
+            videoId: String,
+            metadataOnly: Boolean,
+            kind: String,
+            quality: String,
+            acceptCodecs: String?,
+            authorization: String?,
+            requestId: String,
+        ): com.example.data.contract.YtdlpResolvedStreamDto = error("Unused")
+        override suspend fun probeYtdlpStream(
+            videoId: String,
+            kind: String,
+            quality: String,
+            acceptCodecs: String?,
+            rangeHeader: String?,
+            authorization: String?,
+            requestId: String,
+        ): retrofit2.Response<Unit> = error("Unused")
+        override suspend fun getYtdlpPodcastEpisodes(
+            playlistId: String,
+            limit: Int,
+            authorization: String?,
+            requestId: String,
+        ): com.example.data.contract.YtdlpEpisodeListResponseDto = error("Unused")
+        override suspend fun refreshPlayback(
+            request: PlaybackRefreshRequestDto,
+            authorization: String?,
+        ): PlaybackResolutionDto = error("Unused")
+        override suspend fun searchCatalogV1(request: CatalogSearchRequestDto): SearchResponseDto = error("Unused")
         override suspend fun resolveStream(
             trackId: String,
             quality: String,

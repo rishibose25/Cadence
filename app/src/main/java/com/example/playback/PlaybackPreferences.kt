@@ -48,6 +48,8 @@ data class PlaybackPreferencesState(
     val dsp: DspSettings = DspSettings(),
     val effectsProfiles: AudioEffectsProfileState = AudioEffectsProfileState(),
     val updaterRepoSlug: String = "cadence-audio/cadence",
+    val lastFmScrobblingEnabled: Boolean = false,
+    val ytMusicSyncEnabled: Boolean = false,
     val allowServerTranscoding: Boolean = false,
     val rustEngineForAllFormats: Boolean = false,
     val resolutionStrategy: ResolutionStrategy = ResolutionStrategy.SERVER_FIRST,
@@ -537,6 +539,14 @@ object PlaybackPreferencesStore {
     fun setUpdaterRepoSlug(slug: String) {
         val cleaned = slug.trim().ifBlank { "cadence-audio/cadence" }
         _state.update { it.copy(updaterRepoSlug = cleaned) }
+    }
+
+    fun setLastFmScrobblingEnabled(enabled: Boolean) {
+        _state.update { it.copy(lastFmScrobblingEnabled = enabled) }
+    }
+
+    fun setYtMusicSyncEnabled(enabled: Boolean) {
+        _state.update { it.copy(ytMusicSyncEnabled = enabled) }
     }
 
     fun setAllowServerTranscoding(enabled: Boolean) {
