@@ -206,25 +206,18 @@ fun FullPlayerOverlay(
     val isMetadataOnly = track.isMetadataOnly
     val lyricsMotion = remember(reducedMotion) { LyricsMotionSpec.fromReducedMotion(reducedMotion) }
 
-    val baseSurface = MaterialTheme.colorScheme.surface
     val surfaceLow = MaterialTheme.colorScheme.surfaceContainerLow
-    val animatedTint by animateColorAsState(
-        targetValue = lerp(baseSurface, accentColor, 0.32f),
-        animationSpec = tween(durationMillis = lyricsMotion.screenTransitionMs),
-        label = "playerTint",
+    val artworkPalette = rememberArtworkPalette(
+        artworkRes = track.artworkRes,
+        artworkUrl = track.artworkUrl,
+        fallbackColor = accentColor,
+        reducedMotion = reducedMotion,
     )
-    val dockColor = lerp(surfaceLow, animatedTint, 0.35f)
+    val dockColor = lerp(surfaceLow, artworkPalette.secondaryTint, 0.34f).copy(alpha = 0.88f)
     val buttonTint = MaterialTheme.colorScheme.primary
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(animatedTint, baseSurface),
-                ),
-            ),
-    ) {
+    Box(modifier = modifier.fillMaxSize()) {
+        DynamicArtworkBackdrop(palette = artworkPalette)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -483,6 +476,7 @@ fun FullPlayerOverlay(
                             onTogglePlayPause = onTogglePlayPause,
                             onSkipPrevious = onPrevious,
                             onSkipNext = onNext,
+                            ambientBackdropActive = true,
                         )
                     }
                 } else {

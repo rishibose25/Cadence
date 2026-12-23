@@ -363,9 +363,14 @@ fun CadenceAppShell(
                         track = current,
                         isPlaying = uiState.isPlaying,
                         progressSeconds = uiState.progressSeconds,
+                        isLiked = current.id in uiState.likedTrackIds,
                         onExpand = { viewModel.expandFullPlayer() },
                         onTogglePlayPause = { viewModel.togglePlayPause() },
                         onNext = { viewModel.skipNext() },
+                        onPrevious = { viewModel.skipPrevious() },
+                        onToggleLike = { viewModel.toggleLike(current.id) },
+                        accentColor = uiState.playerAccentColor,
+                        reducedMotion = reducedMotion,
                     )
                 }
             },

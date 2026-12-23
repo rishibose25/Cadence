@@ -56,8 +56,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
@@ -159,6 +162,7 @@ fun SyncedLyricsStage(
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
     modifier: Modifier = Modifier,
+    ambientBackdropActive: Boolean = false,
 ) {
     val motion = remember(reducedMotion) { LyricsMotionSpec.fromReducedMotion(reducedMotion) }
     var autoFollow by remember(track.id) { mutableStateOf(true) }
@@ -332,6 +336,26 @@ fun SyncedLyricsStage(
                             state = listState,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .then(
+                                    if (ambientBackdropActive) {
+                                        Modifier
+                                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                            .drawWithContent {
+                                                drawContent()
+                                                drawRect(
+                                                    brush = Brush.verticalGradient(
+                                                        0.0f to Color.Transparent,
+                                                        0.12f to Color.Black,
+                                                        0.88f to Color.Black,
+                                                        1.0f to Color.Transparent,
+                                                    ),
+                                                    blendMode = BlendMode.DstIn,
+                                                )
+                                            }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .testTag("lyrics_stage_list"),
                             contentPadding = PaddingValues(
                                 top = if (lyricsDocument.isSynced) verticalCenterPadding else 20.dp,
@@ -462,29 +486,31 @@ fun SyncedLyricsStage(
                             }
                         }
 
-                        // Top & bottom atmospheric focus scrims
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(edgeFadeHeight)
-                                .align(Alignment.TopCenter)
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(bgColor, bgColor.copy(alpha = 0f)),
+                        if (!ambientBackdropActive) {
+                            // Top & bottom atmospheric focus scrims for flat opaque backgrounds
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(edgeFadeHeight)
+                                    .align(Alignment.TopCenter)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(bgColor, bgColor.copy(alpha = 0f)),
+                                        ),
                                     ),
-                                ),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(edgeFadeHeight)
-                                .align(Alignment.BottomCenter)
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(bgColor.copy(alpha = 0f), bgColor),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(edgeFadeHeight)
+                                    .align(Alignment.BottomCenter)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(bgColor.copy(alpha = 0f), bgColor),
+                                        ),
                                     ),
-                                ),
-                        )
+                            )
+                        }
 
                         // Floating resume-sync pill when user scrolls manually
                         androidx.compose.animation.AnimatedVisibility(

@@ -35,6 +35,8 @@
     <string name="cd_previous">Previous track</string>
     <string name="cd_next">Next track</string>
     <string name="cd_like">Toggle favorite</string>
+    <string name="mini_player_liked_state">Favorited</string>
+    <string name="mini_player_not_liked_state">Not favorited</string>
     <string name="cd_repeat">Cycle repeat mode</string>
     <string name="cd_queue">Open playback queue</string>
     <string name="cd_more_options">More options</string>
