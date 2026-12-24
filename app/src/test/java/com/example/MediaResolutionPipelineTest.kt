@@ -181,7 +181,7 @@ class MediaResolutionPipelineTest {
         val resolver = newResolver(api)
         val ytState = resolver.resolveTyped(
             trackId = "ytm:song_001",
-            excludedResolvers = setOf(StreamResolver.RESOLVER_YTDLP),
+            excludedResolvers = setOf(StreamResolver.RESOLVER_INNERTUBE, StreamResolver.RESOLVER_YTDLP),
         )
         assertTrue(ytState is MediaResolutionState.UnsupportedSource)
         assertEquals(0, api.resolveCallCount)
@@ -557,7 +557,7 @@ class MediaResolutionPipelineTest {
         mode = PlaybackResolutionStatusDto.UNSUPPORTED_SOURCE
         val unsupportedState = resolver.resolveTyped(
             trackId = "ytm:state_unsupported",
-            excludedResolvers = setOf(StreamResolver.RESOLVER_YTDLP),
+            excludedResolvers = setOf(StreamResolver.RESOLVER_INNERTUBE, StreamResolver.RESOLVER_YTDLP),
         )
         assertTrue(unsupportedState is MediaResolutionState.UnsupportedSource)
         assertTrue(PlaybackErrorMapper.fromResolutionState(unsupportedState) is PlaybackError.UnsupportedSource)
@@ -647,6 +647,43 @@ class MediaResolutionPipelineTest {
             authorization: String?,
             requestId: String,
         ): com.example.data.contract.YtdlpEpisodeListResponseDto = error("Unused")
+        override suspend fun searchInnerTube(
+            query: String,
+            kind: String,
+            limit: Int,
+            sort: String,
+            authorization: String?,
+            requestId: String,
+        ): com.example.data.contract.YtdlpSearchResponseDto = error("Unused")
+        override suspend fun getInnerTubeQuickPicks(
+            limit: Int,
+            authorization: String?,
+            requestId: String,
+        ): com.example.data.contract.YtdlpSearchResponseDto = error("Unused")
+        override suspend fun getInnerTubeRadioQueue(
+            videoId: String,
+            limit: Int,
+            authorization: String?,
+            requestId: String,
+        ): com.example.data.contract.YtdlpSearchResponseDto = error("Unused")
+        override suspend fun resolveInnerTubeMetadata(
+            videoId: String,
+            metadataOnly: Boolean,
+            kind: String,
+            quality: String,
+            acceptCodecs: String?,
+            authorization: String?,
+            requestId: String,
+        ): com.example.data.contract.YtdlpResolvedStreamDto = error("Unused")
+        override suspend fun probeInnerTubeStream(
+            videoId: String,
+            kind: String,
+            quality: String,
+            acceptCodecs: String?,
+            rangeHeader: String?,
+            authorization: String?,
+            requestId: String,
+        ): retrofit2.Response<Unit> = error("Unused")
         override suspend fun refreshPlayback(
             request: PlaybackRefreshRequestDto,
             authorization: String?,

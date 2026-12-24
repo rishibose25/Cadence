@@ -9,7 +9,7 @@
     <string name="tab_albums">Albums</string>
     <string name="tab_featured">Featured</string>
     <string name="tab_podcasts">Podcasts</string>
-    <string name="tab_ytdlp">YouTube</string>
+    <string name="tab_ytdlp">Music</string>
 
     <!-- Sub-screen Tabs -->
     <string name="tab_other_versions">Other versions</string>
@@ -587,4 +587,26 @@
     <string name="studio_crossfade_reset">Reset Studio defaults</string>
     <string name="cd_studio_crossfade_icon">Studio crossfade settings</string>
     <string name="cd_studio_crossfade_spatial_icon">Spatial audio routing status</string>
+
+    <!-- Queue & Video Player -->
+    <string name="queue_now_playing">Now playing</string>
+    <string name="queue_up_next_header">Up next</string>
+    <string name="queue_up_next_empty">No tracks queued</string>
+    <string name="queue_up_next_summary_fmt">%1$d tracks · %2$s</string>
+    <string name="cd_drag_to_reorder">Drag to reorder track</string>
+    <string name="youtube_video_error_title">Video unavailable</string>
+    <string name="youtube_video_foreground_notice">Video playback pauses in the background</string>
+
+    <!-- InnerTube Discovery & Server Settings -->
+    <string name="search_suggestions_heading">Suggestions</string>
+    <string name="search_empty_try_music">Try Music tab</string>
+    <string name="search_empty_detail">No matches in this tab yet. Try searching on Music or retry your connection.</string>
+    <string name="setting_direct_innertube_title">Prefer direct InnerTube</string>
+    <string name="setting_direct_innertube_desc">Search, browse, and stream unencrypted audio directly from YouTube Music without requiring a self-hosted server.</string>
+    <string name="setting_backend_url_title">Optional server URL</string>
+    <string name="setting_backend_url_desc">Self-hosted Cadence backend used as fallback or for server-side resolution. Leave empty or use defaults for direct-only mode.</string>
+    <string name="setting_backend_url_hint">https://your-server.example.com</string>
+    <string name="action_save_url">Save</string>
+    <string name="action_reset_url">Reset</string>
+    <string name="action_test_connection">Test</string>
 </resources>

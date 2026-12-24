@@ -50,8 +50,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1081,11 +1081,11 @@ private fun ToneAndPodcastSection(
     )
 
     val effectsContext = LocalContext.current
-    val studioSettings by StudioCrossfadeSettingsStore.state.collectAsState()
+    val studioSettings by StudioCrossfadeSettingsStore.state.collectAsStateWithLifecycle()
     val spatialMonitor = remember(effectsContext) {
         SpatializerMonitor(effectsContext)
     }
-    val spatialDecision by spatialMonitor.decision.collectAsState()
+    val spatialDecision by spatialMonitor.decision.collectAsStateWithLifecycle()
     DisposableEffect(spatialMonitor) {
         spatialMonitor.startListening()
         onDispose { spatialMonitor.close() }

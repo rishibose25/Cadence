@@ -442,6 +442,35 @@ data class YtdlpHealthBlockDto(
 )
 
 @Serializable
+data class InnerTubeHealthBlockDto(
+    val enabled: Boolean = true,
+    @SerialName("library_available")
+    val libraryAvailable: Boolean = false,
+    val version: String? = null,
+    @SerialName("client_name")
+    val clientName: String = "WEB_REMIX",
+    @SerialName("player_client_name")
+    val playerClientName: String = "WEB_REMIX",
+    @SerialName("fallback_to_ytdlp")
+    val fallbackToYtdlp: Boolean = true,
+    @SerialName("total_calls")
+    val totalCalls: Int = 0,
+    @SerialName("cache_hits")
+    val cacheHits: Int = 0,
+    @SerialName("singleflight_hits")
+    val singleflightHits: Int = 0,
+    val timeouts: Int = 0,
+    val errors: Int = 0,
+    @SerialName("cipher_protected_count")
+    val cipherProtectedCount: Int = 0,
+    @SerialName("last_search_at")
+    val lastSearchAt: String? = null,
+    @SerialName("last_resolve_at")
+    val lastResolveAt: String? = null,
+    val cache: Map<String, Int> = emptyMap(),
+)
+
+@Serializable
 data class HealthResponseDto(
     val status: String,
     val service: String,
@@ -457,6 +486,7 @@ data class HealthResponseDto(
     @SerialName("data_api")
     val dataApi: DataApiHealthDto? = null,
     val ytdlp: YtdlpHealthBlockDto? = null,
+    val innertube: InnerTubeHealthBlockDto? = null,
 )
 
 @Serializable

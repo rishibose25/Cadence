@@ -955,6 +955,10 @@ fun CadenceAppShell(
                             onDjDurationChange = viewModel::setDjTransitionDurationSeconds,
                             onToggleDjBpmAware = viewModel::setDjBpmAwareEnabled,
                             onResetDjMode = viewModel::resetDjMode,
+                            onTogglePreferDirectInnerTube = viewModel::setPreferDirectInnerTube,
+                            onSaveBackendBaseUrl = viewModel::saveBackendBaseUrl,
+                            onResetBackendBaseUrl = viewModel::resetBackendBaseUrl,
+                            onTestBackendConnection = viewModel::testBackendConnection,
                         )
                     }
 

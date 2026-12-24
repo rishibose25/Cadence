@@ -191,6 +191,7 @@ class Phase7PlaylistAndMatcherTest {
         )
 
         val fakeCatalog = CatalogRepository(
+            preferDirectInnerTubeProvider = { false },
             serviceProvider = { FakeSearchApiService() },
         )
         val matcher = ImportMatcher(
@@ -395,6 +396,11 @@ class Phase7PlaylistAndMatcherTest {
         override suspend fun resolveYtdlpMetadata(videoId: String, metadataOnly: Boolean, kind: String, quality: String, acceptCodecs: String?, authorization: String?, requestId: String): com.example.data.contract.YtdlpResolvedStreamDto = error("Unused")
         override suspend fun probeYtdlpStream(videoId: String, kind: String, quality: String, acceptCodecs: String?, rangeHeader: String?, authorization: String?, requestId: String): retrofit2.Response<Unit> = error("Unused")
         override suspend fun getYtdlpPodcastEpisodes(playlistId: String, limit: Int, authorization: String?, requestId: String): com.example.data.contract.YtdlpEpisodeListResponseDto = error("Unused")
+        override suspend fun searchInnerTube(query: String, kind: String, limit: Int, sort: String, authorization: String?, requestId: String): com.example.data.contract.YtdlpSearchResponseDto = error("Unused")
+        override suspend fun getInnerTubeQuickPicks(limit: Int, authorization: String?, requestId: String): com.example.data.contract.YtdlpSearchResponseDto = error("Unused")
+        override suspend fun getInnerTubeRadioQueue(videoId: String, limit: Int, authorization: String?, requestId: String): com.example.data.contract.YtdlpSearchResponseDto = error("Unused")
+        override suspend fun resolveInnerTubeMetadata(videoId: String, metadataOnly: Boolean, kind: String, quality: String, acceptCodecs: String?, authorization: String?, requestId: String): com.example.data.contract.YtdlpResolvedStreamDto = error("Unused")
+        override suspend fun probeInnerTubeStream(videoId: String, kind: String, quality: String, acceptCodecs: String?, rangeHeader: String?, authorization: String?, requestId: String): retrofit2.Response<Unit> = error("Unused")
 
         override suspend fun resolvePlayback(
             request: PlaybackResolutionRequestDto,

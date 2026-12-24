@@ -50,6 +50,7 @@ data class PersistedPreferencesSnapshot(
     val wifiStreamQuality: String = StreamQuality.HIGH.name,
     val mobileStreamQuality: String = StreamQuality.NORMAL.name,
     val backendBaseUrl: String = BuildConfig.BACKEND_BASE_URL,
+    val preferDirectInnerTube: Boolean = true,
     val songCacheMaxMb: Int = 512,
     val imageCacheMaxMb: Int = 128,
     val eqEnabled: Boolean = false,
@@ -180,7 +181,11 @@ class PreferencesRepository(private val context: Context) {
             isSearchHistoryPaused = prefs[Keys.SEARCH_HISTORY_PAUSED] ?: false,
             wifiStreamQuality = prefs[Keys.WIFI_QUALITY] ?: StreamQuality.HIGH.name,
             mobileStreamQuality = prefs[Keys.MOBILE_QUALITY] ?: StreamQuality.NORMAL.name,
-            backendBaseUrl = BuildConfig.BACKEND_BASE_URL,
+            backendBaseUrl = com.example.data.remote.BackendClientFactory.sanitizeStoredBaseUrl(
+                prefs[Keys.BACKEND_BASE_URL].orEmpty(),
+                BuildConfig.BACKEND_BASE_URL,
+            ),
+            preferDirectInnerTube = prefs[Keys.PREFER_DIRECT_INNERTUBE] ?: true,
             songCacheMaxMb = (prefs[Keys.SONG_CACHE_MAX_MB] ?: 512).coerceIn(128, 4096),
             imageCacheMaxMb = (prefs[Keys.IMAGE_CACHE_MAX_MB] ?: 128).coerceIn(32, 512),
             eqEnabled = prefs[Keys.EQ_ENABLED] ?: false,
@@ -267,6 +272,8 @@ class PreferencesRepository(private val context: Context) {
         PlaybackPreferencesStore.setYtMusicSyncEnabled(snapshot.ytMusicSyncEnabled)
         PlaybackPreferencesStore.setAllowServerTranscoding(snapshot.allowServerTranscoding)
         PlaybackPreferencesStore.setRustEngineForAllFormats(snapshot.rustEngineForAllFormats)
+        PlaybackPreferencesStore.setBackendBaseUrl(snapshot.backendBaseUrl)
+        PlaybackPreferencesStore.setPreferDirectInnerTube(snapshot.preferDirectInnerTube)
         val strategy = ResolutionStrategy.entries.firstOrNull {
             it.name == snapshot.resolutionStrategy || it.serializedName == snapshot.resolutionStrategy
         } ?: ResolutionStrategy.SERVER_FIRST
@@ -510,6 +517,18 @@ class PreferencesRepository(private val context: Context) {
         context.cadenceDataStore.edit { it[Keys.RESOLUTION_STRATEGY] = strategy.name }
     }
 
+    suspend fun setBackendBaseUrl(url: String) {
+        val sanitized = com.example.data.remote.BackendClientFactory.sanitizeStoredBaseUrl(
+            url,
+            BuildConfig.BACKEND_BASE_URL,
+        )
+        context.cadenceDataStore.edit { it[Keys.BACKEND_BASE_URL] = sanitized }
+    }
+
+    suspend fun setPreferDirectInnerTube(enabled: Boolean) {
+        context.cadenceDataStore.edit { it[Keys.PREFER_DIRECT_INNERTUBE] = enabled }
+    }
+
     private object Keys {
         val PODCASTS_TAB = booleanPreferencesKey("podcasts_tab_enabled")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color_enabled")
@@ -552,6 +571,8 @@ class PreferencesRepository(private val context: Context) {
         val ALLOW_SERVER_TRANSCODING = booleanPreferencesKey("allow_server_transcoding")
         val RUST_ENGINE_ALL_FORMATS = booleanPreferencesKey("rust_engine_for_all_formats")
         val RESOLUTION_STRATEGY = stringPreferencesKey("resolution_strategy")
+        val BACKEND_BASE_URL = stringPreferencesKey("backend_base_url")
+        val PREFER_DIRECT_INNERTUBE = booleanPreferencesKey("prefer_direct_innertube")
         val EFFECTS_ENABLED = booleanPreferencesKey("dsp_effects_enabled")
         val AUTO_HEADROOM_ENABLED = booleanPreferencesKey("dsp_auto_headroom_enabled")
         val LIMITER_ENABLED = booleanPreferencesKey("dsp_limiter_enabled")

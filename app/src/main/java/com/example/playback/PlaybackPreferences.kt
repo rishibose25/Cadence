@@ -52,6 +52,8 @@ data class PlaybackPreferencesState(
     val ytMusicSyncEnabled: Boolean = false,
     val allowServerTranscoding: Boolean = false,
     val rustEngineForAllFormats: Boolean = false,
+    val preferInnerTubeResolver: Boolean = true,
+    val preferDirectInnerTube: Boolean = true,
     val resolutionStrategy: ResolutionStrategy = ResolutionStrategy.SERVER_FIRST,
 )
 
@@ -555,6 +557,22 @@ object PlaybackPreferencesStore {
 
     fun setRustEngineForAllFormats(enabled: Boolean) {
         _state.update { it.copy(rustEngineForAllFormats = enabled) }
+    }
+
+    fun setPreferInnerTubeResolver(enabled: Boolean) {
+        _state.update { it.copy(preferInnerTubeResolver = enabled) }
+    }
+
+    fun setPreferDirectInnerTube(enabled: Boolean) {
+        _state.update { it.copy(preferDirectInnerTube = enabled) }
+    }
+
+    fun setBackendBaseUrl(url: String) {
+        val sanitized = com.example.data.remote.BackendClientFactory.sanitizeStoredBaseUrl(
+            url,
+            com.example.BuildConfig.BACKEND_BASE_URL,
+        )
+        _state.update { it.copy(backendBaseUrl = sanitized) }
     }
 
     fun setResolutionStrategy(strategy: ResolutionStrategy) {

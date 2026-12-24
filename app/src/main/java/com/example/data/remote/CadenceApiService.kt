@@ -170,4 +170,53 @@ interface CadenceApiService {
         @Header("Authorization") authorization: String? = null,
         @Header("X-Request-Id") requestId: String = "android",
     ): YtdlpEpisodeListResponseDto
+
+    // ===== InnerTube endpoints (tombulled/innertube backend) =====
+
+    @GET("v1/innertube/search")
+    suspend fun searchInnerTube(
+        @Query("q") query: String,
+        @Query("kind") kind: String = "all",
+        @Query("limit") limit: Int = 20,
+        @Query("sort") sort: String = "relevance",
+        @Header("Authorization") authorization: String? = null,
+        @Header("X-Request-Id") requestId: String = "android",
+    ): YtdlpSearchResponseDto
+
+    @GET("v1/innertube/quick-picks")
+    suspend fun getInnerTubeQuickPicks(
+        @Query("limit") limit: Int = 16,
+        @Header("Authorization") authorization: String? = null,
+        @Header("X-Request-Id") requestId: String = "android",
+    ): YtdlpSearchResponseDto
+
+    @GET("v1/innertube/radio/{video_id}")
+    suspend fun getInnerTubeRadioQueue(
+        @Path("video_id") videoId: String,
+        @Query("limit") limit: Int = 25,
+        @Header("Authorization") authorization: String? = null,
+        @Header("X-Request-Id") requestId: String = "android",
+    ): YtdlpSearchResponseDto
+
+    @GET("v1/innertube/stream/{video_id}")
+    suspend fun resolveInnerTubeMetadata(
+        @Path("video_id") videoId: String,
+        @Query("metadata_only") metadataOnly: Boolean = true,
+        @Query("kind") kind: String = "music",
+        @Query("quality") quality: String = "high",
+        @Query("accept_codecs") acceptCodecs: String? = null,
+        @Header("Authorization") authorization: String? = null,
+        @Header("X-Request-Id") requestId: String = "android",
+    ): YtdlpResolvedStreamDto
+
+    @HEAD("v1/innertube/stream/{video_id}")
+    suspend fun probeInnerTubeStream(
+        @Path("video_id") videoId: String,
+        @Query("kind") kind: String = "music",
+        @Query("quality") quality: String = "high",
+        @Query("accept_codecs") acceptCodecs: String? = null,
+        @Header("Range") rangeHeader: String? = null,
+        @Header("Authorization") authorization: String? = null,
+        @Header("X-Request-Id") requestId: String = "android",
+    ): retrofit2.Response<Unit>
 }

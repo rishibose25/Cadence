@@ -11,6 +11,11 @@ try:
 except ImportError:
     YtdlpHealthBlock = None  # type: ignore[misc,assignment]
 
+try:
+    from app.schemas.innertube import InnerTubeHealthBlock
+except ImportError:
+    InnerTubeHealthBlock = None  # type: ignore[misc,assignment]
+
 CONTRACT_VERSION = "1.0.0"
 
 
@@ -261,6 +266,7 @@ class HealthResponse(BaseModel):
     redis_configured: bool
     data_api: DataApiHealthStatus | None = None
     ytdlp: YtdlpHealthBlock | None = None
+    innertube: InnerTubeHealthBlock | None = None
 
 
 class PodcastEpisodeItem(BaseModel):

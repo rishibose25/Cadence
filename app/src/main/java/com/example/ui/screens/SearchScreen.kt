@@ -91,8 +91,14 @@ fun SearchScreen(
     onToggleYtdlpDownload: (UiYtdlpSearchItem) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    // Music-only policy: Songs, Albums, Artists, Playlists only (no Videos tab).
+    // Unified Music tab (all InnerTube results) followed by Songs, Albums, Artists, Playlists.
     val categoryTabs = listOf(
+        SideTabItem(
+            id = SearchCategory.YTDLP,
+            label = stringResource(R.string.tab_ytdlp),
+            icon = Icons.Rounded.MusicNote,
+            testTag = "search_tab_ytdlp",
+        ),
         SideTabItem(
             id = SearchCategory.SONGS,
             label = stringResource(R.string.tab_songs),
@@ -116,12 +122,6 @@ fun SearchScreen(
             label = stringResource(R.string.tab_playlists),
             icon = Icons.Rounded.PlaylistPlay,
             testTag = "search_tab_playlists",
-        ),
-        SideTabItem(
-            id = SearchCategory.YTDLP,
-            label = stringResource(R.string.tab_ytdlp),
-            icon = Icons.Rounded.MusicNote,
-            testTag = "search_tab_ytdlp",
         ),
     )
 
@@ -214,7 +214,13 @@ fun SearchScreen(
             }
         }
 
-        if (uiState.searchStatus is CatalogSyncStatus.Loading) {
+        val activeSearchStatus = if (uiState.searchCategory == SearchCategory.YTDLP) {
+            uiState.searchYtdlpStatus
+        } else {
+            uiState.searchStatus
+        }
+
+        if (activeSearchStatus is CatalogSyncStatus.Loading) {
             LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.primary,
@@ -235,9 +241,9 @@ fun SearchScreen(
                 contentPadding = PaddingValues(end = 16.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (q.isNotEmpty() && uiState.searchStatus !is CatalogSyncStatus.Idle) {
+                if (q.isNotEmpty() && activeSearchStatus !is CatalogSyncStatus.Idle) {
                     item {
-                        when (val status = uiState.searchStatus) {
+                        when (val status = activeSearchStatus) {
                             CatalogSyncStatus.Loading -> {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
@@ -291,7 +297,9 @@ fun SearchScreen(
                                             color = MaterialTheme.colorScheme.onSurface,
                                         )
                                         Text(
-                                            text = stringResource(R.string.search_status_offline_detail),
+                                            text = status.reason.takeIf {
+                                                uiState.searchCategory == SearchCategory.YTDLP && it.isNotBlank()
+                                            } ?: stringResource(R.string.search_status_offline_detail),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -309,6 +317,35 @@ fun SearchScreen(
                                 }
                             }
                             CatalogSyncStatus.Idle -> Unit
+                        }
+                    }
+                }
+
+                if (q.isNotEmpty() && uiState.searchSuggestions.isNotEmpty()) {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.search_suggestions_heading),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                uiState.searchSuggestions.forEach { suggestion ->
+                                    AssistChip(
+                                        onClick = { onSubmitQuery(suggestion) },
+                                        label = { Text(suggestion, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        modifier = Modifier.testTag("search_suggestion_chip"),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -386,8 +423,14 @@ fun SearchScreen(
 
                 when (uiState.searchCategory) {
                     SearchCategory.SONGS -> {
-                        if (filteredTracks.isEmpty()) {
-                            item { EmptySearchState() }
+                        if (filteredTracks.isEmpty() && activeSearchStatus !is CatalogSyncStatus.Loading) {
+                            item {
+                                EmptySearchState(
+                                    showTryMusicAction = true,
+                                    onTryMusic = { onSelectCategory(SearchCategory.YTDLP) },
+                                    onRetry = onRetrySearch,
+                                )
+                            }
                         } else {
                             items(filteredTracks, key = { it.id }) { track ->
                                 TrackRowItem(
@@ -407,8 +450,14 @@ fun SearchScreen(
                     }
 
                     SearchCategory.ALBUMS -> {
-                        if (filteredAlbums.isEmpty()) {
-                            item { EmptySearchState() }
+                        if (filteredAlbums.isEmpty() && activeSearchStatus !is CatalogSyncStatus.Loading) {
+                            item {
+                                EmptySearchState(
+                                    showTryMusicAction = true,
+                                    onTryMusic = { onSelectCategory(SearchCategory.YTDLP) },
+                                    onRetry = onRetrySearch,
+                                )
+                            }
                         } else {
                             items(filteredAlbums, key = { it.id }) { album ->
                                 Row(
@@ -441,8 +490,14 @@ fun SearchScreen(
                     }
 
                     SearchCategory.ARTISTS -> {
-                        if (filteredArtists.isEmpty()) {
-                            item { EmptySearchState() }
+                        if (filteredArtists.isEmpty() && activeSearchStatus !is CatalogSyncStatus.Loading) {
+                            item {
+                                EmptySearchState(
+                                    showTryMusicAction = true,
+                                    onTryMusic = { onSelectCategory(SearchCategory.YTDLP) },
+                                    onRetry = onRetrySearch,
+                                )
+                            }
                         } else {
                             items(filteredArtists, key = { it.id }) { artist ->
                                 Row(
@@ -475,8 +530,14 @@ fun SearchScreen(
                     }
 
                     SearchCategory.PLAYLISTS -> {
-                        if (filteredPlaylists.isEmpty()) {
-                            item { EmptySearchState() }
+                        if (filteredPlaylists.isEmpty() && activeSearchStatus !is CatalogSyncStatus.Loading) {
+                            item {
+                                EmptySearchState(
+                                    showTryMusicAction = true,
+                                    onTryMusic = { onSelectCategory(SearchCategory.YTDLP) },
+                                    onRetry = onRetrySearch,
+                                )
+                            }
                         } else {
                             items(filteredPlaylists, key = { it.id }) { playlist ->
                                 Row(
@@ -500,7 +561,11 @@ fun SearchScreen(
                                     Column {
                                         Text(text = playlist.title, style = MaterialTheme.typography.titleMedium)
                                         Text(
-                                            text = stringResource(R.string.track_count_label, playlist.tracks.size),
+                                            text = if (playlist.tracks.isNotEmpty()) {
+                                                stringResource(R.string.track_count_label, playlist.tracks.size)
+                                            } else {
+                                                playlist.subtitle
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -512,7 +577,13 @@ fun SearchScreen(
 
                     SearchCategory.YTDLP -> {
                         if (ytdlpItems.isEmpty() && ytdlpStatus !is CatalogSyncStatus.Loading) {
-                            item { EmptySearchState() }
+                            item {
+                                EmptySearchState(
+                                    showTryMusicAction = false,
+                                    onTryMusic = {},
+                                    onRetry = onRetrySearch,
+                                )
+                            }
                         } else {
                             items(ytdlpItems, key = { it.id }) { ytdlpItem ->
                                 when (ytdlpItem.resultType) {
@@ -526,7 +597,8 @@ fun SearchScreen(
                                     else -> {
                                         YtdlpSearchResultItem(
                                             item = ytdlpItem,
-                                            isCurrent = ytdlpItem.id == uiState.currentTrack?.id?.removePrefix("yt:"),
+                                            isCurrent = ytdlpItem.id.removePrefix("yt:").removePrefix("ytm:") ==
+                                                uiState.currentTrack?.id?.removePrefix("yt:")?.removePrefix("ytm:"),
                                             isDownloaded = ytdlpItem.id in uiState.downloadedTrackIds,
                                             downloadProgressPercent = uiState.downloadProgressByTrackId[ytdlpItem.id],
                                             onClick = { onPlayYtdlpTrack(ytdlpItem) },
@@ -670,7 +742,11 @@ private fun YtdlpSearchResultItem(
 }
 
 @Composable
-private fun EmptySearchState() {
+private fun EmptySearchState(
+    showTryMusicAction: Boolean = false,
+    onTryMusic: () -> Unit = {},
+    onRetry: () -> Unit = {},
+) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -680,17 +756,33 @@ private fun EmptySearchState() {
     ) {
         Column(
             modifier = Modifier.padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = stringResource(R.string.empty_search_title),
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
-                text = stringResource(R.string.search_no_results),
+                text = stringResource(R.string.search_empty_detail),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (showTryMusicAction) {
+                    TextButton(
+                        onClick = onTryMusic,
+                        modifier = Modifier.testTag("search_empty_try_music"),
+                    ) {
+                        Text(stringResource(R.string.search_empty_try_music))
+                    }
+                }
+                TextButton(
+                    onClick = onRetry,
+                    modifier = Modifier.testTag("search_empty_retry"),
+                ) {
+                    Text(stringResource(R.string.action_retry))
+                }
+            }
         }
     }
 }

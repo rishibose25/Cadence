@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -67,6 +68,18 @@ class Settings(BaseSettings):
     # stream/episodes). 0 disables. Default generous for single-user self-hosting
     # (Media3 Range streaming bursts); protects worker pool from runaway clients.
     ytdlp_rate_limit_per_minute: int = Field(default=120, ge=0, le=100000)
+
+    # InnerTube backend settings (tombulled/innertube)
+    innertube_enabled: bool = True
+    innertube_client_name: str = "WEB_REMIX"
+    innertube_player_client_name: str = "WEB_REMIX"
+    innertube_client_version: str | None = None
+    innertube_locale: str = "en"
+    innertube_search_ttl_s: int = Field(default=180, ge=30, le=3600)
+    innertube_resolved_ttl_s: int = Field(default=18000, ge=60, le=86400)
+    innertube_cache_margin_s: int = Field(default=300, ge=60, le=3600)
+    innertube_timeout_s: float = Field(default=12.0, ge=3.0, le=60.0)
+    innertube_fallback_to_ytdlp: bool = True
 
     def allowed_licensed_hosts(self) -> frozenset[str]:
         return frozenset(

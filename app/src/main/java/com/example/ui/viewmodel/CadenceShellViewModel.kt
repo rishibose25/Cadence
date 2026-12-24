@@ -189,8 +189,10 @@ private data class LocalShellState(
     val searchYtdlpItems: List<UiYtdlpSearchItem> = emptyList(),
     val searchYtdlpStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val searchStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
+    val searchSuggestions: List<String> = emptyList(),
     val searchHistory: List<String> = listOf("Midnight Echo", "Nadia Thorne", "Abyssal"),
     val isSearchHistoryPaused: Boolean = false,
+    val backendConnectionStatus: String? = null,
     val rustBridgeResult: NativeBridgeResult = RustCoreBridge.helloRustCore("Cadence Shell"),
     val cacheStats: CacheStatsSnapshot = CacheStatsSnapshot(),
     val databaseStats: DatabaseStatsSnapshot = DatabaseStatsSnapshot(),
@@ -275,6 +277,9 @@ data class CadenceShellUiState(
     val isBluetoothOutputActive: Boolean = false,
     val allowServerTranscoding: Boolean = false,
     val rustEngineForAllFormats: Boolean = false,
+    val preferDirectInnerTube: Boolean = true,
+    val backendBaseUrl: String = com.example.BuildConfig.BACKEND_BASE_URL,
+    val backendConnectionStatus: String? = null,
     val resolutionStrategy: ResolutionStrategy = ResolutionStrategy.SERVER_FIRST,
     val dspSettings: DspSettings = DspSettings(),
     val effectsProfiles: com.example.playback.AudioEffectsProfileState = com.example.playback.AudioEffectsProfileState(),
@@ -318,6 +323,7 @@ data class CadenceShellUiState(
     val searchYtdlpItems: List<UiYtdlpSearchItem> = emptyList(),
     val searchYtdlpStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val searchStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
+    val searchSuggestions: List<String> = emptyList(),
     val searchHistory: List<String> = listOf("Midnight Echo", "Nadia Thorne", "Abyssal"),
     val isSearchHistoryPaused: Boolean = false,
     val rustBridgeResult: NativeBridgeResult = RustCoreBridge.helloRustCore("Cadence Shell"),
@@ -391,6 +397,7 @@ class CadenceShellViewModel(
 
     private val hardwareCapabilities = AudioOutputCapabilities.inspect(application)
     private var searchDebounceJob: Job? = null
+    private var suggestionsDebounceJob: Job? = null
     private var podcastSearchJob: Job? = null
     private var lyricsJob: Job? = null
     private var lastPaletteArtworkRes: Int? = null
@@ -537,6 +544,9 @@ class CadenceShellViewModel(
             isBluetoothOutputActive = serviceMeta.isBluetoothOutputActive,
             allowServerTranscoding = prefs.allowServerTranscoding,
             rustEngineForAllFormats = prefs.rustEngineForAllFormats,
+            preferDirectInnerTube = prefs.preferDirectInnerTube,
+            backendBaseUrl = prefs.backendBaseUrl,
+            backendConnectionStatus = shell.backendConnectionStatus,
             resolutionStrategy = prefs.resolutionStrategy,
             dspSettings = prefs.dsp,
             effectsProfiles = prefs.effectsProfiles,
@@ -570,6 +580,7 @@ class CadenceShellViewModel(
             searchYtdlpItems = shell.searchYtdlpItems,
             searchYtdlpStatus = shell.searchYtdlpStatus,
             searchStatus = shell.searchStatus,
+            searchSuggestions = shell.searchSuggestions,
             searchHistory = shell.searchHistory,
             isSearchHistoryPaused = shell.isSearchHistoryPaused,
             rustBridgeResult = shell.rustBridgeResult,
@@ -1297,6 +1308,55 @@ class CadenceShellViewModel(
         viewModelScope.launch { preferencesRepo.setResolutionStrategy(strategy) }
     }
 
+    fun setPreferDirectInnerTube(enabled: Boolean) {
+        PlaybackPreferencesStore.setPreferDirectInnerTube(enabled)
+        viewModelScope.launch { preferencesRepo.setPreferDirectInnerTube(enabled) }
+    }
+
+    fun saveBackendBaseUrl(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (com.example.data.remote.BackendClientFactory.isDisallowedDirectYouTubeApiUrl(trimmed)) {
+            localState.update {
+                it.copy(backendConnectionStatus = "Use a self-hosted backend URL (not youtube.com).")
+            }
+            return
+        }
+        val sanitized = com.example.data.remote.BackendClientFactory.sanitizeStoredBaseUrl(
+            trimmed,
+            com.example.BuildConfig.BACKEND_BASE_URL,
+        )
+        PlaybackPreferencesStore.setBackendBaseUrl(sanitized)
+        viewModelScope.launch { preferencesRepo.setBackendBaseUrl(sanitized) }
+        localState.update { it.copy(backendConnectionStatus = "Saved: $sanitized") }
+    }
+
+    fun resetBackendBaseUrl() {
+        val defaultUrl = com.example.BuildConfig.BACKEND_BASE_URL
+        PlaybackPreferencesStore.setBackendBaseUrl(defaultUrl)
+        viewModelScope.launch { preferencesRepo.setBackendBaseUrl(defaultUrl) }
+        localState.update { it.copy(backendConnectionStatus = "Reset to default: $defaultUrl") }
+    }
+
+    fun testBackendConnection() {
+        val url = PlaybackPreferencesStore.state.value.backendBaseUrl
+        localState.update { it.copy(backendConnectionStatus = "Testing $url…") }
+        viewModelScope.launch {
+            val result = catalogRepository.checkHealth(url)
+            val statusMessage = result.fold(
+                onSuccess = { health ->
+                    val itInfo = health.innertube?.let {
+                        if (it.enabled) "InnerTube ${it.version ?: "on"}" else "InnerTube off"
+                    } ?: "InnerTube n/a"
+                    "Connected (${health.status} · $itInfo)"
+                },
+                onFailure = { err ->
+                    "Unreachable: ${err.message ?: "connection failed"}"
+                },
+            )
+            localState.update { it.copy(backendConnectionStatus = statusMessage) }
+        }
+    }
+
     fun setEffectsEnabled(enabled: Boolean) {
         PlaybackPreferencesStore.setEffectsEnabled(enabled)
         persistCurrentDsp()
@@ -1649,8 +1709,43 @@ class CadenceShellViewModel(
         if (playableTracks.isNotEmpty()) {
             localState.update { it.copy(fallbackQueue = playableTracks, fallbackTrackIndex = 0) }
             playbackConnection.playTracks(playableTracks, 0)
-        } else if (playlist.tracks.isNotEmpty()) {
+            return
+        }
+        if (playlist.tracks.isNotEmpty()) {
             notifyMetadataOnlyBlocked()
+            return
+        }
+        val prefs = PlaybackPreferencesStore.state.value
+        if (prefs.offlineModeEnabled) return
+        viewModelScope.launch {
+            catalogRepository.fetchPlaylistDetail(prefs.backendBaseUrl, playlist.id)
+                .onSuccess { hydrated ->
+                    val hydratedTracks = hydrated.tracks.filterNot { it.isMetadataOnly }
+                    if (hydratedTracks.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            libraryRepo.cacheCatalogTracks(hydratedTracks)
+                        }
+                        localState.update { state ->
+                            state.copy(
+                                fallbackQueue = hydratedTracks,
+                                fallbackTrackIndex = 0,
+                                searchPlaylists = state.searchPlaylists.map {
+                                    if (it.id == hydrated.id) hydrated else it
+                                },
+                            )
+                        }
+                        playbackConnection.playTracks(hydratedTracks, 0)
+                    } else {
+                        localState.update {
+                            it.copy(userNoticeMessage = "No playable tracks found in ${playlist.title}.")
+                        }
+                    }
+                }
+                .onFailure {
+                    localState.update {
+                        it.copy(userNoticeMessage = "Unable to load playlist ${playlist.title}.")
+                    }
+                }
         }
     }
 
@@ -1994,12 +2089,36 @@ class CadenceShellViewModel(
     }
 
     fun updateSearchQuery(query: String) {
-        localState.update { it.copy(searchQuery = query) }
+        localState.update {
+            it.copy(
+                searchQuery = query,
+                searchSuggestions = if (query.isBlank()) emptyList() else it.searchSuggestions,
+            )
+        }
+        triggerSearchSuggestions(query)
         val category = localState.value.searchCategory
         if (category == SearchCategory.YTDLP) {
             triggerYtdlpSearch(immediate = query.isBlank())
         } else {
             triggerSearch(immediate = query.isBlank())
+        }
+    }
+
+    private fun triggerSearchSuggestions(query: String) {
+        suggestionsDebounceJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2 || PlaybackPreferencesStore.state.value.offlineModeEnabled) {
+            localState.update { it.copy(searchSuggestions = emptyList()) }
+            return
+        }
+        suggestionsDebounceJob = viewModelScope.launch {
+            delay(220L)
+            catalogRepository.fetchSearchSuggestions(trimmed, limit = 8)
+                .onSuccess { suggestions ->
+                    if (localState.value.searchQuery.trim() == trimmed) {
+                        localState.update { it.copy(searchSuggestions = suggestions) }
+                    }
+                }
         }
     }
 
@@ -2028,6 +2147,7 @@ class CadenceShellViewModel(
             state.copy(
                 searchQuery = query,
                 searchHistory = updatedHistory,
+                searchSuggestions = emptyList(),
             )
         }
         if (trimmed.isNotEmpty() && !paused) {
@@ -2808,27 +2928,64 @@ class CadenceShellViewModel(
             val authorization = ytdlpToken?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 if (it.startsWith("Bearer ", ignoreCase = true)) it else "Bearer $it"
             }
-            val result = catalogRepository.searchYtdlp(
-                baseUrl = prefs.backendBaseUrl,
-                query = query,
-                kind = "all",
-                limit = 20,
-                sort = "relevance",
-                acceptCodecs = acceptCodecs,
-                authorizationHeader = authorization,
-            )
+            val result = if (prefs.preferInnerTubeResolver) {
+                val innerTubeResult = catalogRepository.searchInnerTube(
+                    baseUrl = prefs.backendBaseUrl,
+                    query = query,
+                    kind = "all",
+                    limit = 20,
+                    sort = "relevance",
+                    authorizationHeader = authorization,
+                )
+                if (innerTubeResult.isSuccess) {
+                    innerTubeResult
+                } else {
+                    catalogRepository.searchYtdlp(
+                        baseUrl = prefs.backendBaseUrl,
+                        query = query,
+                        kind = "all",
+                        limit = 20,
+                        sort = "relevance",
+                        acceptCodecs = acceptCodecs,
+                        authorizationHeader = authorization,
+                    )
+                }
+            } else {
+                catalogRepository.searchYtdlp(
+                    baseUrl = prefs.backendBaseUrl,
+                    query = query,
+                    kind = "all",
+                    limit = 20,
+                    sort = "relevance",
+                    acceptCodecs = acceptCodecs,
+                    authorizationHeader = authorization,
+                )
+            }
             localState.update { state ->
                 val failure = result.exceptionOrNull()
                 when {
                     result.isSuccess -> {
                         val response = result.getOrThrow()
-                        val items = response.items.map { dto ->
-                            val (kind, resultType) = when (dto.kind) {
-                                com.example.data.contract.StreamKindDto.MUSIC -> YtdlpItemKind.MUSIC to YtdlpResultType.SONG
-                                com.example.data.contract.StreamKindDto.PODCAST -> YtdlpItemKind.PODCAST to YtdlpResultType.PODCAST_EPISODE
+                        val items = response.items.mapNotNull { dto ->
+                            val (kind, resultType) = when {
+                                dto.playlistId != null && dto.videoId == null ->
+                                    YtdlpItemKind.MUSIC to YtdlpResultType.PLAYLIST
+                                dto.kind == com.example.data.contract.StreamKindDto.PODCAST ->
+                                    YtdlpItemKind.PODCAST to YtdlpResultType.PODCAST_EPISODE
+                                else ->
+                                    YtdlpItemKind.MUSIC to YtdlpResultType.SONG
                             }
-                            val idPrefix = if (dto.playlistId != null) "yt:playlist:" else "yt:"
-                            val id = "$idPrefix${dto.sourceId ?: dto.playlistId ?: ""}"
+                            val rawId = if (dto.playlistId != null && dto.videoId == null) {
+                                dto.playlistId
+                            } else {
+                                dto.videoId
+                            }
+                            if (rawId.isNullOrBlank()) return@mapNotNull null
+                            val id = if (resultType == YtdlpResultType.PLAYLIST) {
+                                "yt:playlist:$rawId"
+                            } else {
+                                "yt:$rawId"
+                            }
                             UiYtdlpSearchItem(
                                 id = id,
                                 title = dto.title,
@@ -2849,13 +3006,13 @@ class CadenceShellViewModel(
                     failure is retrofit2.HttpException -> {
                         state.copy(
                             searchYtdlpItems = emptyList(),
-                            searchYtdlpStatus = CatalogSyncStatus.OfflineFallback("yt-dlp search failed: HTTP ${failure.code()}"),
+                            searchYtdlpStatus = CatalogSyncStatus.OfflineFallback("Online search failed: HTTP ${failure.code()}"),
                         )
                     }
                     else -> {
                         state.copy(
                             searchYtdlpItems = emptyList(),
-                            searchYtdlpStatus = CatalogSyncStatus.OfflineFallback(failure?.message ?: "yt-dlp search failed"),
+                            searchYtdlpStatus = CatalogSyncStatus.OfflineFallback(failure?.message ?: "Online search failed"),
                         )
                     }
                 }
@@ -2876,7 +3033,7 @@ class CadenceShellViewModel(
                 diff.toMinutes() > 0 -> "${diff.toMinutes()}m ago"
                 else -> "Just now"
             }
-        } catch (e: Exception) {
+        } catch (_: java.time.format.DateTimeParseException) {
             null
         }
     }
@@ -3067,6 +3224,7 @@ class CadenceShellViewModel(
 
     override fun onCleared() {
         searchDebounceJob?.cancel()
+        suggestionsDebounceJob?.cancel()
         podcastSearchJob?.cancel()
         lyricsJob?.cancel()
         playbackConnection.disconnect()

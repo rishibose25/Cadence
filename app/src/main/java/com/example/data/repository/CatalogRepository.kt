@@ -25,6 +25,8 @@ import com.example.data.contract.YtdlpSearchResponseDto
 import com.example.data.fake.FakeCatalogRepository
 import com.example.data.remote.BackendClientFactory
 import com.example.data.remote.CadenceApiService
+import com.example.data.remote.DirectInnerTubeClient
+import com.example.data.remote.DirectInnerTubePlayerResult
 import com.example.data.remote.PodcastRssFeedClient
 import com.example.playback.AuthorizedPlaybackUriRegistry
 import com.example.playback.AuthorizedStreamDescriptor
@@ -39,6 +41,15 @@ import com.example.ui.model.UiPodcastEpisode
 import com.example.ui.model.UiPodcastShow
 import com.example.ui.model.UiTrack
 import com.example.ui.model.toUiTrack
+import kotlinx.coroutines.CancellationException
+
+private inline fun <T> suspendRunCatching(block: () -> T): Result<T> = try {
+    Result.success(block())
+} catch (ce: CancellationException) {
+    throw ce
+} catch (t: Throwable) {
+    Result.failure(t)
+}
 
 sealed interface CatalogSyncStatus {
     data object Idle : CatalogSyncStatus
@@ -74,6 +85,10 @@ data class ArtistDetailHydration(
  */
 class CatalogRepository(
     private val podcastRssClient: PodcastRssFeedClient? = PodcastRssFeedClient(),
+    private val directInnerTubeClient: DirectInnerTubeClient? = DirectInnerTubeClient(),
+    private val preferDirectInnerTubeProvider: () -> Boolean = {
+        com.example.playback.PlaybackPreferencesStore.state.value.preferDirectInnerTube
+    },
     private val serviceProvider: (String) -> CadenceApiService = { url ->
         BackendClientFactory.createApiService(baseUrl = url)
     },
@@ -86,7 +101,21 @@ class CatalogRepository(
         baseUrl: String,
         acceptCodecs: String? = null,
     ): Pair<List<UiTrack>, CatalogSyncStatus> {
-        val backendTracks = runCatching {
+        val direct = directInnerTubeClient
+        val directFirst = direct != null && preferDirectInnerTubeProvider()
+
+        suspend fun tryDirect(): Pair<List<UiTrack>, CatalogSyncStatus>? {
+            if (direct == null) return null
+            val res = direct.quickPickTracks(limit = 16)
+            val tracks = res.getOrNull().orEmpty()
+            return if (tracks.isNotEmpty()) {
+                tracks to CatalogSyncStatus.LiveBackend(DirectInnerTubeClient.RESOLVER_VERSION)
+            } else {
+                null
+            }
+        }
+
+        suspend fun tryBackend(): Pair<List<UiTrack>, CatalogSyncStatus>? = suspendRunCatching {
             val response = serviceProvider(baseUrl).getQuickPicks(limit = 16, acceptCodecs = acceptCodecs)
             val uiTracks = response.items
                 .filter { it.isAudioOnly }
@@ -97,10 +126,16 @@ class CatalogRepository(
                 null
             }
         }.getOrNull()
-        if (backendTracks != null) return backendTracks
+
+        val resolved = if (directFirst) {
+            tryDirect() ?: tryBackend()
+        } else {
+            tryBackend() ?: tryDirect()
+        }
+        if (resolved != null) return resolved
 
         return FakeCatalogRepository.tracks to CatalogSyncStatus.OfflineFallback(
-            "Hosted catalog backend unreachable; showing local sample tracks.",
+            "Live catalog unreachable; showing local sample tracks.",
         )
     }
 
@@ -108,7 +143,20 @@ class CatalogRepository(
         baseUrl: String,
         acceptCodecs: String? = null,
     ): Pair<List<UiFeaturedSection>, CatalogSyncStatus> {
-        val backendSections = runCatching {
+        val direct = directInnerTubeClient
+        val directFirst = direct != null && preferDirectInnerTubeProvider()
+
+        suspend fun tryDirect(): Pair<List<UiFeaturedSection>, CatalogSyncStatus>? {
+            if (direct == null) return null
+            val sections = direct.featuredSections(limitPerSection = 12).getOrNull().orEmpty()
+            return if (sections.isNotEmpty()) {
+                sections to CatalogSyncStatus.LiveBackend(DirectInnerTubeClient.RESOLVER_VERSION)
+            } else {
+                null
+            }
+        }
+
+        suspend fun tryBackend(): Pair<List<UiFeaturedSection>, CatalogSyncStatus>? = suspendRunCatching {
             val response = serviceProvider(baseUrl).getFeaturedCatalog(
                 limitPerSection = 12,
                 acceptCodecs = acceptCodecs,
@@ -148,10 +196,16 @@ class CatalogRepository(
                 null
             }
         }.getOrNull()
-        if (backendSections != null) return backendSections
+
+        val resolved = if (directFirst) {
+            tryDirect() ?: tryBackend()
+        } else {
+            tryBackend() ?: tryDirect()
+        }
+        if (resolved != null) return resolved
 
         return sampleFeaturedSections() to CatalogSyncStatus.OfflineFallback(
-            "Hosted catalog backend unreachable; showing local highlights.",
+            "Live catalog unreachable; showing local highlights.",
         )
     }
 
@@ -202,7 +256,13 @@ class CatalogRepository(
             SearchCategory.YTDLP -> "songs"
         }
 
-        val backendResult = runCatching {
+        val direct = directInnerTubeClient
+        val directFirst = direct != null && preferDirectInnerTubeProvider()
+
+        suspend fun tryDirect(): Result<SearchExecutionResult>? =
+            direct?.searchCatalog(query = trimmed, category = category)
+
+        suspend fun tryBackend(): Result<SearchExecutionResult> = suspendRunCatching {
             val response = serviceProvider(baseUrl).searchCatalog(
                 query = trimmed,
                 category = apiCategory,
@@ -234,14 +294,26 @@ class CatalogRepository(
             }
         }
 
-        if (backendResult.isSuccess) {
-            return backendResult.getOrThrow()
+        val firstAttempt = if (directFirst) tryDirect() else tryBackend()
+        if (firstAttempt != null && firstAttempt.isSuccess) {
+            return firstAttempt.getOrThrow()
+        }
+        val secondAttempt = if (directFirst) tryBackend() else tryDirect()
+        if (secondAttempt != null && secondAttempt.isSuccess) {
+            return secondAttempt.getOrThrow()
         }
 
         return localSampleSearch(
             query = trimmed,
-            reason = backendResult.exceptionOrNull()?.message ?: "Hosted catalog backend unreachable",
+            reason = secondAttempt?.exceptionOrNull()?.message
+                ?: firstAttempt?.exceptionOrNull()?.message
+                ?: "Live catalog unreachable",
         )
+    }
+
+    suspend fun fetchSearchSuggestions(query: String, limit: Int = 8): Result<List<String>> {
+        val direct = directInnerTubeClient ?: return Result.success(emptyList())
+        return direct.searchSuggestions(query = query, limit = limit)
     }
 
     suspend fun searchCatalogCandidates(
@@ -278,74 +350,128 @@ class CatalogRepository(
     suspend fun fetchAlbumDetail(
         baseUrl: String,
         albumId: String,
-    ): Result<UiAlbum> = runCatching {
-        val dto: AlbumDetailResponseDto = serviceProvider(baseUrl).getAlbumDetail(albumId)
-        val primaryArtist = dto.artists.firstOrNull()
-        val mappedTracks = dto.tracks.filter { it.isAudioOnly }.mapIndexed { index, trackDto ->
-            trackDto.toCatalogUiTrack().copy(
-                albumId = dto.id,
-                albumTitle = dto.title,
-                artworkUrl = trackDto.artworkUrl ?: dto.artworkUrl,
-                trackNumber = index + 1,
-                year = dto.year ?: trackDto.album?.year ?: 2024,
+    ): Result<UiAlbum> {
+        val direct = directInnerTubeClient
+        val directFirst = direct != null && preferDirectInnerTubeProvider()
+
+        suspend fun tryDirect(): Result<UiAlbum>? =
+            direct?.albumDetail(albumId)
+
+        suspend fun tryBackend(): Result<UiAlbum> = suspendRunCatching {
+            val dto: AlbumDetailResponseDto = serviceProvider(baseUrl).getAlbumDetail(albumId)
+            val primaryArtist = dto.artists.firstOrNull()
+            val mappedTracks = dto.tracks.filter { it.isAudioOnly }.mapIndexed { index, trackDto ->
+                trackDto.toCatalogUiTrack().copy(
+                    albumId = dto.id,
+                    albumTitle = dto.title,
+                    artworkUrl = trackDto.artworkUrl ?: dto.artworkUrl,
+                    trackNumber = index + 1,
+                    year = dto.year ?: trackDto.album?.year ?: 2024,
+                )
+            }
+            UiAlbum(
+                id = dto.id,
+                title = dto.title,
+                artistId = primaryArtist?.id ?: mappedTracks.firstOrNull()?.artistId ?: "artist_unknown",
+                artistName = dto.artists.joinToString(", ") { it.name }.ifBlank { "Various Artists" },
+                year = dto.year ?: 2024,
+                artworkRes = R.drawable.img_album_midnight_echo_1795789382133,
+                artworkUrl = dto.artworkUrl,
+                description = dto.description,
+                tracks = mappedTracks,
+                otherVersionTitles = dto.otherVersions.map { it.title },
             )
         }
-        UiAlbum(
-            id = dto.id,
-            title = dto.title,
-            artistId = primaryArtist?.id ?: mappedTracks.firstOrNull()?.artistId ?: "artist_unknown",
-            artistName = dto.artists.joinToString(", ") { it.name }.ifBlank { "Various Artists" },
-            year = dto.year ?: 2024,
-            artworkRes = R.drawable.img_album_midnight_echo_1795789382133,
-            artworkUrl = dto.artworkUrl,
-            description = dto.description,
-            tracks = mappedTracks,
-            otherVersionTitles = dto.otherVersions.map { it.title },
-        )
+
+        val first = if (directFirst) tryDirect() else tryBackend()
+        if (first != null && first.isSuccess) return first
+        val second = if (directFirst) tryBackend() else tryDirect()
+        return second ?: first ?: Result.failure(IllegalStateException("Album detail unavailable"))
     }
 
     suspend fun fetchArtistDetail(
         baseUrl: String,
         artistId: String,
-    ): Result<ArtistDetailHydration> = runCatching {
-        val dto: ArtistDetailResponseDto = serviceProvider(baseUrl).getArtistDetail(artistId)
-        val topTracks = dto.topTracks.filter { it.isAudioOnly }.map { it.toCatalogUiTrack() }
-        val albums = dto.albums.mapIndexed { idx, ref ->
-            UiAlbum(
-                id = ref.id ?: "${dto.id}_album_$idx",
-                title = ref.title,
-                artistId = dto.id,
-                artistName = dto.name,
-                year = ref.year ?: 2024,
-                artworkRes = R.drawable.img_album_midnight_echo_1795789382133,
-                artworkUrl = ref.artworkUrl ?: dto.artworkUrl,
-                tracks = emptyList(),
-            )
-        }
-        val related = dto.relatedArtists.mapIndexed { idx, rel ->
-            UiArtist(
-                id = rel.id ?: "rel_${dto.id}_$idx",
-                name = rel.name,
-                monthlyListenersLabel = "Related artist",
+    ): Result<ArtistDetailHydration> {
+        val direct = directInnerTubeClient
+        val directFirst = direct != null && preferDirectInnerTubeProvider()
+
+        suspend fun tryDirect(): Result<ArtistDetailHydration>? =
+            direct?.artistDetail(artistId)
+
+        suspend fun tryBackend(): Result<ArtistDetailHydration> = suspendRunCatching {
+            val dto: ArtistDetailResponseDto = serviceProvider(baseUrl).getArtistDetail(artistId)
+            val topTracks = dto.topTracks.filter { it.isAudioOnly }.map { it.toCatalogUiTrack() }
+            val albums = dto.albums.mapIndexed { idx, ref ->
+                UiAlbum(
+                    id = ref.id ?: "${dto.id}_album_$idx",
+                    title = ref.title,
+                    artistId = dto.id,
+                    artistName = dto.name,
+                    year = ref.year ?: 2024,
+                    artworkRes = R.drawable.img_album_midnight_echo_1795789382133,
+                    artworkUrl = ref.artworkUrl ?: dto.artworkUrl,
+                    tracks = emptyList(),
+                )
+            }
+            val related = dto.relatedArtists.mapIndexed { idx, rel ->
+                UiArtist(
+                    id = rel.id ?: "rel_${dto.id}_$idx",
+                    name = rel.name,
+                    monthlyListenersLabel = "Related artist",
+                    artworkRes = R.drawable.img_album_velvet_static_1795789382118,
+                    artworkUrl = null,
+                    topTracks = emptyList(),
+                    albums = emptyList(),
+                    relatedArtistIds = emptyList(),
+                )
+            }
+            val artist = UiArtist(
+                id = dto.id,
+                name = dto.name,
+                monthlyListenersLabel = dto.subscribersLabel ?: "Catalog Artist",
                 artworkRes = R.drawable.img_album_velvet_static_1795789382118,
-                artworkUrl = null,
-                topTracks = emptyList(),
-                albums = emptyList(),
-                relatedArtistIds = emptyList(),
+                artworkUrl = dto.artworkUrl,
+                description = dto.description,
+                topTracks = topTracks,
+                albums = albums,
+                relatedArtistIds = related.map { it.id },
+            )
+            ArtistDetailHydration(artist = artist, relatedArtists = related)
+        }
+
+        val first = if (directFirst) tryDirect() else tryBackend()
+        if (first != null && first.isSuccess) return first
+        val second = if (directFirst) tryBackend() else tryDirect()
+        return second ?: first ?: Result.failure(IllegalStateException("Artist detail unavailable"))
+    }
+
+    suspend fun fetchPlaylistDetail(
+        baseUrl: String,
+        playlistId: String,
+    ): Result<UiPlaylist> {
+        val direct = directInnerTubeClient
+        val directFirst = direct != null && preferDirectInnerTubeProvider()
+
+        suspend fun tryDirect(): Result<UiPlaylist>? =
+            direct?.playlistDetail(playlistId)
+
+        suspend fun tryBackend(): Result<UiPlaylist> = suspendRunCatching {
+            val dto = serviceProvider(baseUrl).getPlaylist(playlistId)
+            UiPlaylist(
+                id = dto.id,
+                title = dto.title,
+                subtitle = dto.description ?: "Playlist",
+                artworkRes = R.drawable.img_album_abyssal_bloom_1795789384016,
+                artworkUrl = dto.artworkUrl,
+                tracks = dto.tracks.filter { it.isAudioOnly }.map { it.toCatalogUiTrack() },
             )
         }
-        val artist = UiArtist(
-            id = dto.id,
-            name = dto.name,
-            monthlyListenersLabel = dto.subscribersLabel ?: "Catalog Artist",
-            artworkRes = R.drawable.img_album_velvet_static_1795789382118,
-            artworkUrl = dto.artworkUrl,
-            description = dto.description,
-            topTracks = topTracks,
-            albums = albums,
-            relatedArtistIds = related.map { it.id },
-        )
-        ArtistDetailHydration(artist = artist, relatedArtists = related)
+
+        val first = if (directFirst) tryDirect() else tryBackend()
+        if (first != null && first.isSuccess) return first
+        val second = if (directFirst) tryBackend() else tryDirect()
+        return second ?: first ?: Result.failure(IllegalStateException("Playlist detail unavailable"))
     }
 
     suspend fun fetchRadioQueue(
@@ -353,12 +479,27 @@ class CatalogRepository(
         trackId: String,
         limit: Int = 25,
         @Suppress("UNUSED_PARAMETER") seedArtistName: String? = null,
-    ): Result<List<UiTrack>> = runCatching {
-        serviceProvider(baseUrl)
-            .getRadioQueue(trackId = trackId, limit = limit)
-            .items
-            .filter { it.isAudioOnly }
-            .map { it.toCatalogUiTrack() }
+    ): Result<List<UiTrack>> {
+        val isYt = trackId.startsWith("yt:") || trackId.startsWith("ytm:")
+        val direct = directInnerTubeClient
+        val directFirst = isYt && direct != null && preferDirectInnerTubeProvider()
+
+        suspend fun tryDirect(): Result<List<UiTrack>>? =
+            if (isYt) direct?.radioTracks(trackId, limit = limit) else null
+
+        suspend fun tryBackend(): Result<List<UiTrack>> = suspendRunCatching {
+            serviceProvider(baseUrl)
+                .getRadioQueue(trackId = trackId, limit = limit)
+                .items
+                .filter { it.isAudioOnly }
+                .map { it.toCatalogUiTrack() }
+        }
+
+        val first = if (directFirst) tryDirect() else tryBackend()
+        if (first != null && first.isSuccess && first.getOrNull()?.isNotEmpty() == true) return first
+        val second = if (directFirst) tryBackend() else tryDirect()
+        if (second != null && second.isSuccess) return second
+        return first ?: second ?: Result.failure(IllegalStateException("Radio queue unavailable"))
     }
 
     suspend fun searchPodcasts(
@@ -501,7 +642,7 @@ class CatalogRepository(
         playlistId: String,
         limit: Int = 50,
         authorizationHeader: String? = null,
-    ): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>> = runCatching {
+    ): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>> = suspendRunCatching {
         val dto: YtdlpEpisodeListResponseDto = serviceProvider(baseUrl).getYtdlpPodcastEpisodes(
             playlistId = playlistId,
             limit = limit,
@@ -519,7 +660,7 @@ class CatalogRepository(
         sort: String = "relevance",
         acceptCodecs: String? = null,
         authorizationHeader: String? = null,
-    ): Result<YtdlpSearchResponseDto> = runCatching {
+    ): Result<YtdlpSearchResponseDto> = suspendRunCatching {
         serviceProvider(baseUrl).searchYtdlp(
             query = query,
             kind = kind,
@@ -529,6 +670,118 @@ class CatalogRepository(
             authorization = authorizationHeader?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
+
+    suspend fun searchInnerTube(
+        baseUrl: String,
+        query: String,
+        kind: String = "all",
+        limit: Int = 20,
+        sort: String = "relevance",
+        authorizationHeader: String? = null,
+    ): Result<YtdlpSearchResponseDto> {
+        val direct = directInnerTubeClient
+        val directFirst = direct != null && preferDirectInnerTubeProvider()
+
+        suspend fun tryDirect(): Result<YtdlpSearchResponseDto>? =
+            direct?.searchItems(query = query, kind = kind, limit = limit)
+
+        suspend fun tryBackend(): Result<YtdlpSearchResponseDto> = suspendRunCatching {
+            serviceProvider(baseUrl).searchInnerTube(
+                query = query,
+                kind = kind,
+                limit = limit,
+                sort = sort,
+                authorization = authorizationHeader?.trim()?.takeIf { it.isNotEmpty() },
+                requestId = java.util.UUID.randomUUID().toString(),
+            )
+        }
+
+        val first = if (directFirst) tryDirect() else tryBackend()
+        if (first != null && first.isSuccess) return first
+        val second = if (directFirst) tryBackend() else tryDirect()
+        if (second != null && second.isSuccess) return second
+        return first ?: second ?: Result.failure(IllegalStateException("InnerTube search unavailable"))
+    }
+
+    suspend fun fetchInnerTubeQuickPicks(
+        baseUrl: String,
+        limit: Int = 16,
+        authorizationHeader: String? = null,
+    ): Result<YtdlpSearchResponseDto> {
+        val direct = directInnerTubeClient
+        val directFirst = direct != null && preferDirectInnerTubeProvider()
+
+        suspend fun tryDirect(): Result<YtdlpSearchResponseDto>? =
+            direct?.quickPicks(limit = limit)
+
+        suspend fun tryBackend(): Result<YtdlpSearchResponseDto> = suspendRunCatching {
+            serviceProvider(baseUrl).getInnerTubeQuickPicks(
+                limit = limit,
+                authorization = authorizationHeader?.trim()?.takeIf { it.isNotEmpty() },
+                requestId = java.util.UUID.randomUUID().toString(),
+            )
+        }
+
+        val first = if (directFirst) tryDirect() else tryBackend()
+        if (first != null && first.isSuccess) return first
+        val second = if (directFirst) tryBackend() else tryDirect()
+        return second ?: first ?: Result.failure(IllegalStateException("Quick picks unavailable"))
+    }
+
+    suspend fun fetchInnerTubeRadioQueue(
+        baseUrl: String,
+        videoId: String,
+        limit: Int = 25,
+        authorizationHeader: String? = null,
+    ): Result<YtdlpSearchResponseDto> {
+        val direct = directInnerTubeClient
+        val directFirst = direct != null && preferDirectInnerTubeProvider()
+
+        suspend fun tryDirect(): Result<YtdlpSearchResponseDto>? =
+            direct?.radioQueue(videoId = videoId, limit = limit)
+
+        suspend fun tryBackend(): Result<YtdlpSearchResponseDto> = suspendRunCatching {
+            serviceProvider(baseUrl).getInnerTubeRadioQueue(
+                videoId = videoId,
+                limit = limit,
+                authorization = authorizationHeader?.trim()?.takeIf { it.isNotEmpty() },
+                requestId = java.util.UUID.randomUUID().toString(),
+            )
+        }
+
+        val first = if (directFirst) tryDirect() else tryBackend()
+        if (first != null && first.isSuccess) return first
+        val second = if (directFirst) tryBackend() else tryDirect()
+        return second ?: first ?: Result.failure(IllegalStateException("Radio queue unavailable"))
+    }
+
+    suspend fun resolveInnerTubeMetadata(
+        baseUrl: String,
+        videoId: String,
+        kind: String,
+        quality: String,
+        acceptCodecs: String? = null,
+        authorizationHeader: String? = null,
+    ): YtdlpResolvedStreamDto = serviceProvider(baseUrl).resolveInnerTubeMetadata(
+        videoId = videoId,
+        metadataOnly = true,
+        kind = kind,
+        quality = quality,
+        acceptCodecs = acceptCodecs,
+        authorization = authorizationHeader?.trim()?.takeIf { it.isNotEmpty() },
+        requestId = java.util.UUID.randomUUID().toString(),
+    )
+
+    suspend fun resolveDirectInnerTubeStream(
+        videoId: String,
+        quality: String,
+        acceptCodecs: String? = null,
+    ): DirectInnerTubePlayerResult? =
+        directInnerTubeClient?.resolveDirectAudioStream(
+            videoId = videoId,
+            quality = quality,
+            acceptCodecs = acceptCodecs,
+        )
 
     private fun YtdlpEpisodeListResponseDto.toUiPodcastShowWithEpisodes(): Pair<UiPodcastShow, List<UiPodcastEpisode>> {
         val rawEpisodes = this.episodes
@@ -574,7 +827,7 @@ class CatalogRepository(
                 diff.toMinutes() > 0 -> "${diff.toMinutes()}m ago"
                 else -> "Just now"
             }
-        } catch (e: Exception) {
+        } catch (_: java.time.format.DateTimeParseException) {
             null
         }
     }

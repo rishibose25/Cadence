@@ -4,6 +4,7 @@ from app.config import Settings, get_settings
 from app.dependencies import get_data_api_client
 from app.schemas.track import DataApiHealthStatus, DataApiQuotaEstimate, HealthResponse
 from app.schemas.ytdlp import YtdlpHealthBlock
+from app.services.innertube import InnerTubeService
 from app.services.youtube_data_api_client import YouTubeDataApiClient
 from app.services.ytdlp import YtdlpWorkerPool
 from app.services.ytdlp.cache import YtdlpSearchCache, YtdlpResolveCache
@@ -82,6 +83,9 @@ async def health_check(
             },
         )
 
+    innertube_service: InnerTubeService | None = getattr(request.app.state, "innertube_service", None)
+    innertube_block = innertube_service.health_block() if innertube_service is not None else None
+
     return HealthResponse(
         status="ok",
         service=settings.service_name,
@@ -92,4 +96,5 @@ async def health_check(
         redis_configured=bool(settings.redis_url),
         data_api=data_api_status,
         ytdlp=ytdlp_block,
+        innertube=innertube_block,
     )

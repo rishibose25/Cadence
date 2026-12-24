@@ -356,6 +356,11 @@ class Phase11bResolverOrchestrationTest {
             override suspend fun resolveYtdlpMetadata(videoId: String, metadataOnly: Boolean, kind: String, quality: String, acceptCodecs: String?, authorization: String?, requestId: String): com.example.data.contract.YtdlpResolvedStreamDto = error("unused")
             override suspend fun probeYtdlpStream(videoId: String, kind: String, quality: String, acceptCodecs: String?, rangeHeader: String?, authorization: String?, requestId: String): retrofit2.Response<Unit> = error("unused")
             override suspend fun getYtdlpPodcastEpisodes(playlistId: String, limit: Int, authorization: String?, requestId: String): com.example.data.contract.YtdlpEpisodeListResponseDto = error("unused")
+            override suspend fun searchInnerTube(query: String, kind: String, limit: Int, sort: String, authorization: String?, requestId: String): com.example.data.contract.YtdlpSearchResponseDto = error("unused")
+            override suspend fun getInnerTubeQuickPicks(limit: Int, authorization: String?, requestId: String): com.example.data.contract.YtdlpSearchResponseDto = error("unused")
+            override suspend fun getInnerTubeRadioQueue(videoId: String, limit: Int, authorization: String?, requestId: String): com.example.data.contract.YtdlpSearchResponseDto = error("unused")
+            override suspend fun resolveInnerTubeMetadata(videoId: String, metadataOnly: Boolean, kind: String, quality: String, acceptCodecs: String?, authorization: String?, requestId: String): com.example.data.contract.YtdlpResolvedStreamDto = error("unused")
+            override suspend fun probeInnerTubeStream(videoId: String, kind: String, quality: String, acceptCodecs: String?, rangeHeader: String?, authorization: String?, requestId: String): retrofit2.Response<Unit> = error("unused")
             override suspend fun resolvePlayback(request: PlaybackResolutionRequestDto, authorization: String?): PlaybackResolutionDto = error("unused")
             override suspend fun refreshPlayback(request: PlaybackRefreshRequestDto, authorization: String?): PlaybackResolutionDto {
                 capturedRequest = request
@@ -432,6 +437,11 @@ class Phase11bResolverOrchestrationTest {
             override suspend fun resolveYtdlpMetadata(videoId: String, metadataOnly: Boolean, kind: String, quality: String, acceptCodecs: String?, authorization: String?, requestId: String): com.example.data.contract.YtdlpResolvedStreamDto = error("unused")
             override suspend fun probeYtdlpStream(videoId: String, kind: String, quality: String, acceptCodecs: String?, rangeHeader: String?, authorization: String?, requestId: String): retrofit2.Response<Unit> = error("unused")
             override suspend fun getYtdlpPodcastEpisodes(playlistId: String, limit: Int, authorization: String?, requestId: String): com.example.data.contract.YtdlpEpisodeListResponseDto = error("unused")
+            override suspend fun searchInnerTube(query: String, kind: String, limit: Int, sort: String, authorization: String?, requestId: String): com.example.data.contract.YtdlpSearchResponseDto = error("unused")
+            override suspend fun getInnerTubeQuickPicks(limit: Int, authorization: String?, requestId: String): com.example.data.contract.YtdlpSearchResponseDto = error("unused")
+            override suspend fun getInnerTubeRadioQueue(videoId: String, limit: Int, authorization: String?, requestId: String): com.example.data.contract.YtdlpSearchResponseDto = error("unused")
+            override suspend fun resolveInnerTubeMetadata(videoId: String, metadataOnly: Boolean, kind: String, quality: String, acceptCodecs: String?, authorization: String?, requestId: String): com.example.data.contract.YtdlpResolvedStreamDto = error("unused")
+            override suspend fun probeInnerTubeStream(videoId: String, kind: String, quality: String, acceptCodecs: String?, rangeHeader: String?, authorization: String?, requestId: String): retrofit2.Response<Unit> = error("unused")
             override suspend fun resolvePlayback(request: PlaybackResolutionRequestDto, authorization: String?): PlaybackResolutionDto = error("unused")
             override suspend fun refreshPlayback(request: PlaybackRefreshRequestDto, authorization: String?): PlaybackResolutionDto = error("unused")
             override suspend fun searchCatalogV1(request: CatalogSearchRequestDto): SearchResponseDto {

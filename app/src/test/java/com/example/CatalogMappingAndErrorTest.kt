@@ -162,6 +162,48 @@ private class FakeCadenceApiService(
         requestId: String,
     ): com.example.data.contract.YtdlpEpisodeListResponseDto = throw UnsupportedOperationException()
 
+    override suspend fun searchInnerTube(
+        query: String,
+        kind: String,
+        limit: Int,
+        sort: String,
+        authorization: String?,
+        requestId: String,
+    ): com.example.data.contract.YtdlpSearchResponseDto = throw UnsupportedOperationException()
+
+    override suspend fun getInnerTubeQuickPicks(
+        limit: Int,
+        authorization: String?,
+        requestId: String,
+    ): com.example.data.contract.YtdlpSearchResponseDto = throw UnsupportedOperationException()
+
+    override suspend fun getInnerTubeRadioQueue(
+        videoId: String,
+        limit: Int,
+        authorization: String?,
+        requestId: String,
+    ): com.example.data.contract.YtdlpSearchResponseDto = throw UnsupportedOperationException()
+
+    override suspend fun resolveInnerTubeMetadata(
+        videoId: String,
+        metadataOnly: Boolean,
+        kind: String,
+        quality: String,
+        acceptCodecs: String?,
+        authorization: String?,
+        requestId: String,
+    ): com.example.data.contract.YtdlpResolvedStreamDto = throw UnsupportedOperationException()
+
+    override suspend fun probeInnerTubeStream(
+        videoId: String,
+        kind: String,
+        quality: String,
+        acceptCodecs: String?,
+        rangeHeader: String?,
+        authorization: String?,
+        requestId: String,
+    ): retrofit2.Response<Unit> = throw UnsupportedOperationException()
+
     override suspend fun resolvePlayback(
         request: PlaybackResolutionRequestDto,
         authorization: String?,
@@ -210,7 +252,10 @@ private class FakeCadenceApiService(
 class CatalogMappingAndErrorTest {
     @Test
     fun repositorySearchMapsLiveResultsAndPreservesVideoBadge() = runTest {
-        val repo = CatalogRepository { FakeCadenceApiService(shouldFail = false) }
+        val repo = CatalogRepository(
+            preferDirectInnerTubeProvider = { false },
+            serviceProvider = { FakeCadenceApiService(shouldFail = false) },
+        )
         val result = repo.search(
             baseUrl = "https://10.0.2.2:8443",
             query = "Midnight",
@@ -225,7 +270,10 @@ class CatalogMappingAndErrorTest {
 
     @Test
     fun repositoryFallsBackExplicitlyWhenBackendUnreachable() = runTest {
-        val repo = CatalogRepository { FakeCadenceApiService(shouldFail = true) }
+        val repo = CatalogRepository(
+            directInnerTubeClient = null,
+            serviceProvider = { FakeCadenceApiService(shouldFail = true) },
+        )
         val result = repo.search(
             baseUrl = "https://10.0.2.2:8443",
             query = "Midnight",

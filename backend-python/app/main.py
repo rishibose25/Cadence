@@ -7,7 +7,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.db.session import BackendStorage
 from app.routers import catalog, health, playback, playlists, podcasts, search, stream, system
-from app.routers import yt_search, yt_stream, yt_podcasts
+from app.routers import yt_search, yt_stream, yt_podcasts, innertube
+from app.services.innertube import InnerTubeCache, InnerTubeService
 from app.services.url_security import redact_sensitive_text
 from app.services.youtube_data_api_client import YouTubeDataApiClient
 from app.services.ytdlp import YtdlpWorkerPool
@@ -51,6 +52,10 @@ async def lifespan(app: FastAPI):
         ytdlp_pool = YtdlpWorkerPool(settings)
         await ytdlp_pool.start()
         app.state.ytdlp_worker_pool = ytdlp_pool
+
+    if settings.innertube_enabled:
+        innertube_cache = InnerTubeCache(settings=settings, storage=storage)
+        app.state.innertube_service = InnerTubeService(settings=settings, cache=innertube_cache)
 
     app.state.storage = storage
     app.state.data_api_client = data_api_client
@@ -112,6 +117,9 @@ def create_app() -> FastAPI:
     app.include_router(yt_search.router)
     app.include_router(yt_stream.router)
     app.include_router(yt_podcasts.router)
+
+    # InnerTube (tombulled/innertube) router
+    app.include_router(innertube.router)
 
     # Versioned v1 aliases
     app.include_router(health.router, prefix="/v1")

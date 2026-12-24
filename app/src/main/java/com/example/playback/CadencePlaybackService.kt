@@ -282,6 +282,8 @@ class CadencePlaybackService : MediaLibraryService() {
                 throw mre
             } catch (ioe: IOException) {
                 throw ioe
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 throw IOException("Stream resolution failed for $trackId: ${t.message}", t)
             }

@@ -48,8 +48,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -157,6 +157,10 @@ fun SettingsScreen(
     onDjDurationChange: (Int) -> Unit = {},
     onToggleDjBpmAware: (Boolean) -> Unit = {},
     onResetDjMode: () -> Unit = {},
+    onTogglePreferDirectInnerTube: (Boolean) -> Unit = {},
+    onSaveBackendBaseUrl: (String) -> Unit = {},
+    onResetBackendBaseUrl: () -> Unit = {},
+    onTestBackendConnection: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tabItems = listOf(
@@ -299,11 +303,11 @@ fun SettingsScreen(
                         }
                         item {
                             val settingsContext = LocalContext.current
-                            val studioSettings by StudioCrossfadeSettingsStore.state.collectAsState()
+                            val studioSettings by StudioCrossfadeSettingsStore.state.collectAsStateWithLifecycle()
                             val spatialMonitor = remember(settingsContext) {
                                 SpatializerMonitor(settingsContext)
                             }
-                            val spatialDecision by spatialMonitor.decision.collectAsState()
+                            val spatialDecision by spatialMonitor.decision.collectAsStateWithLifecycle()
                             DisposableEffect(spatialMonitor) {
                                 spatialMonitor.startListening()
                                 onDispose { spatialMonitor.close() }
@@ -365,6 +369,17 @@ fun SettingsScreen(
                                 enabled = true,
                                 onCheckedChange = onToggleRustEngineForAllFormats,
                                 testTag = "rust_engine_all_formats_switch",
+                            )
+                        }
+                        item {
+                            DirectInnerTubeAndServerCard(
+                                preferDirectInnerTube = uiState.preferDirectInnerTube,
+                                backendBaseUrl = uiState.backendBaseUrl,
+                                connectionStatus = uiState.backendConnectionStatus,
+                                onTogglePreferDirect = onTogglePreferDirectInnerTube,
+                                onSaveBaseUrl = onSaveBackendBaseUrl,
+                                onResetBaseUrl = onResetBackendBaseUrl,
+                                onTestConnection = onTestBackendConnection,
                             )
                         }
                         item {
@@ -1030,6 +1045,118 @@ private fun SettingToggleCard(
                 onCheckedChange = onCheckedChange,
                 modifier = Modifier.testTag(testTag),
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DirectInnerTubeAndServerCard(
+    preferDirectInnerTube: Boolean,
+    backendBaseUrl: String,
+    connectionStatus: String?,
+    onTogglePreferDirect: (Boolean) -> Unit,
+    onSaveBaseUrl: (String) -> Unit,
+    onResetBaseUrl: () -> Unit,
+    onTestConnection: () -> Unit,
+) {
+    var draftUrl by remember(backendBaseUrl) { mutableStateOf(backendBaseUrl) }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 600.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.setting_direct_innertube_title),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = stringResource(R.string.setting_direct_innertube_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = preferDirectInnerTube,
+                    onCheckedChange = onTogglePreferDirect,
+                    modifier = Modifier.testTag("prefer_direct_innertube_switch"),
+                )
+            }
+
+            HorizontalDivider()
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.setting_backend_url_title),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    text = stringResource(R.string.setting_backend_url_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = draftUrl,
+                    onValueChange = { draftUrl = it },
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.setting_backend_url_hint)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("backend_url_input"),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { onSaveBaseUrl(draftUrl) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("backend_url_save_button"),
+                    ) {
+                        Text(stringResource(R.string.action_save_url))
+                    }
+                    OutlinedButton(
+                        onClick = onResetBaseUrl,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("backend_url_reset_button"),
+                    ) {
+                        Text(stringResource(R.string.action_reset_url))
+                    }
+                    OutlinedButton(
+                        onClick = onTestConnection,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("backend_url_test_button"),
+                    ) {
+                        Text(stringResource(R.string.action_test_connection))
+                    }
+                }
+                if (!connectionStatus.isNullOrBlank()) {
+                    Text(
+                        text = connectionStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("backend_connection_status_text"),
+                    )
+                }
+            }
         }
     }
 }

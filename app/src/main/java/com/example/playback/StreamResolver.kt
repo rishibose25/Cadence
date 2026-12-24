@@ -19,6 +19,7 @@ import com.example.diagnostics.CadenceDiagnosticsLog
 import com.example.diagnostics.PlaybackTrace
 import com.example.security.KeystoreTokenVault
 import com.example.updater.ExtractorRulesManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import retrofit2.HttpException
 import java.io.File
@@ -225,11 +226,14 @@ class StreamResolver(
     }
 
     fun hasAlternativeResolver(trackId: String, currentResolver: String?): Boolean {
-        if (AudioEffectsPolicy.isYouTubeMetadataOnlyId(trackId)) return false
+        if (AudioEffectsPolicy.isYouTubeMetadataOnlyId(trackId)) {
+            return currentResolver == RESOLVER_INNERTUBE
+        }
         if (trackId.startsWith("sample:") || trackId.startsWith("sample_pod:") || trackId.startsWith("local:")) {
             return false
         }
         return when (currentResolver) {
+            RESOLVER_INNERTUBE -> true
             RESOLVER_DIRECT_REGISTRY -> true
             RESOLVER_BACKEND -> AuthorizedPlaybackUriRegistry.get(trackId) != null || trackId.startsWith("audius:")
             else -> false
@@ -581,11 +585,14 @@ class StreamResolver(
             }
         }
 
-        if (AudioEffectsPolicy.isYouTubeMetadataOnlyId(safeTrackId) && RESOLVER_YTDLP in excludedResolvers) {
+        if (AudioEffectsPolicy.isYouTubeMetadataOnlyId(safeTrackId) &&
+            RESOLVER_INNERTUBE in excludedResolvers &&
+            RESOLVER_YTDLP in excludedResolvers
+        ) {
             return MediaResolutionState.UnsupportedSource(
                 trackId = safeTrackId,
                 errorCode = "metadata_only_source",
-                message = "YouTube items are metadata-only when the yt-dlp backend resolver is unavailable. Choose a local or licensed-catalog track, or enable the backend yt-dlp resolver.",
+                message = "YouTube items are metadata-only when the InnerTube and yt-dlp backend resolvers are unavailable. Choose a local or licensed-catalog track, or enable the backend resolver.",
             )
         }
 
@@ -643,8 +650,24 @@ class StreamResolver(
                 null
             }
 
-            // Try yt-dlp resolver for yt:/ytm: tracks before backend
-            val ytdlpState = if (trackId.startsWith("yt:") || trackId.startsWith("ytm:")) {
+            val isYouTubeTrack = safeTrackId.startsWith("yt:") || safeTrackId.startsWith("ytm:")
+            // Try InnerTube resolver first when enabled, then fall back to yt-dlp for yt:/ytm: tracks
+            val innerTubeState = if (isYouTubeTrack && prefs.preferInnerTubeResolver && RESOLVER_INNERTUBE !in excludedResolvers) {
+                resolveInnerTubeStream(
+                    trackId = safeTrackId,
+                    forceRefresh = forceRefresh,
+                    targetQuality = targetQuality,
+                    transport = transport,
+                    btActive = btActive,
+                    transitionKind = transitionKind,
+                    metadataDurationMs = metadataDurationMs,
+                    excludedResolvers = excludedResolvers,
+                )
+            } else {
+                null
+            }
+
+            val ytdlpState = if (isYouTubeTrack && innerTubeState !is MediaResolutionState.Ready) {
                 resolveYtdlpStream(
                     trackId = safeTrackId,
                     forceRefresh = forceRefresh,
@@ -662,12 +685,15 @@ class StreamResolver(
             val resolvedState = when {
                 directState is MediaResolutionState.Ready -> directState
                 directState is MediaResolutionState.UnsupportedSource -> directState
+                innerTubeState is MediaResolutionState.Ready -> innerTubeState
                 ytdlpState is MediaResolutionState.Ready -> ytdlpState
                 ytdlpState is MediaResolutionState.UnsupportedSource -> ytdlpState
                 ytdlpState is MediaResolutionState.PreviewOnly -> ytdlpState
-                // yt-dlp failures (404/503/timeout/no-audio) are authoritative for yt:/ytm: tracks;
+                innerTubeState is MediaResolutionState.PreviewOnly -> innerTubeState
+                innerTubeState is MediaResolutionState.UnsupportedSource -> innerTubeState
+                // Backend YouTube resolver failures are authoritative for yt:/ytm: tracks;
                 // do not fall through to the licensed backend resolver for these IDs.
-                (safeTrackId.startsWith("yt:") || safeTrackId.startsWith("ytm:")) && ytdlpState != null -> ytdlpState
+                isYouTubeTrack && (ytdlpState != null || innerTubeState != null) -> ytdlpState ?: innerTubeState!!
                 RESOLVER_BACKEND !in excludedResolvers -> {
                     val backendState = resolveRemoteAuthorized(
                         trackId = safeTrackId,
@@ -690,6 +716,7 @@ class StreamResolver(
                     }
                 }
                 directState != null -> directState
+                innerTubeState != null -> innerTubeState
                 ytdlpState != null -> ytdlpState
                 else -> MediaResolutionState.Unavailable(
                     trackId = safeTrackId,
@@ -699,6 +726,8 @@ class StreamResolver(
             }
             myDeferred.complete(resolvedState)
             resolvedState
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             val failureState = MediaResolutionState.NetworkFailure(
                 trackId = safeTrackId,
@@ -860,6 +889,307 @@ class StreamResolver(
             cache[trackId] = entry
         }
         return MediaResolutionState.Ready(entry)
+    }
+
+    private suspend fun resolveInnerTubeStream(
+        trackId: String,
+        forceRefresh: Boolean,
+        targetQuality: StreamQuality,
+        transport: NetworkTransport,
+        btActive: Boolean,
+        transitionKind: TransitionKind,
+        metadataDurationMs: Long? = null,
+        excludedResolvers: Set<String>,
+    ): MediaResolutionState? {
+        if (!trackId.startsWith("yt:") && !trackId.startsWith("ytm:")) return null
+        if (RESOLVER_INNERTUBE in excludedResolvers) return null
+
+        val prefs = PlaybackPreferencesStore.state.value
+        val videoId = trackId.removePrefix("yt:").removePrefix("ytm:")
+        if (!PlaybackUriValidator.validateSafeIdentifierOrNull(videoId, "videoId")) {
+            return MediaResolutionState.Unavailable(
+                trackId = trackId,
+                errorCode = "invalid_video_id",
+                message = "Invalid YouTube video identifier.",
+            )
+        }
+        val kind = if ((metadataDurationMs ?: 0L) >= 1_200_000L) "podcast" else "music"
+        val acceptCodecs = CodecCapabilityMatrix.inspect(context).acceptCodecsList().joinToString(",")
+
+        if (!forceRefresh && excludedResolvers.isEmpty()) {
+            val cached = synchronized(cacheLock) { cache[trackId] }
+            if (
+                cached != null &&
+                cached.qualityTier == targetQuality &&
+                cached.resolverName == RESOLVER_INNERTUBE &&
+                !UrlExpiryEvaluator.isExpiredOrExpiringSoon(cached.expiresAtEpochMs)
+            ) {
+                val cachedValidation = StreamDurationValidator.validate(
+                    metadataDurationMs = metadataDurationMs,
+                    streamDurationMs = cached.durationMs,
+                    contentLengthBytes = cached.contentLengthBytes,
+                    bitrateKbps = cached.bitrateKbps,
+                )
+                if (cachedValidation is StreamDurationValidationResult.Valid) {
+                    return MediaResolutionState.Ready(cached)
+                }
+                invalidate(trackId)
+            }
+        }
+
+        val directAttempt = if (prefs.preferDirectInnerTube) {
+            resolveDirectInnerTubeFallback(
+                trackId = trackId,
+                videoId = videoId,
+                targetQuality = targetQuality,
+                acceptCodecs = acceptCodecs,
+                transport = transport,
+                btActive = btActive,
+                transitionKind = transitionKind,
+            )
+        } else {
+            null
+        }
+        if (directAttempt is MediaResolutionState.Ready) {
+            return directAttempt
+        }
+
+        return try {
+            val resolved = catalogRepository.resolveInnerTubeMetadata(
+                baseUrl = prefs.backendBaseUrl,
+                videoId = videoId,
+                kind = kind,
+                quality = targetQuality.name.lowercase(),
+                acceptCodecs = acceptCodecs,
+                authorizationHeader = authorizationTokenProvider()?.let {
+                    if (it.startsWith("Bearer ", ignoreCase = true)) it else "Bearer $it"
+                },
+            )
+            val mediaUri = buildInnerTubeProxyUri(
+                baseUrl = prefs.backendBaseUrl,
+                videoId = videoId,
+                kind = kind,
+                quality = targetQuality.name.lowercase(),
+                acceptCodecs = acceptCodecs,
+            ) ?: return directAttempt ?: MediaResolutionState.Unavailable(
+                trackId = trackId,
+                errorCode = "invalid_backend_url",
+                message = "Backend base URL is not configured for InnerTube playback.",
+            )
+
+            val resolvedDurationMs = (resolved.durationS * 1000).toLong()
+            when (
+                val validation = StreamDurationValidator.validate(
+                    metadataDurationMs = metadataDurationMs,
+                    streamDurationMs = resolvedDurationMs.takeIf { it > 0 },
+                    contentLengthBytes = resolved.contentLength,
+                    bitrateKbps = resolved.bitrateKbps,
+                )
+            ) {
+                is StreamDurationValidationResult.PreviewOnly -> {
+                    CadenceDiagnosticsLog.warn("Resolver", "Rejected preview-only InnerTube stream for $trackId: ${validation.reason}")
+                    return MediaResolutionState.PreviewOnly(
+                        trackId = trackId,
+                        reportedDurationMs = validation.reportedDurationMs,
+                        metadataDurationMs = validation.metadataDurationMs,
+                        errorCode = "preview_only",
+                        message = validation.reason,
+                    )
+                }
+                is StreamDurationValidationResult.TruncatedContentLength -> {
+                    CadenceDiagnosticsLog.warn("Resolver", "Rejected truncated InnerTube stream for $trackId: ${validation.reason}")
+                    return MediaResolutionState.PreviewOnly(
+                        trackId = trackId,
+                        reportedDurationMs = validation.estimatedDurationMs,
+                        metadataDurationMs = validation.metadataDurationMs,
+                        errorCode = "truncated_content_length",
+                        message = validation.reason,
+                    )
+                }
+                StreamDurationValidationResult.Valid -> Unit
+            }
+
+            val effectiveTransition = if (btActive) TransitionKind.GAPLESS else transitionKind
+            val label = QualityBadgeFormatter.formatUnifiedBadge(
+                codec = resolved.codec,
+                bitrateKbps = resolved.bitrateKbps,
+                bitsPerSample = null,
+                sampleRateHz = resolved.sampleRate,
+                pathLabel = if (btActive) "Bluetooth" else "ExoPlayer (InnerTube)",
+                transition = effectiveTransition,
+                isBluetoothOutput = btActive,
+                isTranscoded = false,
+            )
+
+            CadenceDiagnosticsLog.info(
+                "Resolver",
+                "Resolved InnerTube $trackId codec=${resolved.codec} url=${BackendClientFactory.redactSensitiveUrl(mediaUri)}",
+            )
+
+            val entry = ResolvedStreamEntry(
+                uri = Uri.parse(mediaUri),
+                localFilePath = null,
+                qualityLabel = label,
+                transportLabel = if (btActive) "Bluetooth (re-encoded)" else transport.label,
+                engineRoute = AudioEngineRoute.EXOPLAYER_STREAM,
+                expiresAtEpochMs = parseIso8601ToEpochMs(resolved.expiresAt),
+                qualityTier = targetQuality,
+                codec = resolved.codec,
+                mimeType = resolved.mimeType,
+                sampleRateHz = resolved.sampleRate,
+                loudnessDb = resolved.loudness,
+                isTranscoded = false,
+                isBluetoothOutput = btActive,
+                transitionKind = effectiveTransition,
+                offlinePermitted = false,
+                refreshSupported = true,
+                bitrateKbps = resolved.bitrateKbps,
+                contentLengthBytes = resolved.contentLength,
+                durationMs = resolvedDurationMs.takeIf { it > 0 },
+                resolverName = RESOLVER_INNERTUBE,
+            )
+            synchronized(cacheLock) {
+                cache[trackId] = entry
+            }
+            MediaResolutionState.Ready(entry)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (httpErr: HttpException) {
+            when (val code = httpErr.code()) {
+                403 -> MediaResolutionState.NotAuthorized(
+                    trackId = trackId,
+                    errorCode = "http_403",
+                    message = "Authorization denied by InnerTube backend.",
+                )
+                404, 502, 503 -> {
+                    directAttempt ?: resolveDirectInnerTubeFallback(
+                        trackId = trackId,
+                        videoId = videoId,
+                        targetQuality = targetQuality,
+                        acceptCodecs = acceptCodecs,
+                        transport = transport,
+                        btActive = btActive,
+                        transitionKind = transitionKind,
+                    ) ?: MediaResolutionState.Unavailable(
+                        trackId = trackId,
+                        errorCode = "http_$code",
+                        message = "InnerTube backend returned HTTP $code for $trackId.",
+                    )
+                }
+                422 -> MediaResolutionState.UnsupportedSource(
+                    trackId = trackId,
+                    errorCode = "no_audio_format",
+                    message = "No direct audio-only format available via InnerTube.",
+                )
+                504 -> MediaResolutionState.NetworkFailure(
+                    trackId = trackId,
+                    errorCode = "timeout",
+                    message = "InnerTube backend timed out.",
+                )
+                else -> MediaResolutionState.Unavailable(
+                    trackId = trackId,
+                    errorCode = "http_$code",
+                    message = "InnerTube backend returned HTTP $code for $trackId.",
+                )
+            }
+        } catch (ioErr: IOException) {
+            directAttempt ?: resolveDirectInnerTubeFallback(
+                trackId = trackId,
+                videoId = videoId,
+                targetQuality = targetQuality,
+                acceptCodecs = acceptCodecs,
+                transport = transport,
+                btActive = btActive,
+                transitionKind = transitionKind,
+            ) ?: MediaResolutionState.NetworkFailure(
+                trackId = trackId,
+                errorCode = "network_failure",
+                message = ioErr.message ?: "Network failure resolving InnerTube $trackId.",
+            )
+        } catch (t: Throwable) {
+            MediaResolutionState.NetworkFailure(
+                trackId = trackId,
+                errorCode = "innertube_resolution_failed",
+                message = t.message ?: "InnerTube resolution failed for $trackId.",
+            )
+        }
+    }
+
+    private suspend fun resolveDirectInnerTubeFallback(
+        trackId: String,
+        videoId: String,
+        targetQuality: StreamQuality,
+        acceptCodecs: String?,
+        transport: NetworkTransport,
+        btActive: Boolean,
+        transitionKind: TransitionKind,
+    ): MediaResolutionState? {
+        val result = catalogRepository.resolveDirectInnerTubeStream(
+            videoId = videoId,
+            quality = targetQuality.name.lowercase(),
+            acceptCodecs = acceptCodecs,
+        ) ?: return null
+
+        return when (result) {
+            is com.example.data.remote.DirectInnerTubePlayerResult.Ready -> {
+                val stream = result.stream
+                val effectiveTransition = if (btActive) TransitionKind.GAPLESS else transitionKind
+                val label = QualityBadgeFormatter.formatUnifiedBadge(
+                    codec = stream.codec,
+                    bitrateKbps = stream.bitrateKbps,
+                    bitsPerSample = null,
+                    sampleRateHz = stream.sampleRateHz,
+                    pathLabel = if (btActive) "Bluetooth" else "ExoPlayer (InnerTube)",
+                    transition = effectiveTransition,
+                    isBluetoothOutput = btActive,
+                    isTranscoded = false,
+                )
+                val entry = ResolvedStreamEntry(
+                    uri = Uri.parse(stream.url),
+                    localFilePath = null,
+                    qualityLabel = label,
+                    transportLabel = if (btActive) "Bluetooth (re-encoded)" else transport.label,
+                    engineRoute = AudioEngineRoute.EXOPLAYER_STREAM,
+                    expiresAtEpochMs = stream.expiresAtEpochMs,
+                    qualityTier = targetQuality,
+                    codec = stream.codec,
+                    mimeType = stream.mimeType,
+                    sampleRateHz = stream.sampleRateHz,
+                    loudnessDb = stream.loudnessDb?.toFloat(),
+                    isTranscoded = false,
+                    isBluetoothOutput = btActive,
+                    transitionKind = effectiveTransition,
+                    offlinePermitted = false,
+                    refreshSupported = true,
+                    bitrateKbps = stream.bitrateKbps,
+                    contentLengthBytes = stream.contentLengthBytes,
+                    durationMs = stream.durationMs,
+                    resolverName = RESOLVER_INNERTUBE,
+                )
+                synchronized(cacheLock) {
+                    cache[trackId] = entry
+                }
+                MediaResolutionState.Ready(entry)
+            }
+            is com.example.data.remote.DirectInnerTubePlayerResult.CipherProtected ->
+                MediaResolutionState.UnsupportedSource(
+                    trackId = trackId,
+                    errorCode = "cipher_protected",
+                    message = result.message,
+                )
+            is com.example.data.remote.DirectInnerTubePlayerResult.Unavailable ->
+                MediaResolutionState.Unavailable(
+                    trackId = trackId,
+                    errorCode = result.errorCode,
+                    message = result.message,
+                )
+            is com.example.data.remote.DirectInnerTubePlayerResult.NetworkFailure ->
+                MediaResolutionState.NetworkFailure(
+                    trackId = trackId,
+                    errorCode = "network_failure",
+                    message = result.message,
+                )
+        }
     }
 
     private suspend fun resolveYtdlpStream(
@@ -1057,6 +1387,8 @@ class StreamResolver(
                 errorCode = "network_failure",
                 message = ioErr.message ?: "Network failure resolving yt-dlp $trackId.",
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             MediaResolutionState.NetworkFailure(
                 trackId = trackId,
@@ -1418,6 +1750,25 @@ class StreamResolver(
      * no public-host validation is applied here — metadata resolution through the same
      * base already succeeded before this is called.
      */
+    internal fun buildInnerTubeProxyUri(
+        baseUrl: String,
+        videoId: String,
+        kind: String,
+        quality: String,
+        acceptCodecs: String?,
+    ): String? {
+        return runCatching {
+            val base = BackendClientFactory.normalizeBaseUrl(baseUrl.trim()).trimEnd('/')
+            Uri.parse("$base/v1/innertube/stream/$videoId")
+                .buildUpon()
+                .appendQueryParameter("kind", kind)
+                .appendQueryParameter("quality", quality)
+                .apply { if (!acceptCodecs.isNullOrBlank()) appendQueryParameter("accept_codecs", acceptCodecs) }
+                .build()
+                .toString()
+        }.getOrNull()
+    }
+
     internal fun buildYtdlpProxyUri(
         baseUrl: String,
         videoId: String,
@@ -1450,6 +1801,7 @@ class StreamResolver(
         const val CADENCE_AUTHORITY = "stream"
         const val RESOLVER_DIRECT_REGISTRY = "direct_authorized_registry"
         const val RESOLVER_BACKEND = "backend_playback_resolve"
+        const val RESOLVER_INNERTUBE = "backend_innertube_stream"
         const val RESOLVER_YTDLP = "backend_ytdlp_stream"
         private const val STAGED_LOCAL_DIR = "staged_local_audio"
         private const val MAX_CACHE_ENTRIES = 256
