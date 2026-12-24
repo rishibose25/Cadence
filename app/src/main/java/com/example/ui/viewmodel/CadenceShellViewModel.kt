@@ -181,7 +181,7 @@ private data class LocalShellState(
     val isRadioLoading: Boolean = false,
     val playerAccentColor: Color = Color(0xFF1A2638),
     val searchQuery: String = "",
-    val searchCategory: SearchCategory = SearchCategory.SONGS,
+    val searchCategory: SearchCategory = SearchCategory.YTDLP,
     val searchTracks: List<UiTrack> = FakeCatalogRepository.tracks,
     val searchAlbums: List<UiAlbum> = FakeCatalogRepository.albums,
     val searchArtists: List<UiArtist> = FakeCatalogRepository.artists,
@@ -315,7 +315,7 @@ data class CadenceShellUiState(
     val isRadioLoading: Boolean = false,
     val playerAccentColor: Color = Color(0xFF1A2638),
     val searchQuery: String = "",
-    val searchCategory: SearchCategory = SearchCategory.SONGS,
+    val searchCategory: SearchCategory = SearchCategory.YTDLP,
     val searchTracks: List<UiTrack> = FakeCatalogRepository.tracks,
     val searchAlbums: List<UiAlbum> = FakeCatalogRepository.albums,
     val searchArtists: List<UiArtist> = FakeCatalogRepository.artists,
@@ -391,6 +391,8 @@ class CadenceShellViewModel(
             localState.value.tracks.firstOrNull { it.id == id }
                 ?: localState.value.searchTracks.firstOrNull { it.id == id }
                 ?: localState.value.podcastEpisodes.firstOrNull { it.id == id }?.toUiTrack()
+                ?: localState.value.remotePodcastEpisodes.firstOrNull { it.id == id }?.toUiTrack()
+                ?: localState.value.ytdlpPodcastEpisodes.firstOrNull { it.id == id }?.toUiTrack()
                 ?: FakeCatalogRepository.tracks.firstOrNull { it.id == id }
         },
     )
@@ -412,10 +414,16 @@ class CadenceShellViewModel(
     ) { shell, controllerSnap, serviceMeta, prefs ->
         val effectiveQueue = if (controllerSnap.isConnected || controllerSnap.queue.isNotEmpty()) {
             controllerSnap.queue.mapIndexed { idx, item ->
+                val activeMatches = serviceMeta.activeTrackId == item.id
+                val effectiveQuality = if (activeMatches && serviceMeta.activeQualityLabel.isNotBlank()) {
+                    serviceMeta.activeQualityLabel
+                } else {
+                    serviceMeta.resolvedQualityByTrackId[item.id] ?: item.qualityLabel
+                }
                 if (idx == controllerSnap.currentTrackIndex && controllerSnap.durationSeconds > 0) {
                     item.copy(
                         durationSeconds = controllerSnap.durationSeconds,
-                        qualityLabel = serviceMeta.activeQualityLabel.ifBlank { item.qualityLabel },
+                        qualityLabel = effectiveQuality,
                     )
                 } else {
                     item
@@ -455,8 +463,17 @@ class CadenceShellViewModel(
         )
         val localFolders = LibraryOrganizer.groupByFolder(shell.localTrackEntities)
 
-        val activePodcastShows = if (shell.podcastSearchQuery.isNotBlank() && shell.remotePodcastShows.isNotEmpty()) {
-            (shell.remotePodcastShows + shell.podcastShows).distinctBy { it.id }
+        val persistedShowsById = shell.podcastShows.associateBy { it.id }
+        val mergedRemoteShows = shell.remotePodcastShows.map { remote ->
+            persistedShowsById[remote.id]?.let { persisted ->
+                persisted.copy(
+                    artworkUrl = persisted.artworkUrl ?: remote.artworkUrl,
+                    description = persisted.description ?: remote.description,
+                )
+            } ?: remote
+        }
+        val activePodcastShows = if (shell.podcastSearchQuery.isNotBlank() && mergedRemoteShows.isNotEmpty()) {
+            (mergedRemoteShows + shell.podcastShows).distinctBy { it.id }
         } else if (shell.podcastSearchQuery.isNotBlank()) {
             val q = shell.podcastSearchQuery.trim()
             shell.podcastShows.filter {
@@ -466,11 +483,27 @@ class CadenceShellViewModel(
             shell.podcastShows
         }
 
-        val activePodcastEpisodes = if (shell.podcastSearchQuery.isNotBlank() && shell.remotePodcastEpisodes.isNotEmpty()) {
-            (shell.remotePodcastEpisodes + shell.podcastEpisodes).distinctBy { it.id }
+        val persistedEpisodesById = shell.podcastEpisodes.associateBy { it.id }
+        val mergedRemoteEpisodes = shell.remotePodcastEpisodes.map { remote ->
+            persistedEpisodesById[remote.id]?.let { persisted ->
+                persisted.copy(
+                    enclosureUrl = persisted.enclosureUrl ?: remote.enclosureUrl,
+                    enclosureMimeType = persisted.enclosureMimeType ?: remote.enclosureMimeType,
+                    feedUrl = persisted.feedUrl ?: remote.feedUrl,
+                    artworkUrl = persisted.artworkUrl ?: remote.artworkUrl,
+                )
+            } ?: remote
+        }
+        val activePodcastEpisodes = if (shell.podcastSearchQuery.isNotBlank() && mergedRemoteEpisodes.isNotEmpty()) {
+            (mergedRemoteEpisodes + shell.podcastEpisodes).distinctBy { it.id }
         } else {
             shell.podcastEpisodes
         }
+
+        val metaMatchesCurrent = currentTrack == null || serviceMeta.activeTrackId == currentTrack.id
+        val isLocalCurrent = currentTrack?.id?.let {
+            it.startsWith("sample:") || it.startsWith("sample_pod:") || it.startsWith("local:")
+        } == true
 
         CadenceShellUiState(
             activeLibraryTab = shell.activeLibraryTab,
@@ -537,9 +570,27 @@ class CadenceShellViewModel(
             durationMs = controllerSnap.durationMs,
             repeatMode = controllerSnap.repeatMode,
             sleepTimer = serviceMeta.sleepTimer,
-            activeQualityLabel = serviceMeta.activeQualityLabel,
-            activeTransportLabel = serviceMeta.activeTransportLabel,
-            activeEngineRoute = serviceMeta.activeEngineRoute,
+            activeQualityLabel = if (metaMatchesCurrent) {
+                serviceMeta.activeQualityLabel
+            } else {
+                serviceMeta.resolvedQualityByTrackId[currentTrack?.id]
+                    ?: currentTrack?.qualityLabel
+                    ?: "Audio"
+            },
+            activeTransportLabel = if (metaMatchesCurrent) {
+                serviceMeta.activeTransportLabel
+            } else if (isLocalCurrent) {
+                "Local"
+            } else {
+                "Resolving…"
+            },
+            activeEngineRoute = if (metaMatchesCurrent) {
+                serviceMeta.activeEngineRoute
+            } else if (isLocalCurrent) {
+                AudioEngineRoute.EXOPLAYER_LOCAL_FALLBACK
+            } else {
+                AudioEngineRoute.EXOPLAYER_STREAM
+            },
             activeTransitionLabel = serviceMeta.activeTransitionLabel,
             isBluetoothOutputActive = serviceMeta.isBluetoothOutputActive,
             allowServerTranscoding = prefs.allowServerTranscoding,
@@ -1041,7 +1092,13 @@ class CadenceShellViewModel(
         PlaybackPreferencesStore.setIncludeMusicVideos(enabled)
         viewModelScope.launch { preferencesRepo.setIncludeMusicVideos(enabled) }
         if (localState.value.searchQuery.isNotBlank()) {
-            triggerSearch(immediate = true)
+            if (localState.value.searchCategory == SearchCategory.YTDLP ||
+                localState.value.searchCategory == SearchCategory.SONGS
+            ) {
+                triggerYtdlpSearch(immediate = true)
+            } else {
+                triggerSearch(immediate = true)
+            }
         }
     }
 
@@ -1750,10 +1807,15 @@ class CadenceShellViewModel(
     }
 
     fun playYtdlpSearchItem(item: UiYtdlpSearchItem) {
-        // yt-dlp items are played via StreamResolver which handles yt: prefixed track IDs
+        // Items are played in-app via StreamResolver which handles yt: prefixed track IDs.
         val uiTrack = item.toYtdlpUiTrack()
-        localState.update { it.copy(fallbackQueue = listOf(uiTrack), fallbackTrackIndex = 0) }
-        playbackConnection.playTracks(listOf(uiTrack), 0)
+        val playableQueue = localState.value.searchYtdlpItems
+            .filter { it.resultType != YtdlpResultType.PLAYLIST }
+            .map { it.toYtdlpUiTrack() }
+            .ifEmpty { listOf(uiTrack) }
+        val startIndex = playableQueue.indexOfFirst { it.id == uiTrack.id }.coerceAtLeast(0)
+        localState.update { it.copy(fallbackQueue = playableQueue, fallbackTrackIndex = startIndex) }
+        playbackConnection.playTracks(playableQueue, startIndex)
     }
 
     fun downloadYtdlpSearchItem(item: UiYtdlpSearchItem) {
@@ -2123,8 +2185,9 @@ class CadenceShellViewModel(
     }
 
     fun selectSearchCategory(category: SearchCategory) {
-        localState.update { it.copy(searchCategory = category) }
-        if (category == SearchCategory.YTDLP) {
+        val normalized = if (category == SearchCategory.SONGS) SearchCategory.YTDLP else category
+        localState.update { it.copy(searchCategory = normalized) }
+        if (normalized == SearchCategory.YTDLP) {
             triggerYtdlpSearch(immediate = true)
         } else {
             triggerSearch(immediate = true)
@@ -2304,8 +2367,16 @@ class CadenceShellViewModel(
         val prefs = PlaybackPreferencesStore.state.value
         if (showId.startsWith("pod_") || prefs.offlineModeEnabled) return
         val matchingShow = uiState.value.podcastShows.firstOrNull { it.id == showId }
-        val rssFeedUrl = matchingShow?.description?.substringAfter("RSS: ", "")?.trim()
+        val rssFeedUrl = matchingShow?.description
+            ?.substringAfter("RSS: ", "")
+            ?.lineSequence()
+            ?.firstOrNull()
+            ?.trim()
             ?.takeIf { it.startsWith("https://") }
+            ?: uiState.value.podcastEpisodes.firstOrNull { it.showId == showId }
+                ?.feedUrl
+                ?.trim()
+                ?.takeIf { it.startsWith("https://") }
         viewModelScope.launch {
             localState.update { it.copy(isPodcastShowLoading = true) }
             val result = if (showId.startsWith("rss_show:") && !rssFeedUrl.isNullOrBlank()) {

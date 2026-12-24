@@ -65,8 +65,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -83,7 +81,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -202,7 +199,6 @@ fun FullPlayerOverlay(
             onCollapse()
         }
     }
-    val context = LocalContext.current
     val isMetadataOnly = track.isMetadataOnly
     val lyricsMotion = remember(reducedMotion) { LyricsMotionSpec.fromReducedMotion(reducedMotion) }
 
@@ -351,22 +347,6 @@ fun FullPlayerOverlay(
                             ) {
                                 Text(stringResource(R.string.action_retry))
                             }
-                        } else if (track.id.startsWith("ytm:") || track.id.startsWith("yt:") || playbackError is PlaybackError.UnsupportedSource) {
-                            TextButton(
-                                onClick = {
-                                    val vid = track.id.removePrefix("ytm:").removePrefix("yt:")
-                                    runCatching {
-                                        val intent = Intent(
-                                            Intent.ACTION_VIEW,
-                                            Uri.parse("https://www.youtube.com/watch?v=$vid"),
-                                        )
-                                        context.startActivity(intent)
-                                    }
-                                },
-                                modifier = Modifier.testTag("full_player_open_youtube_button"),
-                            ) {
-                                Text("YouTube")
-                            }
                         } else if (queue.size > 1) {
                             TextButton(
                                 onClick = {
@@ -404,7 +384,7 @@ fun FullPlayerOverlay(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -413,17 +393,6 @@ fun FullPlayerOverlay(
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(
-                            onClick = {
-                                val watchUrl = track.resolvedYouTubeWatchUrl() ?: return@TextButton
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(watchUrl)))
-                                }
-                            },
-                            modifier = Modifier.testTag("full_player_metadata_open_youtube"),
-                        ) {
-                            Text(stringResource(R.string.metadata_only_open_youtube))
-                        }
                     }
                 }
             }

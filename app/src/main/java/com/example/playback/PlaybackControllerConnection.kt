@@ -270,7 +270,15 @@ class PlaybackControllerConnection(
         startIndex: Int,
         startPositionMs: Long,
     ) {
-        PlaybackStateBridge.clearError()
+        val targetTrack = tracks.getOrNull(startIndex)
+        if (targetTrack != null) {
+            PlaybackStateBridge.prepareForTrack(
+                trackId = targetTrack.id,
+                initialQualityLabel = targetTrack.qualityLabel,
+            )
+        } else {
+            PlaybackStateBridge.clearError()
+        }
         val mediaItems = tracks.map(::toMediaItem)
         mc.setMediaItems(mediaItems, startIndex, startPositionMs.coerceAtLeast(0L))
         mc.prepare()
@@ -342,6 +350,15 @@ class PlaybackControllerConnection(
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            mediaItem?.let { item ->
+                if (PlaybackStateBridge.meta.value.activeTrackId != item.mediaId) {
+                    val mapped = MediaItemMapper.toUiTrack(item, fallbackTrackLookup)
+                    PlaybackStateBridge.prepareForTrack(
+                        trackId = mapped.id,
+                        initialQualityLabel = mapped.qualityLabel,
+                    )
+                }
+            }
             controller?.let(::syncFromController)
         }
 

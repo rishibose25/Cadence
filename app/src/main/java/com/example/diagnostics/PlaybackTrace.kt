@@ -278,6 +278,7 @@ object PlaybackTrace {
         errorCode: String? = null,
         errorMessage: String? = null,
         extra: Map<String, String> = emptyMap(),
+        levelOverride: TraceLevel? = null,
     ) {
         val map = linkedMapOf<String, String>()
         playbackState?.let { map["state"] = it }
@@ -291,7 +292,7 @@ object PlaybackTrace {
         errorCode?.let { map["error_code"] = it }
         errorMessage?.takeIf { it.isNotBlank() }?.let { map["error_message"] = it }
         map.putAll(extra)
-        val level = if (!errorCode.isNullOrBlank()) TraceLevel.ERROR else TraceLevel.INFO
+        val level = levelOverride ?: if (!errorCode.isNullOrBlank()) TraceLevel.ERROR else TraceLevel.INFO
         record(
             category = PlaybackTraceCategory.EXOPLAYER,
             event = event,

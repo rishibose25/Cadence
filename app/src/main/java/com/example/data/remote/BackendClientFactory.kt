@@ -15,6 +15,8 @@ import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.util.concurrent.TimeUnit
 
 object BackendClientFactory {
+    const val HEADER_STREAM_USER_AGENT = "X-Cadence-Stream-User-Agent"
+
     private val json = Json {
         ignoreUnknownKeys = true
         explicitNulls = false
@@ -83,7 +85,23 @@ object BackendClientFactory {
         createStreamingOkHttpClient()
     }
 
+    private val streamUserAgentInterceptor = Interceptor { chain ->
+        val request = chain.request()
+        val streamUserAgent = request.header(HEADER_STREAM_USER_AGENT)?.trim()?.takeIf { it.isNotEmpty() }
+        if (streamUserAgent == null) {
+            chain.proceed(request)
+        } else {
+            chain.proceed(
+                request.newBuilder()
+                    .removeHeader(HEADER_STREAM_USER_AGENT)
+                    .header("User-Agent", streamUserAgent)
+                    .build(),
+            )
+        }
+    }
+
     fun createStreamingOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor(streamUserAgentInterceptor)
         .addInterceptor(ytdlpAuthInterceptor)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)

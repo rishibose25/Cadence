@@ -226,6 +226,9 @@ data class PodcastEpisodeEntity(
     @ColumnInfo(name = "artwork_url") val artworkUrl: String? = null,
     @ColumnInfo(name = "resume_position_ms") val resumePositionMs: Long = 0L,
     @ColumnInfo(name = "is_played") val isPlayed: Boolean = false,
+    @ColumnInfo(name = "enclosure_url") val enclosureUrl: String? = null,
+    @ColumnInfo(name = "enclosure_mime_type") val enclosureMimeType: String? = null,
+    @ColumnInfo(name = "feed_url") val feedUrl: String? = null,
     @ColumnInfo(name = "updated_at_ms") val updatedAtMs: Long = 0L,
 )
 

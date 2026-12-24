@@ -49,6 +49,7 @@ data class ResolvedStreamEntry(
     val contentLengthBytes: Long? = null,
     val durationMs: Long? = null,
     val resolverName: String = "unknown",
+    val userAgent: String? = null,
 )
 
 sealed interface MediaResolutionState {
@@ -192,6 +193,14 @@ class StreamResolver(
         return dir.listFiles()?.any {
             it.name.startsWith(prefix) && !it.name.endsWith(".part") && it.length() > 0L
         } == true
+    }
+
+    fun hasReadyCachedEntry(trackId: String): Boolean {
+        val prefs = PlaybackPreferencesStore.state.value
+        val targetQuality = PlaybackPreferencesStore.activeQualityFor(transportProvider())
+        val cached = synchronized(cacheLock) { cache[trackId] } ?: return false
+        return cached.qualityTier == targetQuality &&
+            !UrlExpiryEvaluator.isExpiredOrExpiringSoon(cached.expiresAtEpochMs)
     }
 
     fun canPreloadRemoteStream(): Boolean {
@@ -433,7 +442,7 @@ class StreamResolver(
         val localTrack = runCatching { database.localTrackDao().getById(safeTrackId) }.getOrNull()
         if (localTrack != null && localTrack.contentUri.isNotBlank()) {
             val contentUri = Uri.parse(localTrack.contentUri)
-            val mimeLower = localTrack.mimeType?.lowercase().orEmpty()
+            val mimeLower = localTrack.mimeType.lowercase()
             val ext = when {
                 "wav" in mimeLower -> "wav"
                 "flac" in mimeLower -> "flac"
@@ -682,6 +691,8 @@ class StreamResolver(
                 null
             }
 
+            val isDefaultUnconfiguredBackend = prefs.backendBaseUrl.trim().trimEnd('/') ==
+                com.example.BuildConfig.BACKEND_BASE_URL.trim().trimEnd('/')
             val resolvedState = when {
                 directState is MediaResolutionState.Ready -> directState
                 directState is MediaResolutionState.UnsupportedSource -> directState
@@ -691,6 +702,10 @@ class StreamResolver(
                 ytdlpState is MediaResolutionState.PreviewOnly -> ytdlpState
                 innerTubeState is MediaResolutionState.PreviewOnly -> innerTubeState
                 innerTubeState is MediaResolutionState.UnsupportedSource -> innerTubeState
+                innerTubeState is MediaResolutionState.Unavailable -> innerTubeState
+                isYouTubeTrack && innerTubeState != null && prefs.preferDirectInnerTube &&
+                    (ytdlpState == null || (ytdlpState is MediaResolutionState.NetworkFailure && isDefaultUnconfiguredBackend)) ->
+                    innerTubeState
                 // Backend YouTube resolver failures are authoritative for yt:/ytm: tracks;
                 // do not fall through to the licensed backend resolver for these IDs.
                 isYouTubeTrack && (ytdlpState != null || innerTubeState != null) -> ytdlpState ?: innerTubeState!!
@@ -796,6 +811,28 @@ class StreamResolver(
             }
 
             else -> AuthorizedPlaybackUriRegistry.get(trackId)
+                ?: runCatching { database.podcastDao().getEpisodeById(trackId) }
+                    .getOrNull()
+                    ?.let { entity ->
+                        val url = entity.enclosureUrl?.trim()?.takeIf { it.startsWith("https://") }
+                            ?: return@let null
+                        val mime = entity.enclosureMimeType?.takeIf { it.isNotBlank() }
+                            ?: if (url.contains(".m4a", ignoreCase = true)) "audio/mp4" else "audio/mpeg"
+                        val codec = when {
+                            mime.contains("mp4") || mime.contains("aac") -> "aac"
+                            mime.contains("ogg") || mime.contains("opus") -> "opus"
+                            else -> "mp3"
+                        }
+                        AuthorizedStreamDescriptor(
+                            trackId = trackId,
+                            playbackUri = url,
+                            qualityLabel = "Podcast · RSS Audio",
+                            codec = codec,
+                            mimeType = mime,
+                            durationSeconds = entity.durationSeconds.takeIf { it > 0 },
+                            offlinePermitted = true,
+                        ).also { AuthorizedPlaybackUriRegistry.register(it) }
+                    }
         }
 
         if (descriptor == null) return null
@@ -1056,7 +1093,7 @@ class StreamResolver(
             throw ce
         } catch (httpErr: HttpException) {
             when (val code = httpErr.code()) {
-                403 -> MediaResolutionState.NotAuthorized(
+                403 -> directAttempt ?: MediaResolutionState.NotAuthorized(
                     trackId = trackId,
                     errorCode = "http_403",
                     message = "Authorization denied by InnerTube backend.",
@@ -1076,17 +1113,17 @@ class StreamResolver(
                         message = "InnerTube backend returned HTTP $code for $trackId.",
                     )
                 }
-                422 -> MediaResolutionState.UnsupportedSource(
+                422 -> directAttempt ?: MediaResolutionState.UnsupportedSource(
                     trackId = trackId,
                     errorCode = "no_audio_format",
                     message = "No direct audio-only format available via InnerTube.",
                 )
-                504 -> MediaResolutionState.NetworkFailure(
+                504 -> directAttempt ?: MediaResolutionState.NetworkFailure(
                     trackId = trackId,
                     errorCode = "timeout",
                     message = "InnerTube backend timed out.",
                 )
-                else -> MediaResolutionState.Unavailable(
+                else -> directAttempt ?: MediaResolutionState.Unavailable(
                     trackId = trackId,
                     errorCode = "http_$code",
                     message = "InnerTube backend returned HTTP $code for $trackId.",
@@ -1107,7 +1144,7 @@ class StreamResolver(
                 message = ioErr.message ?: "Network failure resolving InnerTube $trackId.",
             )
         } catch (t: Throwable) {
-            MediaResolutionState.NetworkFailure(
+            directAttempt ?: MediaResolutionState.NetworkFailure(
                 trackId = trackId,
                 errorCode = "innertube_resolution_failed",
                 message = t.message ?: "InnerTube resolution failed for $trackId.",
@@ -1165,6 +1202,7 @@ class StreamResolver(
                     contentLengthBytes = stream.contentLengthBytes,
                     durationMs = stream.durationMs,
                     resolverName = RESOLVER_INNERTUBE,
+                    userAgent = stream.userAgent,
                 )
                 synchronized(cacheLock) {
                     cache[trackId] = entry

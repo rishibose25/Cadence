@@ -1,6 +1,9 @@
 package com.example.data.local.db
 
 import com.example.R
+import com.example.playback.AuthorizedPlaybackUriRegistry
+import com.example.playback.AuthorizedStreamDescriptor
+import com.example.playback.PlaybackUriValidator
 import com.example.ui.model.ArtworkResResolver
 import com.example.ui.model.RepeatMode
 import com.example.ui.model.UiAlbum
@@ -240,8 +243,32 @@ fun UiPodcastShow.toEntity(updatedAtMs: Long = System.currentTimeMillis()): Podc
         updatedAtMs = updatedAtMs,
     )
 
-fun PodcastEpisodeEntity.toUiPodcastEpisode(): UiPodcastEpisode =
-    UiPodcastEpisode(
+fun PodcastEpisodeEntity.toUiPodcastEpisode(): UiPodcastEpisode {
+    enclosureUrl?.trim()?.takeIf { it.startsWith("https://") }?.let { rawUrl ->
+        runCatching { PlaybackUriValidator.validatePublicHttpsAudioUri(rawUrl) }
+            .getOrNull()
+            ?.let { validUrl ->
+                val codec = when {
+                    enclosureMimeType?.contains("mp4", ignoreCase = true) == true ||
+                        validUrl.contains(".m4a", ignoreCase = true) -> "aac"
+                    enclosureMimeType?.contains("opus", ignoreCase = true) == true ||
+                        validUrl.contains(".opus", ignoreCase = true) -> "opus"
+                    else -> "mp3"
+                }
+                AuthorizedPlaybackUriRegistry.register(
+                    AuthorizedStreamDescriptor(
+                        trackId = episodeId,
+                        playbackUri = validUrl,
+                        qualityLabel = "Podcast · RSS Audio",
+                        codec = codec,
+                        mimeType = enclosureMimeType ?: if (codec == "aac") "audio/mp4" else "audio/mpeg",
+                        durationSeconds = durationSeconds.takeIf { it > 0 },
+                        offlinePermitted = true,
+                    ),
+                )
+            }
+    }
+    return UiPodcastEpisode(
         id = episodeId,
         showId = showId,
         showTitle = showTitle,
@@ -257,7 +284,11 @@ fun PodcastEpisodeEntity.toUiPodcastEpisode(): UiPodcastEpisode =
         artworkUrl = artworkUrl,
         resumePositionMs = resumePositionMs,
         isPlayed = isPlayed,
+        enclosureUrl = enclosureUrl,
+        enclosureMimeType = enclosureMimeType,
+        feedUrl = feedUrl,
     )
+}
 
 fun UiPodcastEpisode.toEntity(updatedAtMs: Long = System.currentTimeMillis()): PodcastEpisodeEntity =
     PodcastEpisodeEntity(
@@ -272,6 +303,9 @@ fun UiPodcastEpisode.toEntity(updatedAtMs: Long = System.currentTimeMillis()): P
         artworkUrl = artworkUrl,
         resumePositionMs = resumePositionMs,
         isPlayed = isPlayed,
+        enclosureUrl = enclosureUrl,
+        enclosureMimeType = enclosureMimeType,
+        feedUrl = feedUrl,
         updatedAtMs = updatedAtMs,
     )
 

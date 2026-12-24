@@ -57,7 +57,6 @@ import com.example.R
 import com.example.data.repository.CatalogSyncStatus
 import com.example.ui.components.ArtworkView
 import com.example.ui.components.SideTabItem
-import com.example.ui.components.TrackRowItem
 import com.example.ui.components.VerticalSideTabRail
 import com.example.ui.model.SearchCategory
 import com.example.ui.model.UiTrack
@@ -91,19 +90,13 @@ fun SearchScreen(
     onToggleYtdlpDownload: (UiYtdlpSearchItem) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    // Unified Music tab (all InnerTube results) followed by Songs, Albums, Artists, Playlists.
+    // Unified Music tab (all InnerTube results) followed by Albums, Artists, Playlists.
     val categoryTabs = listOf(
         SideTabItem(
             id = SearchCategory.YTDLP,
             label = stringResource(R.string.tab_ytdlp),
             icon = Icons.Rounded.MusicNote,
             testTag = "search_tab_ytdlp",
-        ),
-        SideTabItem(
-            id = SearchCategory.SONGS,
-            label = stringResource(R.string.tab_songs),
-            icon = Icons.Rounded.MusicNote,
-            testTag = "search_tab_songs",
         ),
         SideTabItem(
             id = SearchCategory.ALBUMS,
@@ -126,7 +119,11 @@ fun SearchScreen(
     )
 
     val q = uiState.searchQuery.trim()
-    val filteredTracks = uiState.searchTracks
+    val effectiveCategory = if (uiState.searchCategory == SearchCategory.SONGS) {
+        SearchCategory.YTDLP
+    } else {
+        uiState.searchCategory
+    }
     val filteredAlbums = uiState.searchAlbums
     val filteredArtists = uiState.searchArtists
     val filteredPlaylists = uiState.searchPlaylists
@@ -214,7 +211,7 @@ fun SearchScreen(
             }
         }
 
-        val activeSearchStatus = if (uiState.searchCategory == SearchCategory.YTDLP) {
+        val activeSearchStatus = if (effectiveCategory == SearchCategory.YTDLP) {
             uiState.searchYtdlpStatus
         } else {
             uiState.searchStatus
@@ -230,7 +227,7 @@ fun SearchScreen(
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
             VerticalSideTabRail(
                 items = categoryTabs,
-                selectedId = uiState.searchCategory,
+                selectedId = effectiveCategory,
                 onSelect = onSelectCategory,
             )
 
@@ -298,7 +295,7 @@ fun SearchScreen(
                                         )
                                         Text(
                                             text = status.reason.takeIf {
-                                                uiState.searchCategory == SearchCategory.YTDLP && it.isNotBlank()
+                                                effectiveCategory == SearchCategory.YTDLP && it.isNotBlank()
                                             } ?: stringResource(R.string.search_status_offline_detail),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -421,34 +418,7 @@ fun SearchScreen(
                     }
                 }
 
-                when (uiState.searchCategory) {
-                    SearchCategory.SONGS -> {
-                        if (filteredTracks.isEmpty() && activeSearchStatus !is CatalogSyncStatus.Loading) {
-                            item {
-                                EmptySearchState(
-                                    showTryMusicAction = true,
-                                    onTryMusic = { onSelectCategory(SearchCategory.YTDLP) },
-                                    onRetry = onRetrySearch,
-                                )
-                            }
-                        } else {
-                            items(filteredTracks, key = { it.id }) { track ->
-                                TrackRowItem(
-                                    track = track,
-                                    isCurrent = track.id == uiState.currentTrack?.id,
-                                    onClick = {
-                                        onSubmitQuery(uiState.searchQuery)
-                                        onPlayTrack(track)
-                                    },
-                                    onPlayNext = { onPlayNext(track) },
-                                    onAddToQueue = { onAddToQueue(track) },
-                                    onStartRadio = if (!track.isPodcastEpisode) ({ onStartRadio(track) }) else null,
-                                    onMoreClick = { onOpenTrackDetail(track.id) },
-                                )
-                            }
-                        }
-                    }
-
+                when (effectiveCategory) {
                     SearchCategory.ALBUMS -> {
                         if (filteredAlbums.isEmpty() && activeSearchStatus !is CatalogSyncStatus.Loading) {
                             item {
@@ -575,7 +545,8 @@ fun SearchScreen(
                         }
                     }
 
-                    SearchCategory.YTDLP -> {
+                    SearchCategory.YTDLP,
+                    SearchCategory.SONGS -> {
                         if (ytdlpItems.isEmpty() && ytdlpStatus !is CatalogSyncStatus.Loading) {
                             item {
                                 EmptySearchState(

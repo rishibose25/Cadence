@@ -434,6 +434,63 @@ class Phase8FeaturesTest {
         }
     }
 
+    @Test
+    fun migration5To6_addsEnclosureColumnsAndPersistsPlaybackUri() = runBlocking {
+        val dbFile = File(context.cacheDir, "migration_5_6_test.db").apply { delete() }
+        val openHelper = FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbFile.absolutePath)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(5) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        CadenceDatabase.MIGRATION_4_5.migrate(db)
+                    }
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build(),
+        )
+        try {
+            val sqliteDb = openHelper.writableDatabase
+            CadenceDatabase.MIGRATION_5_6.migrate(sqliteDb)
+            sqliteDb.query("PRAGMA table_info(`podcast_episodes`)").use { cursor ->
+                val cols = mutableSetOf<String>()
+                val nameIdx = cursor.getColumnIndexOrThrow("name")
+                while (cursor.moveToNext()) {
+                    cols += cursor.getString(nameIdx)
+                }
+                assertTrue("enclosure_url" in cols)
+                assertTrue("enclosure_mime_type" in cols)
+                assertTrue("feed_url" in cols)
+            }
+        } finally {
+            openHelper.close()
+            dbFile.delete()
+        }
+
+        val repo = LibraryPersistenceRepository(database)
+        val show = UiPodcastShow(
+            id = "rss_show:abc123",
+            title = "Audio Engineering Show",
+            host = "Host",
+            artworkRes = FakeCatalogRepository.tracks.first().artworkRes,
+            description = "RSS: https://example.com/feed.xml",
+        )
+        val episode = UiPodcastEpisode(
+            id = "rss_ep:ep999",
+            showId = "rss_show:abc123",
+            showTitle = "Audio Engineering Show",
+            title = "Episode 999",
+            durationSeconds = 1800,
+            artworkRes = FakeCatalogRepository.tracks.first().artworkRes,
+            enclosureUrl = "https://cdn.example.com/ep999.mp3",
+            enclosureMimeType = "audio/mpeg",
+            feedUrl = "https://example.com/feed.xml",
+        )
+        repo.upsertPodcastShowAndEpisodes(show, listOf(episode))
+        val stored = database.podcastDao().getEpisodeById("rss_ep:ep999")
+        assertEquals("https://cdn.example.com/ep999.mp3", stored?.enclosureUrl)
+        assertEquals("https://example.com/feed.xml", stored?.feedUrl)
+    }
+
     private fun int32BE(value: Int): ByteArray = byteArrayOf(
         ((value ushr 24) and 0xFF).toByte(),
         ((value ushr 16) and 0xFF).toByte(),

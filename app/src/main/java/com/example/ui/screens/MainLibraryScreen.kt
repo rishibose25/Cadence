@@ -409,7 +409,11 @@ fun MainLibraryScreen(
                     onShareShow = { onSharePodcastShow(activeShow) },
                     onPlayEpisode = { episode ->
                         onClosePodcastShow()
-                        onPlayPodcastEpisode(episode)
+                        if (episode.id.startsWith("yt:")) {
+                            onPlayYtdlpPodcastEpisode(episode)
+                        } else {
+                            onPlayPodcastEpisode(episode)
+                        }
                     },
                     onTogglePlayed = onTogglePodcastEpisodePlayed,
                     onDownloadEpisode = onDownloadPodcastEpisode,

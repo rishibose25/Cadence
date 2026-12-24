@@ -81,6 +81,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.io.IOException
 
 /**
@@ -173,8 +174,8 @@ class CadencePlaybackService : MediaLibraryService() {
             ) {
                 serviceScope.launch {
                     runCatching {
-                        if (exoPlayer.playbackState == Player.STATE_IDLE) {
-                            exoPlayer.prepare()
+                        if (unifiedPlayer.playbackState == Player.STATE_IDLE) {
+                            unifiedPlayer.prepare()
                         }
                         unifiedPlayer.play()
                     }
@@ -192,7 +193,7 @@ class CadencePlaybackService : MediaLibraryService() {
         CadenceDiagnosticsLog.init(applicationContext)
         PlaybackTrace.init(applicationContext)
         CadenceDiagnosticsLog.info("Service", "CadencePlaybackService starting")
-        streamResolver = StreamResolver(applicationContext)
+        streamResolver = streamResolverFactoryForTest?.invoke(applicationContext) ?: StreamResolver(applicationContext)
         lockManager = PlaybackLockManager(applicationContext)
         registerScreenStateReceiver()
         traceServiceLifecycle("service_create")
@@ -233,10 +234,11 @@ class CadencePlaybackService : MediaLibraryService() {
                         lockManager.releaseAll()
                         persistSnapshotNow(wasPlaying = false)
                     } else if (exoPlayer.hasNextMediaItem()) {
-                        exoPlayer.seekToNextMediaItem()
-                        exoPlayer.play()
+                        unifiedPlayer.seekToNextMediaItem()
+                        unifiedPlayer.prepare()
+                        unifiedPlayer.play()
                     } else {
-                        exoPlayer.pause()
+                        unifiedPlayer.pause()
                     }
                     syncWidgetState()
                 }
@@ -298,6 +300,9 @@ class CadencePlaybackService : MediaLibraryService() {
             PlaybackStateBridge.reportResolvedStream(trackId, resolved)
             val mergedHeaders = LinkedHashMap(dataSpec.httpRequestHeaders)
             mergedHeaders.putIfAbsent(CacheManager.HEADER_CACHE_KEY, trackId)
+            resolved.userAgent?.takeIf { it.isNotBlank() }?.let { streamUa ->
+                mergedHeaders[BackendClientFactory.HEADER_STREAM_USER_AGENT] = streamUa
+            }
             dataSpec.buildUpon()
                 .setUri(resolved.uri)
                 .setHttpRequestHeaders(mergedHeaders)
@@ -394,9 +399,9 @@ class CadencePlaybackService : MediaLibraryService() {
                     val shouldResume = rustCoordinator.status.value.isPlaying
                     rustCoordinator.stop()
                     exoPlayer.volume = 1f
-                    exoPlayer.seekTo(resumePos)
-                    exoPlayer.prepare()
-                    exoPlayer.playWhenReady = shouldResume
+                    unifiedPlayer.seekTo(resumePos)
+                    unifiedPlayer.prepare()
+                    unifiedPlayer.setPlayWhenReady(shouldResume)
                     applyDspToActivePath(dsp)
                 }
             }
@@ -450,8 +455,8 @@ class CadencePlaybackService : MediaLibraryService() {
             onNetworkRestoredResume = {
                 PlaybackStateBridge.clearError()
                 if (exoPlayer.mediaItemCount > 0) {
-                    if (exoPlayer.playbackState == Player.STATE_IDLE) {
-                        exoPlayer.prepare()
+                    if (unifiedPlayer.playbackState == Player.STATE_IDLE) {
+                        unifiedPlayer.prepare()
                     }
                     runCatching { unifiedPlayer.play() }
                         .onFailure {
@@ -519,12 +524,22 @@ class CadencePlaybackService : MediaLibraryService() {
                         RepeatMode.OFF -> Player.REPEAT_MODE_OFF
                     }
                     val shouldAutoStart = PlaybackPreferencesStore.state.value.startPlayingOnLaunch
-                    exoPlayer.setMediaItems(items, restored.currentIndex, restored.positionMs)
-                    exoPlayer.prepare()
-                    exoPlayer.playWhenReady = shouldAutoStart
+                    val currentId = restored.queue.getOrNull(restored.currentIndex)?.id
+                    val isCurrentLocalOrOffline = currentId != null && (
+                        currentId.startsWith("sample:") ||
+                            currentId.startsWith("sample_pod:") ||
+                            currentId.startsWith("local:") ||
+                            streamResolver.hasCompletedOfflineFile(currentId)
+                        )
+                    unifiedPlayer.setMediaItems(items.toMutableList(), restored.currentIndex, restored.positionMs)
+                    if (shouldAutoStart || isCurrentLocalOrOffline) {
+                        unifiedPlayer.prepare()
+                    }
                     if (shouldAutoStart) {
                         runCatching { unifiedPlayer.play() }
                             .onFailure { Log.w(TAG, "Start playing on launch deferred: ${it.message}") }
+                    } else {
+                        unifiedPlayer.setPlayWhenReady(false)
                     }
                     updateNotificationCustomLayout()
                 }
@@ -955,9 +970,9 @@ class CadencePlaybackService : MediaLibraryService() {
             val shouldResume = rustCoordinator.status.value.isPlaying
             rustCoordinator.stop()
             exoPlayer.volume = 1f
-            exoPlayer.seekTo(resumePos)
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = shouldResume
+            unifiedPlayer.seekTo(resumePos)
+            unifiedPlayer.prepare()
+            unifiedPlayer.setPlayWhenReady(shouldResume)
         }
 
         val decision = AudioProcessingPolicy.evaluate(
@@ -1027,6 +1042,322 @@ class CadencePlaybackService : MediaLibraryService() {
     private inner class CadenceUnifiedPlayer(
         private val delegate: ExoPlayer,
     ) : ForwardingPlayer(delegate) {
+        private var preFlightJob: Job? = null
+        private var preFlightTrackId: String? = null
+        private var pendingPlayAfterPreFlight: Boolean = false
+
+        private fun cancelPreFlight(clearPendingPlay: Boolean = true) {
+            preFlightJob?.cancel()
+            preFlightJob = null
+            preFlightTrackId = null
+            if (clearPendingPlay) {
+                pendingPlayAfterPreFlight = false
+            }
+        }
+
+        private fun shouldPreFlightResolve(trackId: String): Boolean {
+            if (forceRefreshTrackIds.contains(trackId)) return true
+            if (trackId.startsWith("sample:") ||
+                trackId.startsWith("sample_pod:") ||
+                trackId.startsWith("local:")
+            ) {
+                return false
+            }
+            if (streamResolver.hasCompletedOfflineFile(trackId)) return false
+            return !streamResolver.hasReadyCachedEntry(trackId)
+        }
+
+        private fun stopDelegateIfRemoteNeedsPreFlight(targetTrackId: String?) {
+            if (targetTrackId != null && !rustCoordinator.isNativeActive && shouldPreFlightResolve(targetTrackId)) {
+                if (delegate.playbackState != Player.STATE_IDLE) {
+                    delegate.stop()
+                }
+            }
+        }
+
+        private fun preparePreFlightAfterSeek(targetItem: MediaItem?, shouldAutoPlay: Boolean) {
+            if (targetItem != null && !rustCoordinator.isNativeActive && shouldPreFlightResolve(targetItem.mediaId)) {
+                if (shouldAutoPlay) {
+                    pendingPlayAfterPreFlight = true
+                }
+                startPreFlightResolution(targetItem)
+            }
+        }
+
+        private fun startPreFlightResolution(item: MediaItem) {
+            preFlightJob?.cancel()
+            val trackId = item.mediaId
+            preFlightTrackId = trackId
+            val forceRefresh = forceRefreshTrackIds.remove(trackId)
+            val excluded = excludedResolversByTrackId[trackId].orEmpty()
+            val knownDurationMs = lookupMetadataDurationMs(trackId)
+
+            preFlightJob = serviceScope.launch {
+                val state = withContext(Dispatchers.IO) {
+                    streamResolver.resolveTyped(
+                        trackId = trackId,
+                        forceRefresh = forceRefresh,
+                        preferredCodec = lastResolvedCodec,
+                        metadataDurationMs = knownDurationMs,
+                        excludedResolvers = excluded,
+                    )
+                }
+                if (delegate.currentMediaItem?.mediaId != trackId) {
+                    return@launch
+                }
+                val shouldAutoPlay = pendingPlayAfterPreFlight
+                pendingPlayAfterPreFlight = false
+                preFlightTrackId = null
+                preFlightJob = null
+
+                when (state) {
+                    is MediaResolutionState.Ready -> {
+                        delegate.prepare()
+                        if (shouldAutoPlay) {
+                            play()
+                        }
+                    }
+                    else -> {
+                        val mapped = PlaybackErrorMapper.fromResolutionState(state)
+                            ?: PlaybackError.SourceUnavailable()
+                        val msg = BackendClientFactory.redactSensitiveUrl(mapped.userMessage)
+                        CadenceDiagnosticsLog.warn(
+                            "Player",
+                            "Pre-flight resolution unavailable for $trackId (${mapped::class.simpleName}): $msg",
+                        )
+                        PlaybackStateBridge.reportError(mapped)
+                        lockManager.releaseAll()
+                        persistSnapshotNow(wasPlaying = false)
+                        syncWidgetState(forcePlaying = false)
+
+                        val isNetworkWideBlock = mapped is PlaybackError.SourceUnavailable &&
+                            mapped.detail in setOf(
+                                "login_required",
+                                "bot_challenge",
+                                "bot_challenge_detected",
+                                "http_429",
+                                "http_451",
+                            )
+                        val shouldSkipToNext = !isNetworkWideBlock && (
+                            mapped is PlaybackError.ProtectedContent ||
+                                mapped is PlaybackError.UnsupportedAudioFormat ||
+                                mapped is PlaybackError.DecoderFailed ||
+                                mapped is PlaybackError.NotAuthorized ||
+                                mapped is PlaybackError.UnsupportedSource ||
+                                mapped is PlaybackError.SourceUnavailable ||
+                                mapped is PlaybackError.PreviewOnly
+                            )
+                        if (shouldAutoPlay && shouldSkipToNext && delegate.hasNextMediaItem()) {
+                            delay(250L)
+                            if (delegate.hasNextMediaItem() && delegate.currentMediaItem?.mediaId == trackId) {
+                                seekToNextMediaItem()
+                                prepare()
+                                play()
+                            }
+                        } else {
+                            delegate.playWhenReady = false
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun setMediaItems(
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ) {
+            cancelPreFlight()
+            val targetId = mediaItems.getOrNull(startIndex.coerceAtLeast(0))?.mediaId
+            stopDelegateIfRemoteNeedsPreFlight(targetId)
+            super.setMediaItems(mediaItems, startIndex, startPositionMs)
+        }
+
+        override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) {
+            cancelPreFlight()
+            val targetId = if (resetPosition) {
+                mediaItems.firstOrNull()?.mediaId
+            } else {
+                mediaItems.getOrNull(delegate.currentMediaItemIndex.coerceAtLeast(0))?.mediaId
+            }
+            stopDelegateIfRemoteNeedsPreFlight(targetId)
+            super.setMediaItems(mediaItems, resetPosition)
+        }
+
+        override fun setMediaItems(mediaItems: MutableList<MediaItem>) {
+            cancelPreFlight()
+            stopDelegateIfRemoteNeedsPreFlight(mediaItems.firstOrNull()?.mediaId)
+            super.setMediaItems(mediaItems)
+        }
+
+        override fun setMediaItem(mediaItem: MediaItem) {
+            cancelPreFlight()
+            stopDelegateIfRemoteNeedsPreFlight(mediaItem.mediaId)
+            super.setMediaItem(mediaItem)
+        }
+
+        override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) {
+            cancelPreFlight()
+            stopDelegateIfRemoteNeedsPreFlight(mediaItem.mediaId)
+            super.setMediaItem(mediaItem, startPositionMs)
+        }
+
+        override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) {
+            cancelPreFlight()
+            stopDelegateIfRemoteNeedsPreFlight(mediaItem.mediaId)
+            super.setMediaItem(mediaItem, resetPosition)
+        }
+
+        override fun prepare() {
+            if (rustCoordinator.isNativeActive) {
+                super.prepare()
+                return
+            }
+            val currentItem = delegate.currentMediaItem
+            if (currentItem == null || !shouldPreFlightResolve(currentItem.mediaId)) {
+                super.prepare()
+                return
+            }
+            if (preFlightJob?.isActive == true && preFlightTrackId == currentItem.mediaId) {
+                return
+            }
+            startPreFlightResolution(currentItem)
+        }
+
+        override fun setPlayWhenReady(playWhenReady: Boolean) {
+            val currentItem = delegate.currentMediaItem
+            if (playWhenReady && !rustCoordinator.isNativeActive && currentItem != null) {
+                if (preFlightJob?.isActive == true && preFlightTrackId == currentItem.mediaId) {
+                    pendingPlayAfterPreFlight = true
+                    return
+                }
+                if (shouldPreFlightResolve(currentItem.mediaId)) {
+                    pendingPlayAfterPreFlight = true
+                    startPreFlightResolution(currentItem)
+                    return
+                }
+            } else if (!playWhenReady &&
+                preFlightJob?.isActive == true &&
+                preFlightTrackId == currentItem?.mediaId
+            ) {
+                cancelPreFlight()
+            }
+            super.setPlayWhenReady(playWhenReady)
+        }
+
+        private fun mutateQueueWithPreFlightGuard(
+            predictedNextTargetId: String?,
+            willReplaceOrRemoveCurrent: Boolean,
+            mutate: () -> Unit,
+        ) {
+            if (!willReplaceOrRemoveCurrent) {
+                mutate()
+                return
+            }
+            val shouldAutoPlay = delegate.playWhenReady || pendingPlayAfterPreFlight
+            cancelPreFlight()
+            stopDelegateIfRemoteNeedsPreFlight(predictedNextTargetId)
+            mutate()
+            val updatedCurrent = delegate.currentMediaItem
+            if (updatedCurrent != null && !rustCoordinator.isNativeActive && shouldPreFlightResolve(updatedCurrent.mediaId)) {
+                stopDelegateIfRemoteNeedsPreFlight(updatedCurrent.mediaId)
+                preparePreFlightAfterSeek(updatedCurrent, shouldAutoPlay = shouldAutoPlay)
+            }
+        }
+
+        override fun addMediaItem(index: Int, mediaItem: MediaItem) {
+            val wasEmpty = delegate.mediaItemCount == 0
+            mutateQueueWithPreFlightGuard(
+                predictedNextTargetId = if (wasEmpty) mediaItem.mediaId else null,
+                willReplaceOrRemoveCurrent = wasEmpty,
+            ) {
+                super.addMediaItem(index, mediaItem)
+            }
+        }
+
+        override fun addMediaItems(index: Int, mediaItems: MutableList<MediaItem>) {
+            val wasEmpty = delegate.mediaItemCount == 0
+            mutateQueueWithPreFlightGuard(
+                predictedNextTargetId = if (wasEmpty) mediaItems.firstOrNull()?.mediaId else null,
+                willReplaceOrRemoveCurrent = wasEmpty,
+            ) {
+                super.addMediaItems(index, mediaItems)
+            }
+        }
+
+        override fun removeMediaItem(index: Int) {
+            val curIdx = delegate.currentMediaItemIndex
+            val affectsCurrent = curIdx != C.INDEX_UNSET && index == curIdx
+            val nextPredicted = if (affectsCurrent) {
+                val count = delegate.mediaItemCount
+                when {
+                    curIdx + 1 < count -> delegate.getMediaItemAt(curIdx + 1).mediaId
+                    curIdx - 1 >= 0 -> delegate.getMediaItemAt(curIdx - 1).mediaId
+                    else -> null
+                }
+            } else {
+                null
+            }
+            mutateQueueWithPreFlightGuard(
+                predictedNextTargetId = nextPredicted,
+                willReplaceOrRemoveCurrent = affectsCurrent,
+            ) {
+                super.removeMediaItem(index)
+            }
+        }
+
+        override fun removeMediaItems(fromIndex: Int, toIndex: Int) {
+            val curIdx = delegate.currentMediaItemIndex
+            val affectsCurrent = curIdx != C.INDEX_UNSET && curIdx in fromIndex until toIndex
+            val nextPredicted = if (affectsCurrent) {
+                val count = delegate.mediaItemCount
+                when {
+                    toIndex < count -> delegate.getMediaItemAt(toIndex).mediaId
+                    fromIndex - 1 >= 0 -> delegate.getMediaItemAt(fromIndex - 1).mediaId
+                    else -> null
+                }
+            } else {
+                null
+            }
+            mutateQueueWithPreFlightGuard(
+                predictedNextTargetId = nextPredicted,
+                willReplaceOrRemoveCurrent = affectsCurrent,
+            ) {
+                super.removeMediaItems(fromIndex, toIndex)
+            }
+        }
+
+        override fun replaceMediaItem(index: Int, mediaItem: MediaItem) {
+            val curIdx = delegate.currentMediaItemIndex
+            val affectsCurrent = curIdx != C.INDEX_UNSET && index == curIdx
+            mutateQueueWithPreFlightGuard(
+                predictedNextTargetId = if (affectsCurrent) mediaItem.mediaId else null,
+                willReplaceOrRemoveCurrent = affectsCurrent,
+            ) {
+                super.replaceMediaItem(index, mediaItem)
+            }
+        }
+
+        override fun replaceMediaItems(
+            fromIndex: Int,
+            toIndex: Int,
+            mediaItems: MutableList<MediaItem>,
+        ) {
+            val curIdx = delegate.currentMediaItemIndex
+            val affectsCurrent = curIdx != C.INDEX_UNSET && curIdx in fromIndex until toIndex
+            val nextPredicted = if (affectsCurrent) {
+                val offset = (curIdx - fromIndex).coerceAtLeast(0)
+                mediaItems.getOrNull(offset)?.mediaId ?: mediaItems.firstOrNull()?.mediaId
+            } else {
+                null
+            }
+            mutateQueueWithPreFlightGuard(
+                predictedNextTargetId = nextPredicted,
+                willReplaceOrRemoveCurrent = affectsCurrent,
+            ) {
+                super.replaceMediaItems(fromIndex, toIndex, mediaItems)
+            }
+        }
 
         override fun play() {
             networkMonitor.clearNetworkPauseFlag()
@@ -1034,6 +1365,16 @@ class CadencePlaybackService : MediaLibraryService() {
             try {
                 if (rustCoordinator.isNativeActive) {
                     rustCoordinator.resume()
+                } else if (currentItem != null &&
+                    preFlightJob?.isActive == true &&
+                    preFlightTrackId == currentItem.mediaId
+                ) {
+                    pendingPlayAfterPreFlight = true
+                    return
+                } else if (currentItem != null && shouldPreFlightResolve(currentItem.mediaId)) {
+                    pendingPlayAfterPreFlight = true
+                    startPreFlightResolution(currentItem)
+                    return
                 } else if (!tryActivateRustOboeForCurrentTrack(currentItem)) {
                     dspProcessor.triggerAntiClickRamp(8)
                     delegate.volume = 1f
@@ -1052,6 +1393,7 @@ class CadencePlaybackService : MediaLibraryService() {
         }
 
         override fun pause() {
+            cancelPreFlight()
             prematureEndGuard.onUserAction()
             networkMonitor.clearNetworkPauseFlag()
             djStateMachine.onPause()
@@ -1068,6 +1410,7 @@ class CadencePlaybackService : MediaLibraryService() {
         }
 
         override fun stop() {
+            cancelPreFlight()
             prematureEndGuard.onUserAction()
             networkMonitor.clearNetworkPauseFlag()
             cancelActiveDjTransition()
@@ -1094,18 +1437,104 @@ class CadencePlaybackService : MediaLibraryService() {
             persistSnapshotNow(wasPlaying = isPlaying)
         }
 
-        override fun seekToNextMediaItem() {
+        override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+            val shouldAutoPlay = delegate.playWhenReady || pendingPlayAfterPreFlight
+            cancelPreFlight()
             prematureEndGuard.onUserAction()
             djStateMachine.onUserSkip()
             dspProcessor.setCrossfadeEnvelopeGain(1f)
+            val targetItem = if (mediaItemIndex in 0 until delegate.mediaItemCount) {
+                delegate.getMediaItemAt(mediaItemIndex)
+            } else {
+                null
+            }
+            stopDelegateIfRemoteNeedsPreFlight(targetItem?.mediaId)
+            super.seekTo(mediaItemIndex, positionMs)
+            preparePreFlightAfterSeek(targetItem, shouldAutoPlay = shouldAutoPlay)
+        }
+
+        override fun seekToDefaultPosition(mediaItemIndex: Int) {
+            val shouldAutoPlay = delegate.playWhenReady || pendingPlayAfterPreFlight
+            cancelPreFlight()
+            prematureEndGuard.onUserAction()
+            djStateMachine.onUserSkip()
+            dspProcessor.setCrossfadeEnvelopeGain(1f)
+            val targetItem = if (mediaItemIndex in 0 until delegate.mediaItemCount) {
+                delegate.getMediaItemAt(mediaItemIndex)
+            } else {
+                null
+            }
+            stopDelegateIfRemoteNeedsPreFlight(targetItem?.mediaId)
+            super.seekToDefaultPosition(mediaItemIndex)
+            preparePreFlightAfterSeek(targetItem, shouldAutoPlay = shouldAutoPlay)
+        }
+
+        override fun seekToNextMediaItem() {
+            val shouldAutoPlay = delegate.playWhenReady || pendingPlayAfterPreFlight
+            cancelPreFlight()
+            prematureEndGuard.onUserAction()
+            djStateMachine.onUserSkip()
+            dspProcessor.setCrossfadeEnvelopeGain(1f)
+            val nextIdx = delegate.nextMediaItemIndex
+            val targetItem = if (nextIdx != C.INDEX_UNSET && nextIdx in 0 until delegate.mediaItemCount) {
+                delegate.getMediaItemAt(nextIdx)
+            } else {
+                null
+            }
+            stopDelegateIfRemoteNeedsPreFlight(targetItem?.mediaId)
             super.seekToNextMediaItem()
+            preparePreFlightAfterSeek(targetItem, shouldAutoPlay = shouldAutoPlay)
+        }
+
+        override fun seekToNext() {
+            val shouldAutoPlay = delegate.playWhenReady || pendingPlayAfterPreFlight
+            cancelPreFlight()
+            prematureEndGuard.onUserAction()
+            djStateMachine.onUserSkip()
+            dspProcessor.setCrossfadeEnvelopeGain(1f)
+            val nextIdx = delegate.nextMediaItemIndex
+            val targetItem = if (nextIdx != C.INDEX_UNSET && nextIdx in 0 until delegate.mediaItemCount) {
+                delegate.getMediaItemAt(nextIdx)
+            } else {
+                null
+            }
+            stopDelegateIfRemoteNeedsPreFlight(targetItem?.mediaId)
+            super.seekToNext()
+            preparePreFlightAfterSeek(targetItem, shouldAutoPlay = shouldAutoPlay)
         }
 
         override fun seekToPreviousMediaItem() {
+            val shouldAutoPlay = delegate.playWhenReady || pendingPlayAfterPreFlight
+            cancelPreFlight()
             prematureEndGuard.onUserAction()
             djStateMachine.onUserSkip()
             dspProcessor.setCrossfadeEnvelopeGain(1f)
+            val prevIdx = delegate.previousMediaItemIndex
+            val targetItem = if (prevIdx != C.INDEX_UNSET && prevIdx in 0 until delegate.mediaItemCount) {
+                delegate.getMediaItemAt(prevIdx)
+            } else {
+                null
+            }
+            stopDelegateIfRemoteNeedsPreFlight(targetItem?.mediaId)
             super.seekToPreviousMediaItem()
+            preparePreFlightAfterSeek(targetItem, shouldAutoPlay = shouldAutoPlay)
+        }
+
+        override fun seekToPrevious() {
+            val shouldAutoPlay = delegate.playWhenReady || pendingPlayAfterPreFlight
+            cancelPreFlight()
+            prematureEndGuard.onUserAction()
+            djStateMachine.onUserSkip()
+            dspProcessor.setCrossfadeEnvelopeGain(1f)
+            val prevIdx = delegate.previousMediaItemIndex
+            val targetItem = if (prevIdx != C.INDEX_UNSET && prevIdx in 0 until delegate.mediaItemCount) {
+                delegate.getMediaItemAt(prevIdx)
+            } else {
+                null
+            }
+            stopDelegateIfRemoteNeedsPreFlight(targetItem?.mediaId)
+            super.seekToPrevious()
+            preparePreFlightAfterSeek(targetItem, shouldAutoPlay = shouldAutoPlay)
         }
 
         override fun isPlaying(): Boolean =
@@ -1118,6 +1547,8 @@ class CadencePlaybackService : MediaLibraryService() {
         override fun getPlayWhenReady(): Boolean =
             if (rustCoordinator.isNativeActive) {
                 rustCoordinator.status.value.isPlaying
+            } else if (preFlightJob?.isActive == true && pendingPlayAfterPreFlight) {
+                true
             } else {
                 super.getPlayWhenReady()
             }
@@ -1125,6 +1556,8 @@ class CadencePlaybackService : MediaLibraryService() {
         override fun getPlaybackState(): Int =
             if (rustCoordinator.isNativeActive) {
                 Player.STATE_READY
+            } else if (preFlightJob?.isActive == true) {
+                Player.STATE_BUFFERING
             } else {
                 super.getPlaybackState()
             }
@@ -1252,7 +1685,15 @@ class CadencePlaybackService : MediaLibraryService() {
                 prematureEndGuard.onTrackChanged(id)
                 id?.let { excludedResolversByTrackId.remove(it) }
             }
-            PlaybackStateBridge.clearError()
+            if (id != null && PlaybackStateBridge.meta.value.activeTrackId != id) {
+                val mappedTrack = MediaItemMapper.toUiTrack(mediaItem)
+                PlaybackStateBridge.prepareForTrack(
+                    trackId = id,
+                    initialQualityLabel = mappedTrack.qualityLabel,
+                )
+            } else {
+                PlaybackStateBridge.clearError()
+            }
             updateNotificationCustomLayout()
 
             if (sleepEndOfTrackActive && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
@@ -1378,7 +1819,12 @@ class CadencePlaybackService : MediaLibraryService() {
 
         override fun onPlayerError(error: PlaybackException) {
             val redactedMsg = BackendClientFactory.redactSensitiveUrl(error.message ?: "")
-            CadenceDiagnosticsLog.error("Player", "Playback error ${error.errorCodeName}: $redactedMsg")
+            val isPolicyOrBlock = PlaybackErrorMapper.isPolicyOrBlockCause(error.errorCode, error.cause)
+            if (isPolicyOrBlock) {
+                CadenceDiagnosticsLog.warn("Player", "Playback unavailable (${error.errorCodeName}): $redactedMsg")
+            } else {
+                CadenceDiagnosticsLog.error("Player", "Playback error ${error.errorCodeName}: $redactedMsg")
+            }
             val errTrackId = exoPlayer.currentMediaItem?.mediaId
             PlaybackTrace.recordPlayer(
                 event = "player_error",
@@ -1389,6 +1835,7 @@ class CadencePlaybackService : MediaLibraryService() {
                 positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
                 errorCode = error.errorCodeName,
                 errorMessage = "${error.cause?.javaClass?.simpleName ?: "PlaybackException"}: $redactedMsg",
+                levelOverride = if (isPolicyOrBlock) com.example.diagnostics.TraceLevel.WARN else null,
             )
             lockManager.releaseAll()
             persistSnapshotNow(wasPlaying = false)
@@ -1408,13 +1855,23 @@ class CadencePlaybackService : MediaLibraryService() {
                 val backendUrl = PlaybackPreferencesStore.state.value.backendBaseUrl
                 val mapped = PlaybackErrorMapper.fromPlaybackException(error, backendUrl)
                 PlaybackStateBridge.reportError(mapped)
+                val isNetworkWideBlock = mapped is PlaybackError.SourceUnavailable &&
+                    mapped.detail in setOf(
+                        "login_required",
+                        "bot_challenge",
+                        "bot_challenge_detected",
+                        "http_429",
+                        "http_451",
+                    )
                 // Fatal format, DRM, authorization, unsupported source, or decoder failures never stall the queue.
-                val shouldSkipToNext = mapped is PlaybackError.ProtectedContent ||
-                    mapped is PlaybackError.UnsupportedAudioFormat ||
-                    mapped is PlaybackError.DecoderFailed ||
-                    mapped is PlaybackError.NotAuthorized ||
-                    mapped is PlaybackError.UnsupportedSource ||
-                    mapped is PlaybackError.SourceUnavailable
+                val shouldSkipToNext = !isNetworkWideBlock && (
+                    mapped is PlaybackError.ProtectedContent ||
+                        mapped is PlaybackError.UnsupportedAudioFormat ||
+                        mapped is PlaybackError.DecoderFailed ||
+                        mapped is PlaybackError.NotAuthorized ||
+                        mapped is PlaybackError.UnsupportedSource ||
+                        mapped is PlaybackError.SourceUnavailable
+                    )
                 if (shouldSkipToNext && exoPlayer.hasNextMediaItem()) {
                     CadenceDiagnosticsLog.warn(
                         "Player",
@@ -1423,9 +1880,9 @@ class CadencePlaybackService : MediaLibraryService() {
                     serviceScope.launch {
                         delay(250L)
                         if (exoPlayer.hasNextMediaItem()) {
-                            exoPlayer.seekToNextMediaItem()
-                            exoPlayer.prepare()
-                            exoPlayer.playWhenReady = true
+                            unifiedPlayer.seekToNextMediaItem()
+                            unifiedPlayer.prepare()
+                            unifiedPlayer.play()
                         }
                     }
                 }
@@ -1577,9 +2034,9 @@ class CadencePlaybackService : MediaLibraryService() {
             if (resumeIndex in 0 until exoPlayer.mediaItemCount &&
                 exoPlayer.getMediaItemAt(resumeIndex).mediaId == trackId
             ) {
-                exoPlayer.seekTo(resumeIndex, resumePositionMs)
-                exoPlayer.prepare()
-                exoPlayer.playWhenReady = true
+                unifiedPlayer.seekTo(resumeIndex, resumePositionMs)
+                unifiedPlayer.prepare()
+                unifiedPlayer.play()
             }
         }
     }
@@ -1605,9 +2062,9 @@ class CadencePlaybackService : MediaLibraryService() {
             streamResolver.invalidate(trackId)
             val currentIndex = exoPlayer.currentMediaItemIndex
             if (currentIndex == resumeIndex && exoPlayer.currentMediaItem?.mediaId == trackId) {
-                exoPlayer.seekTo(resumeIndex, resumePositionMs)
-                exoPlayer.prepare()
-                exoPlayer.playWhenReady = true
+                unifiedPlayer.seekTo(resumeIndex, resumePositionMs)
+                unifiedPlayer.prepare()
+                unifiedPlayer.play()
             }
         }
     }
@@ -1695,9 +2152,9 @@ class CadencePlaybackService : MediaLibraryService() {
                         forceRefreshTrackIds.add(item.mediaId)
                         streamResolver.invalidate(item.mediaId)
                         val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                        exoPlayer.seekTo(exoPlayer.currentMediaItemIndex, pos)
-                        exoPlayer.prepare()
-                        exoPlayer.playWhenReady = true
+                        unifiedPlayer.seekTo(exoPlayer.currentMediaItemIndex, pos)
+                        unifiedPlayer.prepare()
+                        unifiedPlayer.play()
                     }
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
@@ -1717,9 +2174,9 @@ class CadencePlaybackService : MediaLibraryService() {
                         forceRefreshTrackIds.add(item.mediaId)
                         streamResolver.invalidate(item.mediaId)
                         val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                        exoPlayer.seekTo(exoPlayer.currentMediaItemIndex, pos)
-                        exoPlayer.prepare()
-                        exoPlayer.playWhenReady = true
+                        unifiedPlayer.seekTo(exoPlayer.currentMediaItemIndex, pos)
+                        unifiedPlayer.prepare()
+                        unifiedPlayer.play()
                     }
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
@@ -1779,8 +2236,8 @@ class CadencePlaybackService : MediaLibraryService() {
                         !unifiedPlayer.isPlaying &&
                         exoPlayer.mediaItemCount > 0
                     ) {
-                        if (exoPlayer.playbackState == Player.STATE_IDLE) {
-                            exoPlayer.prepare()
+                        if (unifiedPlayer.playbackState == Player.STATE_IDLE) {
+                            unifiedPlayer.prepare()
                         }
                         unifiedPlayer.play()
                     }
@@ -2158,7 +2615,12 @@ class CadencePlaybackService : MediaLibraryService() {
         }
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun sessionPlayerForTest(): Player = unifiedPlayer
+
     companion object {
+        @androidx.annotation.VisibleForTesting
+        internal var streamResolverFactoryForTest: ((Context) -> StreamResolver)? = null
         private const val TAG = "CadencePlaybackService"
         private const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "cadence_playback_channel"

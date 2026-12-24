@@ -138,7 +138,9 @@ object PlaybackErrorMapper {
         if (cause is MediaResolutionException) {
             val state = cause.state
             if (state is MediaResolutionState.UnsupportedSource) return true
-            if (state is MediaResolutionState.Unavailable && state.errorCode in BLOCK_OR_RATE_LIMIT_CODES) {
+            if (state is MediaResolutionState.Unavailable &&
+                (state.errorCode in BLOCK_OR_RATE_LIMIT_CODES || isBotChallengeState(state))
+            ) {
                 return true
             }
         }
@@ -149,15 +151,26 @@ object PlaybackErrorMapper {
             val msg = cause?.message.orEmpty()
             return msg.contains("429") || msg.contains("451") ||
                 msg.contains("bot_challenge", ignoreCase = true) ||
-                msg.contains("rate_limit", ignoreCase = true)
+                msg.contains("rate_limit", ignoreCase = true) ||
+                msg.contains("not a bot", ignoreCase = true)
         }
         return false
+    }
+
+    internal fun isBotChallengeState(state: MediaResolutionState.Unavailable): Boolean {
+        val code = state.errorCode?.lowercase().orEmpty()
+        if (code in setOf("login_required", "bot_challenge_detected", "bot_challenge")) return true
+        val msg = state.message
+        return msg.contains("not a bot", ignoreCase = true) ||
+            msg.contains("sign in to confirm", ignoreCase = true)
     }
 
     private val BLOCK_OR_RATE_LIMIT_CODES = setOf(
         "rate_limit_exceeded",
         "provider_rate_limited",
         "bot_challenge_detected",
+        "bot_challenge",
+        "login_required",
         "source_blocked",
         "http_429",
         "http_451",
@@ -178,11 +191,19 @@ object PlaybackErrorMapper {
             userMessage = state.message,
             canRetry = false,
         )
-        is MediaResolutionState.Unavailable -> PlaybackError.SourceUnavailable(
-            detail = state.errorCode ?: state.message,
-            userMessage = state.message,
-            canRetry = false,
-        )
+        is MediaResolutionState.Unavailable -> {
+            val detail = state.errorCode ?: state.message
+            val userMsg = if (isBotChallengeState(state)) {
+                "YouTube blocked direct playback on this network (bot check). Configure a backend server in Settings or play Podcasts/local tracks."
+            } else {
+                state.message
+            }
+            PlaybackError.SourceUnavailable(
+                detail = detail,
+                userMessage = userMsg,
+                canRetry = false,
+            )
+        }
         is MediaResolutionState.UnsupportedSource -> PlaybackError.UnsupportedSource(
             detail = state.errorCode ?: state.message,
             userMessage = state.message,
@@ -236,9 +257,9 @@ object PlaybackErrorMapper {
         if (cause is HttpDataSource.InvalidResponseCodeException && (cause.responseCode == 429 || cause.responseCode == 451)) {
             val code = cause.responseCode
             val userMsg = if (code == 429) {
-                "Source provider rate limit active (HTTP 429). Play local files or open the provider app."
+                "Source provider rate limit active (HTTP 429). Wait briefly or play Podcasts/local tracks."
             } else {
-                "Source provider restricted playback (HTTP 451). Play local files or open the provider app."
+                "Source provider restricted playback (HTTP 451). Play Podcasts or local tracks."
             }
             return PlaybackError.SourceUnavailable(
                 detail = "http_$code",

@@ -467,8 +467,8 @@
     <!-- 8D Spatial Audio, DJ Transitions & Metadata-Only Guards -->
     <string name="metadata_only_badge">Metadata Only</string>
     <string name="metadata_only_open_youtube">Open in YouTube</string>
-    <string name="metadata_only_detail_notice">Metadata-only item · Playback controls and audio effects are disabled. Open the official YouTube app or site to watch.</string>
-    <string name="metadata_only_playback_disabled_notice">YouTube items are metadata-only. Open them in the official YouTube app or play a local or authorized audio track.</string>
+    <string name="metadata_only_detail_notice">Metadata-only item · Playback controls and audio effects are unavailable until an in-app stream is resolved.</string>
+    <string name="metadata_only_playback_disabled_notice">This item has metadata only without an in-app stream. Search in the Music tab or play a local or podcast track.</string>
     <string name="metadata_only_effects_disabled_notice">Audio effects and DJ transitions apply only to local and authorized audio sources.</string>
 
     <string name="setting_spatial_8d_title">8D Spatial Movement</string>

@@ -161,6 +161,32 @@ object PlaybackStateBridge {
         _meta.update { it.copy(isNetworkPaused = paused) }
     }
 
+    fun prepareForTrack(
+        trackId: String,
+        initialQualityLabel: String,
+        initialTransportLabel: String? = null,
+    ) {
+        val isLocal = trackId.startsWith("sample:") ||
+            trackId.startsWith("sample_pod:") ||
+            trackId.startsWith("local:")
+        _meta.update { current ->
+            val cachedQuality = current.resolvedQualityByTrackId[trackId]
+            current.copy(
+                activeTrackId = trackId,
+                activeQualityLabel = cachedQuality ?: initialQualityLabel.ifBlank { "Audio" },
+                activeTransportLabel = initialTransportLabel ?: if (isLocal) "Local" else "Resolving…",
+                activeEngineRoute = if (isLocal) {
+                    AudioEngineRoute.EXOPLAYER_LOCAL_FALLBACK
+                } else {
+                    AudioEngineRoute.EXOPLAYER_STREAM
+                },
+                playbackError = null,
+                retryAttempt = 0,
+                isNetworkPaused = false,
+            )
+        }
+    }
+
     fun clearError() {
         _meta.update { it.copy(playbackError = null, retryAttempt = 0, isNetworkPaused = false) }
     }

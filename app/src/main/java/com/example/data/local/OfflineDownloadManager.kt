@@ -182,6 +182,9 @@ class OfflineDownloadManager(
             val existingBytes = if (tmpFile.exists()) tmpFile.length() else 0L
 
             val requestBuilder = Request.Builder().url(resolvedUriString).get()
+            resolved.userAgent?.takeIf { it.isNotBlank() }?.let { streamUa ->
+                requestBuilder.header("User-Agent", streamUa)
+            }
             if (existingBytes > 0L) {
                 requestBuilder.header("Range", "bytes=$existingBytes-")
             }

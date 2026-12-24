@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Album
@@ -180,19 +179,13 @@ fun TrackDetailScreen(
                         modifier = Modifier.testTag("track_detail_play_button"),
                     ) {
                         Icon(
-                            imageVector = if (track.isMetadataOnly) {
-                                Icons.AutoMirrored.Rounded.OpenInNew
-                            } else {
-                                Icons.Rounded.PlayArrow
-                            },
+                            imageVector = Icons.Rounded.PlayArrow,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.size(6.dp))
                         Text(
-                            text = stringResource(
-                                if (track.isMetadataOnly) R.string.metadata_only_open_youtube else R.string.cd_play,
-                            ),
+                            text = stringResource(R.string.cd_play),
                         )
                     }
 

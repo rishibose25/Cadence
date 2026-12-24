@@ -27,6 +27,7 @@ import com.example.data.remote.BackendClientFactory
 import com.example.data.remote.CadenceApiService
 import com.example.data.remote.DirectInnerTubeClient
 import com.example.data.remote.DirectInnerTubePlayerResult
+import com.example.data.remote.DirectPodcastClient
 import com.example.data.remote.PodcastRssFeedClient
 import com.example.playback.AuthorizedPlaybackUriRegistry
 import com.example.playback.AuthorizedStreamDescriptor
@@ -86,6 +87,7 @@ data class ArtistDetailHydration(
 class CatalogRepository(
     private val podcastRssClient: PodcastRssFeedClient? = PodcastRssFeedClient(),
     private val directInnerTubeClient: DirectInnerTubeClient? = DirectInnerTubeClient(),
+    private val directPodcastClient: DirectPodcastClient? = DirectPodcastClient(),
     private val preferDirectInnerTubeProvider: () -> Boolean = {
         com.example.playback.PlaybackPreferencesStore.state.value.preferDirectInnerTube
     },
@@ -514,7 +516,68 @@ class CatalogRepository(
                 status = CatalogSyncStatus.Idle,
             )
         }
-        val backendResult = runCatching {
+
+        val directFirst = preferDirectInnerTubeProvider()
+
+        suspend fun tryDirectFeedUrl(): PodcastSearchExecutionResult? {
+            if (!trimmed.startsWith("https://", ignoreCase = true)) return null
+            val rssClient = podcastRssClient ?: return null
+            val feedRes = suspendRunCatching {
+                rssClient.fetchRssPodcastFeed(feedUrl = trimmed, limit = 30)
+            }
+            val pair = feedRes.getOrNull() ?: return null
+            return PodcastSearchExecutionResult(
+                shows = listOf(pair.first),
+                episodes = pair.second,
+                status = CatalogSyncStatus.LiveBackend("podcast-direct/rss"),
+            )
+        }
+
+        suspend fun tryDirectDirectory(): PodcastSearchExecutionResult? {
+            val directoryResult = directPodcastClient?.search(trimmed)
+            val pair = directoryResult?.getOrNull()
+            if (pair != null && (pair.first.isNotEmpty() || pair.second.isNotEmpty())) {
+                return PodcastSearchExecutionResult(
+                    shows = pair.first,
+                    episodes = pair.second,
+                    status = CatalogSyncStatus.LiveBackend("podcast-direct/itunes"),
+                )
+            }
+            // Fallback to InnerTube podcast/episode search if iTunes returned nothing
+            val ytResult = directInnerTubeClient?.searchItems(query = trimmed, kind = "podcast", limit = 15)
+                ?.getOrNull()
+            val ytEpisodes = ytResult?.items.orEmpty().mapNotNull { dto ->
+                val videoId = dto.videoId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                UiPodcastEpisode(
+                    id = "yt:$videoId",
+                    showId = "yt:podcast:${dto.channelOrAuthor ?: "youtube"}",
+                    showTitle = dto.channelOrAuthor ?: "YouTube Podcast",
+                    title = dto.title,
+                    publishedLabel = null,
+                    durationSeconds = dto.durationSeconds ?: 0,
+                    artworkRes = R.drawable.img_album_velvet_static_1795789382118,
+                    artworkUrl = dto.thumbnailUrl,
+                )
+            }
+            if (ytEpisodes.isNotEmpty()) {
+                return PodcastSearchExecutionResult(
+                    shows = emptyList(),
+                    episodes = ytEpisodes,
+                    status = CatalogSyncStatus.LiveBackend(DirectInnerTubeClient.RESOLVER_VERSION),
+                )
+            }
+            return if (directoryResult?.isSuccess == true) {
+                PodcastSearchExecutionResult(
+                    shows = emptyList(),
+                    episodes = emptyList(),
+                    status = CatalogSyncStatus.LiveBackend("podcast-direct/itunes"),
+                )
+            } else {
+                null
+            }
+        }
+
+        suspend fun tryBackend(): Result<PodcastSearchExecutionResult> = suspendRunCatching {
             val response = serviceProvider(baseUrl).searchPodcasts(query = trimmed, limit = 20)
             PodcastSearchExecutionResult(
                 shows = response.shows.map { it.toUiPodcastShow() },
@@ -522,6 +585,19 @@ class CatalogRepository(
                 status = CatalogSyncStatus.LiveBackend(response.schemaVersion),
             )
         }
+
+        tryDirectFeedUrl()?.let { return it }
+
+        val backendResult = if (directFirst) {
+            tryDirectDirectory()?.let { return it }
+            tryBackend()
+        } else {
+            val backend = tryBackend()
+            if (backend.isSuccess) return backend.getOrThrow()
+            tryDirectDirectory()?.let { return it }
+            backend
+        }
+
         if (backendResult.isSuccess) {
             return backendResult.getOrThrow()
         }
@@ -546,25 +622,49 @@ class CatalogRepository(
     suspend fun fetchPodcastShow(
         baseUrl: String,
         showId: String,
-    ): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>> = runCatching {
-        val dto: PodcastShowDetailDto = serviceProvider(baseUrl).getPodcastShow(showId = showId, limit = 30)
-        dto.toUiPodcastShowWithEpisodes()
+    ): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>> {
+        if (showId.startsWith("yt:playlist:")) {
+            return fetchYtdlpPodcastEpisodes(
+                baseUrl = baseUrl,
+                playlistId = showId.removePrefix("yt:playlist:"),
+            )
+        }
+        return suspendRunCatching {
+            val dto: PodcastShowDetailDto = serviceProvider(baseUrl).getPodcastShow(showId = showId, limit = 30)
+            dto.toUiPodcastShowWithEpisodes()
+        }
     }
 
     suspend fun fetchPodcastFeed(
         baseUrl: String,
         feedUrl: String,
         limit: Int = 30,
-    ): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>> = runCatching {
-        runCatching {
-            val dto: PodcastShowDetailDto = serviceProvider(baseUrl).getRssPodcastFeed(
-                feedUrl = feedUrl.trim(),
-            )
-            dto.toUiPodcastShowWithEpisodes()
-        }.getOrElse { backendErr ->
-            val client = podcastRssClient ?: throw backendErr
-            client.fetchRssPodcastFeed(feedUrl = feedUrl.trim(), limit = limit)
+    ): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>> = suspendRunCatching {
+        val cleanedUrl = feedUrl.trim()
+        val directClient = podcastRssClient
+        val directFirst = directClient != null && preferDirectInnerTubeProvider()
+
+        if (directFirst) {
+            val directAttempt = suspendRunCatching {
+                directClient!!.fetchRssPodcastFeed(feedUrl = cleanedUrl, limit = limit)
+            }
+            if (directAttempt.isSuccess) {
+                return@suspendRunCatching directAttempt.getOrThrow()
+            }
         }
+
+        val backendAttempt = suspendRunCatching {
+            val dto: PodcastShowDetailDto = serviceProvider(baseUrl).getRssPodcastFeed(feedUrl = cleanedUrl)
+            dto.toUiPodcastShowWithEpisodes()
+        }
+        if (backendAttempt.isSuccess) {
+            return@suspendRunCatching backendAttempt.getOrThrow()
+        }
+
+        if (!directFirst && directClient != null) {
+            return@suspendRunCatching directClient.fetchRssPodcastFeed(feedUrl = cleanedUrl, limit = limit)
+        }
+        throw backendAttempt.exceptionOrNull() ?: IllegalStateException("Unable to load RSS feed.")
     }
 
     private fun PodcastShowDetailDto.toUiPodcastShowWithEpisodes(): Pair<UiPodcastShow, List<UiPodcastEpisode>> {
@@ -642,14 +742,63 @@ class CatalogRepository(
         playlistId: String,
         limit: Int = 50,
         authorizationHeader: String? = null,
-    ): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>> = suspendRunCatching {
-        val dto: YtdlpEpisodeListResponseDto = serviceProvider(baseUrl).getYtdlpPodcastEpisodes(
-            playlistId = playlistId,
-            limit = limit,
-            authorization = authorizationHeader?.trim()?.takeIf { it.isNotEmpty() },
-            requestId = java.util.UUID.randomUUID().toString(),
-        )
-        dto.toUiPodcastShowWithEpisodes()
+    ): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>> {
+        val direct = directInnerTubeClient
+        val directFirst = direct != null && preferDirectInnerTubeProvider()
+
+        suspend fun tryDirectPlaylist(): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>>? {
+            if (direct == null) return null
+            return direct.playlistDetail(playlistId).map { playlist ->
+                val cleanShowId = if (playlist.id.startsWith("yt:playlist:")) {
+                    playlist.id
+                } else {
+                    "yt:playlist:${playlistId.removePrefix("yt:playlist:").removePrefix("VL").trim()}"
+                }
+                val episodes = playlist.tracks.take(limit).map { track ->
+                    UiPodcastEpisode(
+                        id = track.id,
+                        showId = cleanShowId,
+                        showTitle = playlist.title,
+                        title = track.title,
+                        description = null,
+                        publishedLabel = null,
+                        durationSeconds = track.durationSeconds,
+                        artworkRes = R.drawable.img_album_velvet_static_1795789382118,
+                        artworkUrl = track.artworkUrl ?: playlist.artworkUrl,
+                        resumePositionMs = 0L,
+                        isPlayed = false,
+                        enclosureUrl = null,
+                    )
+                }
+                val show = UiPodcastShow(
+                    id = cleanShowId,
+                    title = playlist.title,
+                    host = playlist.subtitle.ifBlank { "YouTube" },
+                    artworkRes = R.drawable.img_album_velvet_static_1795789382118,
+                    artworkUrl = playlist.artworkUrl,
+                    description = playlist.subtitle,
+                    episodeCount = episodes.size,
+                    latestEpisodeTitle = episodes.firstOrNull()?.title.orEmpty(),
+                )
+                show to episodes
+            }
+        }
+
+        suspend fun tryBackendPlaylist(): Result<Pair<UiPodcastShow, List<UiPodcastEpisode>>> = suspendRunCatching {
+            val dto: YtdlpEpisodeListResponseDto = serviceProvider(baseUrl).getYtdlpPodcastEpisodes(
+                playlistId = playlistId,
+                limit = limit,
+                authorization = authorizationHeader?.trim()?.takeIf { it.isNotEmpty() },
+                requestId = java.util.UUID.randomUUID().toString(),
+            )
+            dto.toUiPodcastShowWithEpisodes()
+        }
+
+        val first = if (directFirst) tryDirectPlaylist() else tryBackendPlaylist()
+        if (first != null && first.isSuccess) return first
+        val second = if (directFirst) tryBackendPlaylist() else tryDirectPlaylist()
+        if (second != null && second.isSuccess) return second
+        return first ?: second ?: Result.failure(IllegalStateException("Unable to load podcast playlist episodes."))
     }
 
     suspend fun searchYtdlp(

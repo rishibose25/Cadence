@@ -94,6 +94,7 @@ data class DirectInnerTubeAudioStream(
     val durationMs: Long?,
     val expiresAtEpochMs: Long,
     val loudnessDb: Double?,
+    val userAgent: String? = null,
 )
 
 sealed interface DirectInnerTubePlayerResult {
@@ -120,6 +121,9 @@ class DirectInnerTubeClient(
         ignoreUnknownKeys = true
         isLenient = true
     }
+
+    @Volatile
+    private var cachedVisitorData: String? = null
 
     suspend fun searchCatalog(
         query: String,
@@ -398,20 +402,144 @@ class DirectInnerTubeClient(
                 message = "Invalid YouTube video identifier.",
             )
         }
-        try {
-            val body = buildJsonObject {
-                putContext()
-                put("videoId", videoId)
+
+        var bestFailure: DirectInnerTubePlayerResult? = null
+        var attemptedVisitorIdFetch = false
+        for (profile in PLAYER_CLIENT_PROFILES) {
+            var attempt = attemptPlayerResolve(
+                profile = profile,
+                videoId = videoId,
+                quality = quality,
+                acceptCodecs = acceptCodecs,
+            )
+            val needsVisitorRetry = attempt is DirectInnerTubePlayerResult.Unavailable &&
+                (
+                    attempt.errorCode == "login_required" ||
+                        attempt.errorCode == "bot_challenge" ||
+                        attempt.message.contains("bot", ignoreCase = true) ||
+                        attempt.message.contains("sign in", ignoreCase = true)
+                    )
+            if (needsVisitorRetry &&
+                cachedVisitorData.isNullOrBlank() &&
+                !attemptedVisitorIdFetch
+            ) {
+                attemptedVisitorIdFetch = true
+                val fetchedVisitor = fetchVisitorDataIfNeeded()
+                if (!fetchedVisitor.isNullOrBlank()) {
+                    attempt = attemptPlayerResolve(
+                        profile = profile,
+                        videoId = videoId,
+                        quality = quality,
+                        acceptCodecs = acceptCodecs,
+                    )
+                }
             }
-            val root = postJson("$BASE_URL/player?prettyPrint=false", body)
-            parsePlayerResponse(root, videoId = videoId, quality = quality, acceptCodecs = acceptCodecs)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (io: IOException) {
-            DirectInnerTubePlayerResult.NetworkFailure(io.message ?: "Unable to reach YouTube Music.")
-        } catch (t: Throwable) {
-            DirectInnerTubePlayerResult.Unavailable("innertube_error", t.message ?: "InnerTube playback error.")
+
+            if (attempt is DirectInnerTubePlayerResult.Ready) {
+                return@withContext attempt
+            }
+            if (attempt is DirectInnerTubePlayerResult.Unavailable && attempt.errorCode == "live_stream") {
+                return@withContext attempt
+            }
+            bestFailure = pickMoreInformativeFailure(bestFailure, attempt)
         }
+
+        bestFailure ?: DirectInnerTubePlayerResult.Unavailable(
+            errorCode = "no_audio_format",
+            message = "No direct unencrypted audio URL returned by InnerTube.",
+        )
+    }
+
+    private suspend fun attemptPlayerResolve(
+        profile: PlayerClientProfile,
+        videoId: String,
+        quality: String,
+        acceptCodecs: String?,
+    ): DirectInnerTubePlayerResult = try {
+        val body = buildJsonObject {
+            putClientContext(profile)
+            put("videoId", videoId)
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+            if (profile.origin != null) {
+                putJsonObject("playbackContext") {
+                    putJsonObject("contentPlaybackContext") {
+                        put("html5Preference", "HTML5_PREF_WANTS")
+                    }
+                }
+            }
+        }
+        val root = postJsonWithProfile(profile.playerEndpoint, body, profile)
+        parsePlayerResponse(
+            root = root,
+            videoId = videoId,
+            quality = quality,
+            acceptCodecs = acceptCodecs,
+            userAgent = profile.userAgent,
+        )
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (io: IOException) {
+        DirectInnerTubePlayerResult.NetworkFailure(
+            io.message ?: "Unable to reach YouTube (${profile.clientName}).",
+        )
+    } catch (t: Throwable) {
+        DirectInnerTubePlayerResult.Unavailable(
+            errorCode = "innertube_error",
+            message = t.message ?: "InnerTube playback error (${profile.clientName}).",
+        )
+    }
+
+    private suspend fun fetchVisitorDataIfNeeded(): String? {
+        cachedVisitorData?.takeIf { it.isNotBlank() }?.let { return it }
+        val endpoints = listOf(
+            "$BASE_URL/visitor_id?prettyPrint=false" to WEB_REMIX_PROFILE,
+            "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false" to WEB_EMBEDDED_PROFILE,
+        )
+        for ((endpoint, profile) in endpoints) {
+            val resolved = try {
+                val body = buildJsonObject {
+                    putClientContext(profile)
+                }
+                val root = postJsonWithProfile(
+                    url = endpoint,
+                    payload = body,
+                    profile = profile,
+                )
+                val fromResponseContext = root["responseContext"]?.jsonObject
+                    ?.get("visitorData")?.jsonPrimitive?.contentOrNull?.trim()
+                val fromTopLevel = root["visitorData"]?.jsonPrimitive?.contentOrNull?.trim()
+                fromResponseContext?.takeIf { it.isNotEmpty() }
+                    ?: fromTopLevel?.takeIf { it.isNotEmpty() }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            if (resolved != null) {
+                cachedVisitorData = resolved
+                return resolved
+            }
+        }
+        return null
+    }
+
+    private fun pickMoreInformativeFailure(
+        current: DirectInnerTubePlayerResult?,
+        candidate: DirectInnerTubePlayerResult,
+    ): DirectInnerTubePlayerResult {
+        if (current == null) return candidate
+        fun priority(result: DirectInnerTubePlayerResult): Int = when (result) {
+            is DirectInnerTubePlayerResult.Ready -> 50
+            is DirectInnerTubePlayerResult.CipherProtected -> 40
+            is DirectInnerTubePlayerResult.Unavailable -> when (result.errorCode) {
+                "login_required", "bot_challenge_detected", "bot_challenge" -> 35
+                "no_audio_format", "innertube_error" -> 20
+                else -> 30
+            }
+            is DirectInnerTubePlayerResult.NetworkFailure -> 10
+        }
+        return if (priority(candidate) > priority(current)) candidate else current
     }
 
     private fun buildSearchBody(query: String, params: String?): JsonObject = buildJsonObject {
@@ -423,29 +551,57 @@ class DirectInnerTubeClient(
     }
 
     private fun kotlinx.serialization.json.JsonObjectBuilder.putContext() {
+        putClientContext(WEB_REMIX_PROFILE)
+    }
+
+    private fun kotlinx.serialization.json.JsonObjectBuilder.putClientContext(profile: PlayerClientProfile) {
         putJsonObject("context") {
             putJsonObject("client") {
-                put("clientName", "WEB_REMIX")
-                put("clientVersion", CLIENT_VERSION)
+                put("clientName", profile.clientName)
+                put("clientVersion", profile.clientVersion)
                 put("hl", locale)
                 put("gl", region)
+                cachedVisitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
+                profile.deviceMake?.let { put("deviceMake", it) }
+                profile.deviceModel?.let { put("deviceModel", it) }
+                profile.osName?.let { put("osName", it) }
+                profile.osVersion?.let { put("osVersion", it) }
+                profile.androidSdkVersion?.let { put("androidSdkVersion", it) }
+            }
+            putJsonObject("user") {
+                put("lockedSafetyMode", false)
+            }
+            profile.thirdPartyEmbedUrl?.let { embedUrl ->
+                putJsonObject("thirdParty") {
+                    put("embedUrl", embedUrl)
+                }
             }
         }
     }
 
-    private suspend fun postJson(url: String, payload: JsonObject): JsonObject {
+    private suspend fun postJson(url: String, payload: JsonObject): JsonObject =
+        postJsonWithProfile(url = url, payload = payload, profile = WEB_REMIX_PROFILE)
+
+    private suspend fun postJsonWithProfile(
+        url: String,
+        payload: JsonObject,
+        profile: PlayerClientProfile,
+    ): JsonObject {
         val requestBody = payload.toString().toRequestBody(JSON_MEDIA_TYPE)
-        val request = Request.Builder()
+        val requestBuilder = Request.Builder()
             .url(url)
             .post(requestBody)
             .header("Content-Type", "application/json; charset=utf-8")
             .header("Accept", "application/json")
-            .header("Origin", "https://music.youtube.com")
-            .header("Referer", "https://music.youtube.com/")
-            .header("User-Agent", USER_AGENT)
-            .header("X-YouTube-Client-Name", "67")
-            .header("X-YouTube-Client-Version", CLIENT_VERSION)
-            .build()
+            .header("User-Agent", profile.userAgent)
+            .header("X-YouTube-Client-Name", profile.headerClientId)
+            .header("X-YouTube-Client-Version", profile.clientVersion)
+        cachedVisitorData?.takeIf { it.isNotBlank() }?.let {
+            requestBuilder.header("X-Goog-Visitor-Id", it)
+        }
+        profile.origin?.let { requestBuilder.header("Origin", it) }
+        profile.referer?.let { requestBuilder.header("Referer", it) }
+        val request = requestBuilder.build()
 
         return suspendCancellableCoroutine { cont ->
             val call = httpClient.newCall(request)
@@ -468,6 +624,11 @@ class DirectInnerTubeClient(
                         }
                         try {
                             val parsed = json.parseToJsonElement(text).jsonObject
+                            val respVisitor = parsed["responseContext"]?.jsonObject
+                                ?.get("visitorData")?.jsonPrimitive?.contentOrNull?.trim()
+                            if (!respVisitor.isNullOrEmpty()) {
+                                cachedVisitorData = respVisitor
+                            }
                             if (cont.isActive) cont.resume(parsed)
                         } catch (t: Throwable) {
                             if (cont.isActive) {
@@ -633,11 +794,13 @@ class DirectInnerTubeClient(
         videoId: String,
         quality: String,
         acceptCodecs: String?,
+        userAgent: String? = null,
     ): DirectInnerTubePlayerResult {
         val playability = root["playabilityStatus"]?.jsonObject
         val status = playability?.get("status")?.jsonPrimitive?.contentOrNull?.uppercase()
         if (status != null && status != "OK") {
-            val reason = playability["reason"]?.jsonPrimitive?.contentOrNull
+            val reason = InnerTubeJsonParser.extractText(playability["reason"])
+                ?: InnerTubeJsonParser.extractText(playability["errorScreen"])
                 ?: "Track unavailable on YouTube Music ($status)."
             return DirectInnerTubePlayerResult.Unavailable(
                 errorCode = status.lowercase(),
@@ -655,10 +818,21 @@ class DirectInnerTubeClient(
 
         val streamingData = root["streamingData"]?.jsonObject
         val adaptive = streamingData?.get("adaptiveFormats")?.jsonArray ?: JsonArray(emptyList())
+        val progressive = streamingData?.get("formats")?.jsonArray ?: JsonArray(emptyList())
         val audioFormats = adaptive.mapNotNull { it as? JsonObject }.filter { fmt ->
             fmt["mimeType"]?.jsonPrimitive?.contentOrNull?.lowercase()?.startsWith("audio/") == true
         }
-        if (audioFormats.isEmpty()) {
+        val progressiveAudioFormats = progressive.mapNotNull { it as? JsonObject }.filter { fmt ->
+            val mime = fmt["mimeType"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+            val hasAudioTrack = fmt.containsKey("audioChannels") ||
+                fmt.containsKey("audioSampleRate") ||
+                "mp4a" in mime ||
+                "opus" in mime ||
+                "vorbis" in mime ||
+                mime.startsWith("audio/")
+            hasAudioTrack
+        }
+        if (audioFormats.isEmpty() && progressiveAudioFormats.isEmpty()) {
             return DirectInnerTubePlayerResult.Unavailable(
                 errorCode = "no_audio_format",
                 message = "No audio-only format returned by InnerTube.",
@@ -667,22 +841,28 @@ class DirectInnerTubeClient(
 
         val direct = mutableListOf<JsonObject>()
         var sawCipherOrDrm = false
-        for (fmt in audioFormats) {
-            val drm = fmt["drmFamilies"]
-            if (drm is JsonArray && drm.isNotEmpty()) {
-                sawCipherOrDrm = true
-                continue
-            }
-            val url = fmt["url"]?.jsonPrimitive?.contentOrNull?.trim()
-            if (url.isNullOrBlank()) {
-                if (fmt.containsKey("signatureCipher") || fmt.containsKey("cipher")) {
+        fun collectDirectFormats(candidates: List<JsonObject>) {
+            for (fmt in candidates) {
+                val drm = fmt["drmFamilies"]
+                if (drm is JsonArray && drm.isNotEmpty()) {
                     sawCipherOrDrm = true
+                    continue
                 }
-                continue
+                val url = fmt["url"]?.jsonPrimitive?.contentOrNull?.trim()
+                if (url.isNullOrBlank()) {
+                    if (fmt.containsKey("signatureCipher") || fmt.containsKey("cipher")) {
+                        sawCipherOrDrm = true
+                    }
+                    continue
+                }
+                if (url.startsWith("https://")) {
+                    direct.add(fmt)
+                }
             }
-            if (url.startsWith("https://")) {
-                direct.add(fmt)
-            }
+        }
+        collectDirectFormats(audioFormats)
+        if (direct.isEmpty()) {
+            collectDirectFormats(progressiveAudioFormats)
         }
 
         if (direct.isEmpty()) {
@@ -747,6 +927,7 @@ class DirectInnerTubeClient(
                 durationMs = durationMs,
                 expiresAtEpochMs = expiresAtEpochMs,
                 loudnessDb = loudnessDb,
+                userAgent = userAgent,
             ),
         )
     }
@@ -780,12 +961,98 @@ class DirectInnerTubeClient(
         return nowMs + fallbackTtlS.coerceAtLeast(60L) * 1000L
     }
 
+    private data class PlayerClientProfile(
+        val clientName: String,
+        val clientVersion: String,
+        val headerClientId: String,
+        val playerEndpoint: String,
+        val userAgent: String,
+        val origin: String? = null,
+        val referer: String? = null,
+        val deviceMake: String? = null,
+        val deviceModel: String? = null,
+        val osName: String? = null,
+        val osVersion: String? = null,
+        val androidSdkVersion: Int? = null,
+        val thirdPartyEmbedUrl: String? = null,
+    )
+
     companion object {
         const val RESOLVER_VERSION = "innertube-direct/web_remix"
         private const val BASE_URL = "https://music.youtube.com/youtubei/v1"
+        private const val YOUTUBE_PLAYER_URL = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
         private const val CLIENT_VERSION = "1.20250115.01.00"
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+        private val WEB_REMIX_PROFILE = PlayerClientProfile(
+            clientName = "WEB_REMIX",
+            clientVersion = CLIENT_VERSION,
+            headerClientId = "67",
+            playerEndpoint = "$BASE_URL/player?prettyPrint=false",
+            userAgent = USER_AGENT,
+            origin = "https://music.youtube.com",
+            referer = "https://music.youtube.com/",
+        )
+
+        private val WEB_EMBEDDED_PROFILE = PlayerClientProfile(
+            clientName = "WEB_EMBEDDED_PLAYER",
+            clientVersion = CLIENT_VERSION,
+            headerClientId = "56",
+            playerEndpoint = YOUTUBE_PLAYER_URL,
+            userAgent = USER_AGENT,
+            origin = "https://www.youtube.com",
+            referer = "https://www.youtube.com/",
+            thirdPartyEmbedUrl = "https://www.youtube.com/",
+        )
+
+        private val PLAYER_CLIENT_PROFILES = listOf(
+            PlayerClientProfile(
+                clientName = "ANDROID_VR",
+                clientVersion = "1.61.48",
+                headerClientId = "28",
+                playerEndpoint = YOUTUBE_PLAYER_URL,
+                userAgent = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                deviceMake = "Oculus",
+                deviceModel = "Quest 3",
+                osName = "Android",
+                osVersion = "12L",
+                androidSdkVersion = 32,
+            ),
+            PlayerClientProfile(
+                clientName = "IOS",
+                clientVersion = "20.10.4",
+                headerClientId = "5",
+                playerEndpoint = YOUTUBE_PLAYER_URL,
+                userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
+                deviceMake = "Apple",
+                deviceModel = "iPhone16,2",
+                osName = "iPhone",
+                osVersion = "18.3.2.22D82",
+            ),
+            PlayerClientProfile(
+                clientName = "ANDROID_MUSIC",
+                clientVersion = "7.29.52",
+                headerClientId = "21",
+                playerEndpoint = "$BASE_URL/player?prettyPrint=false",
+                userAgent = "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip",
+                osName = "Android",
+                osVersion = "14",
+                androidSdkVersion = 34,
+            ),
+            PlayerClientProfile(
+                clientName = "ANDROID",
+                clientVersion = "20.10.38",
+                headerClientId = "3",
+                playerEndpoint = YOUTUBE_PLAYER_URL,
+                userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                osName = "Android",
+                osVersion = "14",
+                androidSdkVersion = 34,
+            ),
+            WEB_EMBEDDED_PROFILE,
+            WEB_REMIX_PROFILE,
+        )
 
         private const val PARAMS_SONGS = "EgWKAQIIAWoKEAkQBRAKEAMQBA=="
         private const val PARAMS_ALBUMS = "EgWKAQIYAWoKEAkQChAFEAMQBA=="

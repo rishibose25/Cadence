@@ -40,7 +40,7 @@ abstract class CadenceDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "cadence_library.db"
-        const val SCHEMA_VERSION = 5
+        const val SCHEMA_VERSION = 6
 
         /**
          * Explicit non-destructive migration from v1 (initial library/queue schema)
@@ -233,6 +233,18 @@ abstract class CadenceDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Explicit non-destructive migration from v5 to v6 (persists RSS enclosure URL,
+         * MIME type, and feed URL on podcast_episodes so saved episodes remain playable).
+         */
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `podcast_episodes` ADD COLUMN `enclosure_url` TEXT")
+                db.execSQL("ALTER TABLE `podcast_episodes` ADD COLUMN `enclosure_mime_type` TEXT")
+                db.execSQL("ALTER TABLE `podcast_episodes` ADD COLUMN `feed_url` TEXT")
+            }
+        }
+
         @Volatile
         private var instance: CadenceDatabase? = null
 
@@ -243,7 +255,13 @@ abstract class CadenceDatabase : RoomDatabase() {
                     CadenceDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                    )
                     .build()
                     .also { instance = it }
             }

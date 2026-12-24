@@ -61,6 +61,7 @@ class PodcastRssFeedClient(
         var showArtworkUrl: String? = null
 
         var inItem = false
+        var inShowImage = false
         var itemTitle = ""
         var itemDescription: String? = null
         var itemPubDate: String? = null
@@ -78,6 +79,7 @@ class PodcastRssFeedClient(
                     val tag = parser.name?.lowercase().orEmpty()
                     if (tag == "item" || tag == "entry") {
                         inItem = true
+                        inShowImage = false
                         itemTitle = ""
                         itemDescription = null
                         itemPubDate = null
@@ -96,17 +98,48 @@ class PodcastRssFeedClient(
                                     itemEnclosureMime = rawType
                                 }
                         }
+                    } else if (tag == "link" && inItem) {
+                        val rel = parser.getAttributeValue(null, "rel")?.trim()?.lowercase()
+                        val href = parser.getAttributeValue(null, "href")?.trim()
+                        val rawType = parser.getAttributeValue(null, "type")?.trim()
+                        if (rel == "enclosure" && !href.isNullOrBlank() && itemEnclosureUrl == null) {
+                            runCatching { PlaybackUriValidator.validatePublicHttpsAudioUri(href) }
+                                .getOrNull()?.let { validUrl ->
+                                    itemEnclosureUrl = validUrl
+                                    itemEnclosureMime = rawType
+                                }
+                        }
+                    } else if (tag == "content" && inItem && itemEnclosureUrl == null) {
+                        val rawUrl = parser.getAttributeValue(null, "url")?.trim()
+                        val rawType = parser.getAttributeValue(null, "type")?.trim()
+                        val isAudioCandidate = rawType.isNullOrBlank() ||
+                            rawType.startsWith("audio/", ignoreCase = true) ||
+                            rawUrl?.contains(".mp3", ignoreCase = true) == true ||
+                            rawUrl?.contains(".m4a", ignoreCase = true) == true
+                        if (isAudioCandidate && !rawUrl.isNullOrBlank()) {
+                            runCatching { PlaybackUriValidator.validatePublicHttpsAudioUri(rawUrl) }
+                                .getOrNull()?.let { validUrl ->
+                                    itemEnclosureUrl = validUrl
+                                    itemEnclosureMime = rawType
+                                }
+                        }
                     } else if (tag == "image" && !inItem) {
+                        inShowImage = true
                         val href = parser.getAttributeValue(null, "href")?.trim()
                         if (!href.isNullOrBlank() && href.startsWith("https://")) {
                             showArtworkUrl = href
+                        }
+                    } else if (tag == "url" && inShowImage && !inItem) {
+                        val urlText = safeNextText(parser).trim()
+                        if (urlText.startsWith("https://") && showArtworkUrl == null) {
+                            showArtworkUrl = urlText
                         }
                     } else if (tag == "image" && inItem) {
                         val href = parser.getAttributeValue(null, "href")?.trim()
                         if (!href.isNullOrBlank() && href.startsWith("https://")) {
                             itemArtworkUrl = href
                         }
-                    } else if (tag == "title") {
+                    } else if (tag == "title" && !inShowImage) {
                         val text = safeNextText(parser).trim()
                         if (text.isNotEmpty()) {
                             if (inItem) itemTitle = text else showTitle = text
@@ -130,6 +163,9 @@ class PodcastRssFeedClient(
 
                 XmlPullParser.END_TAG -> {
                     val tag = parser.name?.lowercase().orEmpty()
+                    if (tag == "image" && !inItem) {
+                        inShowImage = false
+                    }
                     if ((tag == "item" || tag == "entry") && inItem) {
                         inItem = false
                         val audioUrl = itemEnclosureUrl

@@ -47,6 +47,7 @@ class CadenceShellStateTest {
             SearchCategory.entries,
         )
         assertTrue(SearchCategory.entries.none { it.name.equals("VIDEOS", ignoreCase = true) })
+        assertEquals(SearchCategory.YTDLP, CadenceShellUiState().searchCategory)
     }
 
     @Test

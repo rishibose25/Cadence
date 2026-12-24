@@ -584,4 +584,470 @@ class InnerTubeIntegrationTest {
             com.example.data.remote.BackendClientFactory.sanitizeStoredBaseUrl("https://cadence.myhome.example/", fallback),
         )
     }
+
+    @Test
+    fun `direct innertube player falls back across clients to unencrypted url with matched userAgent`() = runTest {
+        val cipherOnlyJson = """
+            {
+              "playabilityStatus": { "status": "OK" },
+              "videoDetails": { "videoId": "dQw4w9WgXcQ", "lengthSeconds": "213" },
+              "streamingData": {
+                "adaptiveFormats": [
+                  {
+                    "mimeType": "audio/webm; codecs=\"opus\"",
+                    "bitrate": 160000,
+                    "signatureCipher": "s=abc&url=https://example.com"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val directIosJson = """
+            {
+              "playabilityStatus": { "status": "OK" },
+              "videoDetails": { "videoId": "dQw4w9WgXcQ", "lengthSeconds": "213" },
+              "streamingData": {
+                "expiresInSeconds": "3600",
+                "adaptiveFormats": [
+                  {
+                    "url": "https://rr1---sn-4g5e6nsz.googlevideo.com/videoplayback?expire=4102444800",
+                    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                    "bitrate": 128000,
+                    "contentLength": "3400000"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val seenClients = mutableListOf<String>()
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = okio.Buffer()
+                req.body?.writeTo(buf)
+                val bodyStr = buf.readUtf8()
+                val clientName = when {
+                    "\"ANDROID_VR\"" in bodyStr -> "ANDROID_VR"
+                    "\"IOS\"" in bodyStr -> "IOS"
+                    "\"ANDROID\"" in bodyStr -> "ANDROID"
+                    else -> "WEB_REMIX"
+                }
+                seenClients += clientName
+                val respJson = if (clientName == "IOS") directIosJson else cipherOnlyJson
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(respJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = com.example.data.remote.DirectInnerTubeClient(httpClient = mockHttp)
+        val result = client.resolveDirectAudioStream(videoId = "dQw4w9WgXcQ")
+        assertTrue("Expected Ready but got $result", result is com.example.data.remote.DirectInnerTubePlayerResult.Ready)
+        val stream = (result as com.example.data.remote.DirectInnerTubePlayerResult.Ready).stream
+        assertEquals(listOf("ANDROID_VR", "IOS"), seenClients)
+        assertTrue(stream.url.startsWith("https://rr1---sn-4g5e6nsz.googlevideo.com/"))
+        assertTrue(stream.userAgent?.contains("com.google.ios.youtube") == true)
+    }
+
+    @Test
+    fun `stream resolver preserves cipher_protected instead of overwriting with default backend connection error`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        PlaybackPreferencesStore.setOfflineModeEnabled(false)
+        PlaybackPreferencesStore.setPreferInnerTubeResolver(true)
+        PlaybackPreferencesStore.setPreferDirectInnerTube(true)
+        PlaybackPreferencesStore.setBackendBaseUrl(BuildConfig.BACKEND_BASE_URL)
+
+        val cipherOnlyJson = """
+            {
+              "playabilityStatus": { "status": "OK" },
+              "videoDetails": { "videoId": "dQw4w9WgXcQ", "lengthSeconds": "213" },
+              "streamingData": {
+                "adaptiveFormats": [
+                  {
+                    "mimeType": "audio/webm; codecs=\"opus\"",
+                    "bitrate": 160000,
+                    "signatureCipher": "s=abc&url=https://example.com"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(cipherOnlyJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val offlineBackend = Proxy.newProxyInstance(
+            CadenceApiService::class.java.classLoader,
+            arrayOf(CadenceApiService::class.java),
+        ) { _, _, _ ->
+            throw java.io.IOException("Failed to connect to /10.0.2.2:8443")
+        } as CadenceApiService
+
+        val repo = CatalogRepository(
+            podcastRssClient = null,
+            directInnerTubeClient = com.example.data.remote.DirectInnerTubeClient(httpClient = mockHttp),
+            directPodcastClient = null,
+            serviceProvider = { offlineBackend },
+        )
+        val resolver = StreamResolver(
+            context = context,
+            catalogRepository = repo,
+            transportProvider = { com.example.playback.NetworkTransport.WIFI_UNMETERED },
+            authorizationTokenProvider = { null },
+        )
+        val state = resolver.resolveTyped(trackId = "yt:dQw4w9WgXcQ", forceRefresh = true)
+        assertTrue("Expected UnsupportedSource but got $state", state is MediaResolutionState.UnsupportedSource)
+        assertEquals("cipher_protected", (state as MediaResolutionState.UnsupportedSource).errorCode)
+    }
+
+    @Test
+    fun `direct podcast discovery and yt playlist podcasts work standalone without backend`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        PlaybackPreferencesStore.setOfflineModeEnabled(false)
+
+        val itunesShowJson = """
+            {
+              "resultCount": 1,
+              "results": [
+                {
+                  "collectionName": "Syntax FM",
+                  "artistName": "Wes Bos & Scott Tolinski",
+                  "feedUrl": "https://feed.syntax.fm/rss",
+                  "artworkUrl600": "https://syntax.fm/art600.jpg",
+                  "primaryGenreName": "Technology",
+                  "trackCount": 800
+                }
+              ]
+            }
+        """.trimIndent()
+        val itunesEpJson = """
+            {
+              "resultCount": 1,
+              "results": [
+                {
+                  "trackName": "Audio APIs on Android",
+                  "collectionName": "Syntax FM",
+                  "feedUrl": "https://feed.syntax.fm/rss",
+                  "episodeUrl": "https://media.syntax.fm/ep800.mp3",
+                  "episodeFileExtension": "mp3",
+                  "trackTimeMillis": 2400000,
+                  "releaseDate": "2026-12-01T10:00:00Z",
+                  "artworkUrl600": "https://syntax.fm/ep800.jpg",
+                  "episodeGuid": "syntax-800"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val mockPodcastHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                val body = if ("entity=podcastEpisode" in url) itunesEpJson else itunesShowJson
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val playlistJson = """
+            {
+              "header": {
+                "musicDetailHeaderRenderer": {
+                  "title": { "runs": [{ "text": "Tech Talks Podcast" }] },
+                  "subtitle": { "runs": [{ "text": "Playlist • 2026" }] }
+                }
+              },
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "contents": [{
+                            "musicPlaylistShelfRenderer": {
+                              "contents": [{
+                                "musicResponsiveListItemRenderer": {
+                                  "overlay": {
+                                    "musicItemThumbnailOverlayRenderer": {
+                                      "content": {
+                                        "musicPlayButtonRenderer": {
+                                          "playNavigationEndpoint": { "watchEndpoint": { "videoId": "pod12345678" } }
+                                        }
+                                      }
+                                    }
+                                  },
+                                  "flexColumns": [
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Episode One" }] } } },
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "45:00" }] } } }
+                                  ]
+                                }
+                              }]
+                            }
+                          }]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            }
+        """.trimIndent()
+        val mockInnerTubeHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(playlistJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val offlineBackend = Proxy.newProxyInstance(
+            CadenceApiService::class.java.classLoader,
+            arrayOf(CadenceApiService::class.java),
+        ) { _, _, _ ->
+            throw java.io.IOException("Failed to connect to /10.0.2.2:8443")
+        } as CadenceApiService
+
+        val repo = CatalogRepository(
+            podcastRssClient = null,
+            directInnerTubeClient = com.example.data.remote.DirectInnerTubeClient(httpClient = mockInnerTubeHttp),
+            directPodcastClient = com.example.data.remote.DirectPodcastClient(httpClient = mockPodcastHttp),
+            preferDirectInnerTubeProvider = { true },
+            serviceProvider = { offlineBackend },
+        )
+
+        val searchResult = repo.searchPodcasts("https://10.0.2.2:8443", "syntax")
+        assertTrue(searchResult.status is com.example.data.repository.CatalogSyncStatus.LiveBackend)
+        assertEquals(1, searchResult.shows.size)
+        assertEquals("Syntax FM", searchResult.shows[0].title)
+        assertEquals(1, searchResult.episodes.size)
+        assertEquals("https://media.syntax.fm/ep800.mp3", searchResult.episodes[0].enclosureUrl)
+
+        val resolver = StreamResolver(
+            context = context,
+            catalogRepository = repo,
+            transportProvider = { com.example.playback.NetworkTransport.WIFI_UNMETERED },
+            authorizationTokenProvider = { null },
+        )
+        val epState = resolver.resolveTyped(trackId = searchResult.episodes[0].id, forceRefresh = true)
+        assertTrue("Expected Ready RSS episode but got $epState", epState is MediaResolutionState.Ready)
+        assertEquals("https://media.syntax.fm/ep800.mp3", (epState as MediaResolutionState.Ready).entry.uri.toString())
+
+        val ytPlResult = repo.fetchYtdlpPodcastEpisodes("https://10.0.2.2:8443", "PLpodtest1")
+        assertTrue(ytPlResult.isSuccess)
+        val (ytShow, ytEps) = ytPlResult.getOrThrow()
+        assertEquals("yt:playlist:PLpodtest1", ytShow.id)
+        assertEquals("Tech Talks Podcast", ytShow.title)
+        assertEquals(1, ytEps.size)
+        assertEquals("yt:pod12345678", ytEps[0].id)
+    }
+
+    @Test
+    fun `direct innertube player fetches visitor_id on login_required and retries with X-Goog-Visitor-Id`() = runTest {
+        val loginRequiredJson = """
+            {
+              "playabilityStatus": {
+                "status": "LOGIN_REQUIRED",
+                "reason": "Sign in to confirm you’re not a bot"
+              }
+            }
+        """.trimIndent()
+        val visitorIdJson = """
+            {
+              "responseContext": {
+                "visitorData": "Cgtabcdef12345visitor"
+              }
+            }
+        """.trimIndent()
+        val readyJson = """
+            {
+              "playabilityStatus": { "status": "OK" },
+              "videoDetails": { "videoId": "f0i95p5l67Y", "lengthSeconds": "240" },
+              "streamingData": {
+                "expiresInSeconds": "3600",
+                "adaptiveFormats": [
+                  {
+                    "url": "https://rr2---sn-4g5e6nsz.googlevideo.com/videoplayback?expire=4102444800",
+                    "mimeType": "audio/webm; codecs=\"opus\"",
+                    "bitrate": 160000,
+                    "contentLength": "4800000"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val seenVisitorHeaders = mutableListOf<String?>()
+        val seenUrls = mutableListOf<String>()
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                val visitorHeader = req.header("X-Goog-Visitor-Id")
+                seenUrls += url
+                seenVisitorHeaders += visitorHeader
+                val body = when {
+                    "visitor_id" in url -> visitorIdJson
+                    visitorHeader == "Cgtabcdef12345visitor" -> readyJson
+                    else -> loginRequiredJson
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = com.example.data.remote.DirectInnerTubeClient(httpClient = mockHttp)
+        val result = client.resolveDirectAudioStream(videoId = "f0i95p5l67Y")
+        assertTrue("Expected Ready after visitor_id retry but got $result", result is com.example.data.remote.DirectInnerTubePlayerResult.Ready)
+        assertTrue(seenUrls.any { "visitor_id" in it })
+        assertTrue(seenVisitorHeaders.contains("Cgtabcdef12345visitor"))
+        assertTrue(
+            (result as com.example.data.remote.DirectInnerTubePlayerResult.Ready)
+                .stream.url.startsWith("https://rr2---sn-4g5e6nsz.googlevideo.com/"),
+        )
+    }
+
+    @Test
+    fun `playbackErrorMapper classifies login_required bot challenge as non-retryable policy block`() {
+        val state = MediaResolutionState.Unavailable(
+            trackId = "yt:f0i95p5l67Y",
+            errorCode = "login_required",
+            message = "Sign in to confirm you’re not a bot",
+        )
+        assertTrue(
+            com.example.playback.PlaybackErrorMapper.isPolicyOrBlockCause(
+                androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                com.example.playback.MediaResolutionException(state),
+            ),
+        )
+        assertFalse(
+            com.example.playback.PlaybackErrorMapper.isRecoverableCause(
+                androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                com.example.playback.MediaResolutionException(state),
+            ),
+        )
+        val mapped = com.example.playback.PlaybackErrorMapper.fromResolutionState(state)
+        assertTrue(mapped is com.example.playback.PlaybackError.SourceUnavailable)
+        assertFalse(mapped!!.canRetry)
+        assertTrue(mapped.userMessage.contains("bot check", ignoreCase = true))
+    }
+
+    @Test
+    fun `streamResolver preserves login_required instead of unreachable default backend error`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        PlaybackPreferencesStore.setOfflineModeEnabled(false)
+        PlaybackPreferencesStore.setPreferInnerTubeResolver(true)
+        PlaybackPreferencesStore.setPreferDirectInnerTube(true)
+        PlaybackPreferencesStore.setBackendBaseUrl(BuildConfig.BACKEND_BASE_URL)
+
+        val loginRequiredJson = """
+            {
+              "playabilityStatus": {
+                "status": "LOGIN_REQUIRED",
+                "reason": "Sign in to confirm you’re not a bot"
+              }
+            }
+        """.trimIndent()
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                val body = if ("visitor_id" in url) "{}" else loginRequiredJson
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val offlineBackend = Proxy.newProxyInstance(
+            CadenceApiService::class.java.classLoader,
+            arrayOf(CadenceApiService::class.java),
+        ) { _, _, _ ->
+            throw java.io.IOException("Failed to connect to /10.0.2.2:8443")
+        } as CadenceApiService
+
+        val repo = CatalogRepository(
+            podcastRssClient = null,
+            directInnerTubeClient = com.example.data.remote.DirectInnerTubeClient(httpClient = mockHttp),
+            directPodcastClient = null,
+            serviceProvider = { offlineBackend },
+        )
+        val resolver = StreamResolver(
+            context = context,
+            catalogRepository = repo,
+            transportProvider = { com.example.playback.NetworkTransport.WIFI_UNMETERED },
+            authorizationTokenProvider = { null },
+        )
+        val state = resolver.resolveTyped(trackId = "yt:f0i95p5l67Y", forceRefresh = true)
+        assertTrue("Expected Unavailable but got $state", state is MediaResolutionState.Unavailable)
+        assertEquals("login_required", (state as MediaResolutionState.Unavailable).errorCode)
+    }
+
+    @Test
+    fun `direct innertube player falls back to progressive format with audio when adaptiveFormats has no url`() = runTest {
+        val progressiveJson = """
+            {
+              "playabilityStatus": { "status": "OK" },
+              "videoDetails": { "videoId": "f0i95p5l67Y", "lengthSeconds": "205" },
+              "streamingData": {
+                "formats": [
+                  {
+                    "url": "https://rr3---sn-4g5e6nsz.googlevideo.com/videoplayback?itag=18&expire=1999999999",
+                    "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                    "bitrate": 520000,
+                    "audioChannels": 2,
+                    "audioSampleRate": "44100",
+                    "contentLength": "12400000"
+                  }
+                ],
+                "adaptiveFormats": []
+              }
+            }
+        """.trimIndent()
+
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(progressiveJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = com.example.data.remote.DirectInnerTubeClient(httpClient = mockHttp)
+        val result = client.resolveDirectAudioStream(videoId = "f0i95p5l67Y")
+        assertTrue("Expected Ready from progressive audio-bearing format but got $result", result is com.example.data.remote.DirectInnerTubePlayerResult.Ready)
+        val stream = (result as com.example.data.remote.DirectInnerTubePlayerResult.Ready).stream
+        assertEquals("aac", stream.codec)
+        assertTrue(stream.url.startsWith("https://rr3---sn-4g5e6nsz.googlevideo.com/"))
+    }
 }

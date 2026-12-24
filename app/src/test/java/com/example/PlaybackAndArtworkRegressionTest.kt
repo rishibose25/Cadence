@@ -23,13 +23,30 @@ import com.example.data.local.db.toUiPodcastEpisode
 import com.example.data.local.db.toUiPodcastShow
 import com.example.data.local.db.toUiTrack
 import com.example.data.remote.BackendClientFactory
+import com.example.data.remote.CadenceApiService
+import com.example.data.remote.DirectInnerTubeClient
+import com.example.data.repository.CatalogRepository
+import com.example.diagnostics.PlaybackTrace
 import com.example.playback.CadencePlaybackService
 import com.example.playback.MediaItemMapper
+import com.example.playback.NetworkTransport
+import com.example.playback.PlaybackError
+import com.example.playback.PlaybackPreferencesStore
+import com.example.playback.PlaybackStateBridge
 import com.example.playback.StreamResolver
 import com.example.playback.TracingHttpDataSource
 import com.example.ui.model.ArtworkResResolver
 import com.example.widget.CadenceWidgetStateStore
 import com.example.widget.WidgetPlaybackState
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertFalse
+import org.robolectric.shadows.ShadowLooper
+import java.io.IOException
+import java.lang.reflect.Proxy
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -60,6 +77,8 @@ class PlaybackAndArtworkRegressionTest {
 
     @After
     fun tearDown() {
+        CadencePlaybackService.streamResolverFactoryForTest = null
+        PlaybackStateBridge.clearError()
         CacheManager.releaseAudioCache()
         CacheManager.clearAudioCache(context)
         CadenceWidgetStateStore.clear(context)
@@ -296,5 +315,124 @@ class PlaybackAndArtworkRegressionTest {
             ),
         )
         assertEquals(R.drawable.ic_widget_music_note, CadenceWidgetStateStore.load(context).artworkRes)
+    }
+
+    @Test
+    fun switchingFromPreparedTrackToBotBlockedYouTubeTrackUsesPreFlightWithoutExoPlayerException() {
+        PlaybackTrace.clear()
+        PlaybackStateBridge.clearError()
+        PlaybackPreferencesStore.setOfflineModeEnabled(false)
+        PlaybackPreferencesStore.setPreferInnerTubeResolver(true)
+        PlaybackPreferencesStore.setPreferDirectInnerTube(true)
+        PlaybackPreferencesStore.setBackendBaseUrl(BuildConfig.BACKEND_BASE_URL)
+
+        val loginRequiredJson = """
+            {
+              "playabilityStatus": {
+                "status": "LOGIN_REQUIRED",
+                "reason": "Sign in to confirm you’re not a bot"
+              }
+            }
+        """.trimIndent()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                val body = if ("visitor_id" in url) "{}" else loginRequiredJson
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val offlineBackend = Proxy.newProxyInstance(
+            CadenceApiService::class.java.classLoader,
+            arrayOf(CadenceApiService::class.java),
+        ) { _, _, _ ->
+            throw IOException("Offline test backend")
+        } as CadenceApiService
+
+        val repo = CatalogRepository(
+            podcastRssClient = null,
+            directInnerTubeClient = DirectInnerTubeClient(httpClient = mockHttp),
+            directPodcastClient = null,
+            preferDirectInnerTubeProvider = { true },
+            serviceProvider = { offlineBackend },
+        )
+        lateinit var testResolver: StreamResolver
+        CadencePlaybackService.streamResolverFactoryForTest = { appCtx ->
+            StreamResolver(
+                context = appCtx,
+                catalogRepository = repo,
+                transportProvider = { NetworkTransport.WIFI_UNMETERED },
+                authorizationTokenProvider = { null },
+            ).also { testResolver = it }
+        }
+
+        val controller = Robolectric.buildService(CadencePlaybackService::class.java).create()
+        try {
+            val service = controller.get()
+            val player = service.sessionPlayerForTest()
+
+            // First prepare a local sample track so delegate ExoPlayer is no longer STATE_IDLE
+            // (reproducing startup queue restoration on sample:t1).
+            val localItem = MediaItem.Builder()
+                .setMediaId("sample:t1")
+                .setUri(testResolver.buildVirtualUri("sample:t1"))
+                .build()
+            player.setMediaItems(mutableListOf(localItem), 0, 0L)
+            player.prepare()
+
+            val waitPrepareDeadline = System.currentTimeMillis() + 5_000L
+            while (player.playbackState == androidx.media3.common.Player.STATE_BUFFERING &&
+                System.currentTimeMillis() < waitPrepareDeadline
+            ) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(20L)
+            }
+
+            // Now switch to a two-item YouTube queue that hits LOGIN_REQUIRED bot check.
+            val ytItem1 = MediaItem.Builder()
+                .setMediaId("yt:f0i95p5l67Y")
+                .setUri(testResolver.buildVirtualUri("yt:f0i95p5l67Y"))
+                .build()
+            val ytItem2 = MediaItem.Builder()
+                .setMediaId("yt:dQw4w9WgXcQ")
+                .setUri(testResolver.buildVirtualUri("yt:dQw4w9WgXcQ"))
+                .build()
+
+            player.setMediaItems(mutableListOf(ytItem1, ytItem2), 0, 0L)
+            player.prepare()
+            player.play()
+
+            val waitErrorDeadline = System.currentTimeMillis() + 5_000L
+            while (PlaybackStateBridge.meta.value.playbackError == null &&
+                System.currentTimeMillis() < waitErrorDeadline
+            ) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(25L)
+            }
+            ShadowLooper.idleMainLooper()
+
+            val reportedError = PlaybackStateBridge.meta.value.playbackError
+            assertTrue(
+                "Expected SourceUnavailable bot-check error, got $reportedError",
+                reportedError is PlaybackError.SourceUnavailable,
+            )
+            assertEquals("login_required", (reportedError as PlaybackError.SourceUnavailable).detail)
+            assertFalse(reportedError.canRetry)
+            assertEquals("Must stay on selected track instead of skipping queue", 0, player.currentMediaItemIndex)
+
+            val exoPlayerErrors = PlaybackTrace.snapshot().filter { it.event == "player_error" }
+            assertTrue(
+                "ExoPlayerImplInternal must not receive synchronous MediaResolutionException during pre-flight; saw $exoPlayerErrors",
+                exoPlayerErrors.isEmpty(),
+            )
+        } finally {
+            CadencePlaybackService.streamResolverFactoryForTest = null
+            controller.destroy()
+        }
     }
 }
