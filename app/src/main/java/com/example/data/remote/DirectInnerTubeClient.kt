@@ -97,6 +97,22 @@ data class DirectInnerTubeAudioStream(
     val userAgent: String? = null,
 )
 
+open class InnerTubeHttpException(
+    val statusCode: Int,
+    message: String,
+    cause: Throwable? = null,
+) : IOException(message, cause)
+
+class InnerTubeRateLimitException(
+    val clientName: String,
+    message: String = "InnerTube rate limit (HTTP 429) for $clientName",
+) : InnerTubeHttpException(429, message)
+
+class InnerTubeForbiddenException(
+    val clientName: String,
+    message: String = "InnerTube access forbidden (HTTP 403) for $clientName",
+) : InnerTubeHttpException(403, message)
+
 sealed interface DirectInnerTubePlayerResult {
     data class Ready(val stream: DirectInnerTubeAudioStream) : DirectInnerTubePlayerResult
     data class CipherProtected(val message: String) : DirectInnerTubePlayerResult
@@ -405,7 +421,8 @@ class DirectInnerTubeClient(
 
         var bestFailure: DirectInnerTubePlayerResult? = null
         var attemptedVisitorIdFetch = false
-        for (profile in PLAYER_CLIENT_PROFILES) {
+        val sortedProfiles = PLAYER_CLIENT_PROFILES.sortedBy { if (isProfileCooledDown(it.clientName)) 1 else 0 }
+        for (profile in sortedProfiles) {
             var attempt = attemptPlayerResolve(
                 profile = profile,
                 videoId = videoId,
@@ -436,6 +453,7 @@ class DirectInnerTubeClient(
             }
 
             if (attempt is DirectInnerTubePlayerResult.Ready) {
+                clearProfileCooldown(profile.clientName)
                 return@withContext attempt
             }
             if (attempt is DirectInnerTubePlayerResult.Unavailable && attempt.errorCode == "live_stream") {
@@ -479,6 +497,18 @@ class DirectInnerTubeClient(
         )
     } catch (ce: CancellationException) {
         throw ce
+    } catch (rl: InnerTubeRateLimitException) {
+        markProfileCooldown(profile.clientName, 120_000L)
+        DirectInnerTubePlayerResult.Unavailable(
+            errorCode = "http_429",
+            message = "YouTube rate limited client profile ${profile.clientName}.",
+        )
+    } catch (fb: InnerTubeForbiddenException) {
+        markProfileCooldown(profile.clientName, 60_000L)
+        DirectInnerTubePlayerResult.Unavailable(
+            errorCode = "http_403",
+            message = "YouTube rejected client profile ${profile.clientName}.",
+        )
     } catch (io: IOException) {
         DirectInnerTubePlayerResult.NetworkFailure(
             io.message ?: "Unable to reach YouTube (${profile.clientName}).",
@@ -616,9 +646,17 @@ class DirectInnerTubeClient(
                         val text = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
                             if (cont.isActive) {
-                                cont.resumeWithException(
-                                    IOException("InnerTube HTTP ${resp.code}"),
-                                )
+                                when (resp.code) {
+                                    429 -> cont.resumeWithException(
+                                        InnerTubeRateLimitException(profile.clientName),
+                                    )
+                                    403 -> cont.resumeWithException(
+                                        InnerTubeForbiddenException(profile.clientName),
+                                    )
+                                    else -> cont.resumeWithException(
+                                        InnerTubeHttpException(resp.code, "InnerTube HTTP ${resp.code}"),
+                                    )
+                                }
                             }
                             return
                         }
@@ -903,7 +941,7 @@ class DirectInnerTubeClient(
 
         val url = selected["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val rawMime = selected["mimeType"]?.jsonPrimitive?.contentOrNull ?: "audio/webm"
-        val baseMime = rawMime.substringBefore(';').trim()
+        val baseMime = if (rawMime.startsWith("audio/")) rawMime.substringBefore(';').trim() else "audio/mp4"
         val codec = normalizeCodec(rawMime)
         val bitrateKbps = selected["bitrate"]?.jsonPrimitive?.intOrNull?.let { (it / 1000).coerceAtLeast(1) }
         val sampleRate = selected["audioSampleRate"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
@@ -1006,6 +1044,72 @@ class DirectInnerTubeClient(
             thirdPartyEmbedUrl = "https://www.youtube.com/",
         )
 
+        private val TV_SIMPLY_EMBEDDED_PROFILE = PlayerClientProfile(
+            clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientVersion = "2.0",
+            headerClientId = "85",
+            playerEndpoint = YOUTUBE_PLAYER_URL,
+            userAgent = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) Version/6.0 TV Safari/537.36",
+            origin = "https://www.youtube.com",
+            referer = "https://www.youtube.com/tv",
+            deviceMake = "Samsung",
+            deviceModel = "SmartTV",
+            thirdPartyEmbedUrl = "https://www.youtube.com/",
+        )
+
+        private val ANDROID_TESTSUITE_PROFILE = PlayerClientProfile(
+            clientName = "ANDROID_TESTSUITE",
+            clientVersion = "1.9",
+            headerClientId = "82",
+            playerEndpoint = YOUTUBE_PLAYER_URL,
+            userAgent = "Google-Test-Suite-Robot/1.9 (Linux; Android 14)",
+            osName = "Android",
+            osVersion = "14",
+            androidSdkVersion = 34,
+        )
+
+        private val MEDIA_CONNECT_PROFILE = PlayerClientProfile(
+            clientName = "MEDIA_CONNECT",
+            clientVersion = "1.0",
+            headerClientId = "78",
+            playerEndpoint = YOUTUBE_PLAYER_URL,
+            userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 MediaConnect/1.0",
+            origin = "https://www.youtube.com",
+            referer = "https://www.youtube.com/",
+        )
+
+        private val IOS_MUSIC_PROFILE = PlayerClientProfile(
+            clientName = "IOS_MUSIC",
+            clientVersion = "7.28.1",
+            headerClientId = "26",
+            playerEndpoint = "$BASE_URL/player?prettyPrint=false",
+            userAgent = "com.google.ios.youtubemusic/7.28.1 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
+            deviceMake = "Apple",
+            deviceModel = "iPhone16,2",
+            osName = "iPhone",
+            osVersion = "18.3.2.22D82",
+        )
+
+        private val profileCooldowns = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private const val DEFAULT_COOLDOWN_MS = 60_000L
+
+        fun markProfileCooldown(clientName: String, durationMs: Long = DEFAULT_COOLDOWN_MS) {
+            profileCooldowns[clientName] = System.currentTimeMillis() + durationMs
+        }
+
+        fun isProfileCooledDown(clientName: String): Boolean {
+            val expiry = profileCooldowns[clientName] ?: return false
+            if (System.currentTimeMillis() >= expiry) {
+                profileCooldowns.remove(clientName)
+                return false
+            }
+            return true
+        }
+
+        fun clearProfileCooldown(clientName: String) {
+            profileCooldowns.remove(clientName)
+        }
+
         private val PLAYER_CLIENT_PROFILES = listOf(
             PlayerClientProfile(
                 clientName = "ANDROID_VR",
@@ -1030,6 +1134,10 @@ class DirectInnerTubeClient(
                 osName = "iPhone",
                 osVersion = "18.3.2.22D82",
             ),
+            TV_SIMPLY_EMBEDDED_PROFILE,
+            ANDROID_TESTSUITE_PROFILE,
+            MEDIA_CONNECT_PROFILE,
+            IOS_MUSIC_PROFILE,
             PlayerClientProfile(
                 clientName = "ANDROID_MUSIC",
                 clientVersion = "7.29.52",

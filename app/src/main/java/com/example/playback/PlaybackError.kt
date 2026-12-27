@@ -103,7 +103,17 @@ object PlaybackErrorMapper {
 
     fun isPolicyOrBlockStatusCode(code: Int): Boolean = code in setOf(401, 403, 429, 451)
 
+    fun isCdnStreamUrlExpired(cause: Throwable?): Boolean {
+        if (cause !is HttpDataSource.InvalidResponseCodeException) return false
+        val uriStr = cause.dataSpec.uri.toString().lowercase()
+        val isCdnUrl = uriStr.contains("googlevideo.com") || uriStr.contains("videoplayback")
+        return isCdnUrl && (cause.responseCode == 403 || cause.responseCode == 410)
+    }
+
     fun isRecoverableCause(errorCode: Int, cause: Throwable?): Boolean {
+        if (isCdnStreamUrlExpired(cause)) {
+            return true
+        }
         if (isPolicyOrBlockCause(errorCode, cause)) {
             return false
         }
@@ -118,6 +128,9 @@ object PlaybackErrorMapper {
     }
 
     fun isAuthorizationDeniedCause(errorCode: Int, cause: Throwable?): Boolean {
+        if (isCdnStreamUrlExpired(cause)) {
+            return false
+        }
         if (cause is MediaResolutionException && cause.state is MediaResolutionState.NotAuthorized) {
             return true
         }
@@ -132,6 +145,9 @@ object PlaybackErrorMapper {
     }
 
     fun isPolicyOrBlockCause(errorCode: Int, cause: Throwable?): Boolean {
+        if (isCdnStreamUrlExpired(cause)) {
+            return false
+        }
         if (isAuthorizationDeniedCause(errorCode, cause)) {
             return true
         }
@@ -195,13 +211,15 @@ object PlaybackErrorMapper {
             val detail = state.errorCode ?: state.message
             val userMsg = if (isBotChallengeState(state)) {
                 "YouTube blocked direct playback on this network (bot check). Configure a backend server in Settings or play Podcasts/local tracks."
+            } else if (state.errorCode == "http_429") {
+                "YouTube rate limited playback requests. Waiting briefly before next attempt."
             } else {
                 state.message
             }
             PlaybackError.SourceUnavailable(
                 detail = detail,
                 userMessage = userMsg,
-                canRetry = false,
+                canRetry = state.errorCode == "http_429",
             )
         }
         is MediaResolutionState.UnsupportedSource -> PlaybackError.UnsupportedSource(
@@ -238,6 +256,11 @@ object PlaybackErrorMapper {
     ): PlaybackError {
         if (cause is MediaResolutionException) {
             fromResolutionState(cause.state)?.let { return it }
+        }
+        if (isCdnStreamUrlExpired(cause)) {
+            return PlaybackError.StreamExpired(
+                userMessage = "Stream playback token expired; refreshing stream URL...",
+            )
         }
         if (isDrmErrorCode(errorCode) ||
             cause?.message?.contains("DRM", ignoreCase = true) == true ||
