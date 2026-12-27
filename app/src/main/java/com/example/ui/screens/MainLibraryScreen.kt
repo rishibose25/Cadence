@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -163,6 +164,9 @@ fun MainLibraryScreen(
     onPlayYtdlpPodcastEpisode: (UiPodcastEpisode) -> Unit = {},
     onRefreshFeatured: () -> Unit = {},
     onOpenFeaturedPlaylist: (UiPlaylist) -> Unit = {},
+    onSelectMoodChip: (String?) -> Unit = {},
+    onRefreshUploads: () -> Unit = {},
+    onOpenAccountSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tabItems = uiState.visibleLibraryTabs.map { tab ->
@@ -295,6 +299,11 @@ fun MainLibraryScreen(
                         LibraryTab.FEATURED -> FeaturedContent(
                             sections = uiState.featuredSections,
                             featuredStatus = uiState.featuredStatus,
+                            moodChips = uiState.moodFilterChips,
+                            selectedMoodChipId = uiState.selectedMoodChipId,
+                            uploadTracks = uiState.uploadTracks,
+                            uploadsStatus = uiState.uploadsStatus,
+                            uploadsSignInRequired = uiState.uploadsSignInRequired,
                             fallbackAlbums = uiState.albums,
                             fallbackPlaylists = uiState.playlists,
                             fallbackTracks = uiState.tracks.take(4),
@@ -302,6 +311,9 @@ fun MainLibraryScreen(
                             downloadedTrackIds = uiState.downloadedTrackIds,
                             downloadProgressByTrackId = uiState.downloadProgressByTrackId,
                             onRefresh = onRefreshFeatured,
+                            onSelectMoodChip = onSelectMoodChip,
+                            onRefreshUploads = onRefreshUploads,
+                            onOpenAccountSettings = onOpenAccountSettings,
                             onOpenAlbum = onOpenAlbum,
                             onOpenPlaylist = { pl ->
                                 if (pl.tracks.isNotEmpty()) {
@@ -1376,9 +1388,11 @@ private fun AlbumsContent(
 
 private enum class FeaturedFilter {
     ALL,
+    MIXES,
     PLAYLISTS,
     ALBUMS,
     TRACKS,
+    UPLOADS,
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1386,6 +1400,11 @@ private enum class FeaturedFilter {
 private fun FeaturedContent(
     sections: List<UiFeaturedSection>,
     featuredStatus: CatalogSyncStatus,
+    moodChips: List<com.example.data.remote.InnerTubeMoodChip>,
+    selectedMoodChipId: String?,
+    uploadTracks: List<UiTrack>,
+    uploadsStatus: CatalogSyncStatus,
+    uploadsSignInRequired: Boolean,
     fallbackAlbums: List<UiAlbum>,
     fallbackPlaylists: List<UiPlaylist>,
     fallbackTracks: List<UiTrack>,
@@ -1393,6 +1412,9 @@ private fun FeaturedContent(
     downloadedTrackIds: Set<String>,
     downloadProgressByTrackId: Map<String, Int>,
     onRefresh: () -> Unit,
+    onSelectMoodChip: (String?) -> Unit,
+    onRefreshUploads: () -> Unit,
+    onOpenAccountSettings: () -> Unit,
     onOpenAlbum: (String) -> Unit,
     onOpenPlaylist: (UiPlaylist) -> Unit,
     onPlayTrack: (UiTrack, List<UiTrack>) -> Unit,
@@ -1432,9 +1454,11 @@ private fun FeaturedContent(
     val filteredSections = effectiveSections.filter { section ->
         when (selectedFilter) {
             FeaturedFilter.ALL -> true
+            FeaturedFilter.MIXES -> section.isMixSection
             FeaturedFilter.PLAYLISTS -> section.kind == FeaturedSectionKind.PLAYLISTS
             FeaturedFilter.ALBUMS -> section.kind == FeaturedSectionKind.ALBUMS
             FeaturedFilter.TRACKS -> section.kind == FeaturedSectionKind.TRACKS
+            FeaturedFilter.UPLOADS -> false
         }
     }
 
@@ -1451,27 +1475,45 @@ private fun FeaturedContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val statusText = when (featuredStatus) {
-                        is CatalogSyncStatus.LiveBackend -> stringResource(R.string.featured_status_live)
-                        CatalogSyncStatus.Loading -> stringResource(R.string.search_status_loading)
-                        else -> stringResource(R.string.featured_status_offline)
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        val statusText = when (featuredStatus) {
+                            is CatalogSyncStatus.LiveBackend -> stringResource(R.string.featured_status_live)
+                            CatalogSyncStatus.Loading -> stringResource(R.string.search_status_loading)
+                            else -> stringResource(R.string.featured_status_offline)
+                        }
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                                .testTag("featured_status_badge"),
+                        )
                     }
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
-                            .testTag("featured_status_badge"),
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.discovery_audio_first_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
                 }
 
                 IconButton(
-                    onClick = onRefresh,
+                    onClick = {
+                        if (selectedFilter == FeaturedFilter.UPLOADS) onRefreshUploads() else onRefresh()
+                    },
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("featured_refresh_button"),
@@ -1483,7 +1525,7 @@ private fun FeaturedContent(
                 }
             }
 
-            if (featuredStatus == CatalogSyncStatus.Loading) {
+            if (featuredStatus == CatalogSyncStatus.Loading || uploadsStatus == CatalogSyncStatus.Loading) {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1497,22 +1539,118 @@ private fun FeaturedContent(
             ) {
                 val filterChips = listOf(
                     FeaturedFilter.ALL to stringResource(R.string.featured_filter_all),
+                    FeaturedFilter.MIXES to stringResource(R.string.featured_filter_mixes),
                     FeaturedFilter.PLAYLISTS to stringResource(R.string.featured_filter_playlists),
                     FeaturedFilter.ALBUMS to stringResource(R.string.featured_filter_albums),
                     FeaturedFilter.TRACKS to stringResource(R.string.featured_filter_tracks),
+                    FeaturedFilter.UPLOADS to stringResource(R.string.featured_filter_uploads),
                 )
                 filterChips.forEach { (filter, label) ->
                     FilterChip(
                         selected = selectedFilter == filter,
-                        onClick = { selectedFilter = filter },
+                        onClick = {
+                            selectedFilter = filter
+                            if (filter == FeaturedFilter.UPLOADS) {
+                                onRefreshUploads()
+                            }
+                        },
                         label = { Text(label) },
                         modifier = Modifier.testTag("featured_filter_${filter.name.lowercase()}"),
                     )
                 }
             }
+
+            if (selectedFilter != FeaturedFilter.UPLOADS && moodChips.isNotEmpty()) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .testTag("discovery_mood_chips_row"),
+                ) {
+                    item(key = "mood_all") {
+                        FilterChip(
+                            selected = selectedMoodChipId == null,
+                            onClick = { onSelectMoodChip(null) },
+                            label = { Text(stringResource(R.string.discovery_mood_all)) },
+                            modifier = Modifier.testTag("discovery_mood_chip_all"),
+                        )
+                    }
+                    items(moodChips, key = { it.id }) { chip ->
+                        FilterChip(
+                            selected = selectedMoodChipId == chip.id,
+                            onClick = { onSelectMoodChip(chip.id) },
+                            label = { Text(chip.label) },
+                            modifier = Modifier.testTag("discovery_mood_chip_${chip.id}"),
+                        )
+                    }
+                }
+            }
         }
 
-        if (filteredSections.isEmpty()) {
+        if (selectedFilter == FeaturedFilter.UPLOADS) {
+            item(key = "uploads_header") {
+                Text(
+                    text = stringResource(R.string.discovery_uploads_heading),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+            if (uploadsSignInRequired) {
+                item(key = "uploads_sign_in") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("uploads_sign_in_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.discovery_uploads_sign_in_prompt),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Button(
+                                onClick = onOpenAccountSettings,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("uploads_open_account_button"),
+                            ) {
+                                Text(stringResource(R.string.discovery_uploads_sign_in_cta))
+                            }
+                        }
+                    }
+                }
+            } else if (uploadTracks.isEmpty() && uploadsStatus != CatalogSyncStatus.Loading) {
+                item(key = "uploads_empty") {
+                    Text(
+                        text = stringResource(R.string.discovery_uploads_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 20.dp),
+                    )
+                }
+            } else {
+                items(uploadTracks, key = { "upload_${it.id}" }) { track ->
+                    TrackRowItem(
+                        track = track,
+                        isCurrent = track.id == currentTrackId,
+                        isDownloaded = track.id in downloadedTrackIds,
+                        downloadProgressPercent = downloadProgressByTrackId[track.id],
+                        showDuration = true,
+                        onClick = { onPlayTrack(track, uploadTracks) },
+                        onDownloadClick = { onToggleDownload(track) },
+                        onPlayNext = { onPlayNext(track) },
+                        onAddToQueue = { onAddToQueue(track) },
+                        onStartRadio = { onStartRadio(track) },
+                        onMoreClick = { onOpenTrackDetail(track.id) },
+                        modifier = Modifier.testTag("upload_track_${track.id}"),
+                    )
+                }
+            }
+        } else if (filteredSections.isEmpty()) {
             item {
                 Text(
                     text = stringResource(R.string.featured_empty_msg),
@@ -1524,11 +1662,29 @@ private fun FeaturedContent(
         } else {
             filteredSections.forEach { section ->
                 item(key = "header_${section.id}") {
-                    Text(
-                        text = section.title,
-                        style = MaterialTheme.typography.titleMedium,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(top = 4.dp),
-                    )
+                    ) {
+                        Text(
+                            text = section.title,
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        if (section.isMixSection) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.discovery_mix_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
                 }
 
                 when (section.kind) {

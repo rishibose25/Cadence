@@ -186,6 +186,12 @@ fun CadenceAppShell(
                 }
                 navController.navigate(SearchRoute)
             }
+            is DeepLinkAction.AuthCallback -> {
+                viewModel.handleBrowserAuthCallback(action)
+                navController.navigate(SettingsRoute(initialTab = SettingsTab.ACCOUNT.name)) {
+                    launchSingleTop = true
+                }
+            }
         }
         onConsumeIncomingDeepLink()
     }
@@ -229,6 +235,7 @@ fun CadenceAppShell(
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     viewModel.refreshBatteryOptimizationStatus()
+                    viewModel.onAppResumedFromBrowserAuth()
                 }
                 Lifecycle.Event.ON_STOP -> viewModel.disconnectPlayback()
                 else -> Unit
@@ -490,6 +497,12 @@ fun CadenceAppShell(
                                 ShareUtils.sharePodcastShow(context, show)
                             },
                             onRefreshFeatured = viewModel::refreshFeatured,
+                            onSelectMoodChip = viewModel::selectMoodChip,
+                            onRefreshUploads = viewModel::refreshUploads,
+                            onOpenAccountSettings = {
+                                viewModel.selectSettingsTab(com.example.ui.model.SettingsTab.ACCOUNT)
+                                navController.navigate(SettingsRoute(initialTab = "ACCOUNT"))
+                            },
                             onOpenFeaturedPlaylist = { pl ->
                                 if (viewModel.findPlaylist(pl.id) != null) {
                                     navController.navigate(PlaylistDetailRoute(pl.id))
@@ -845,7 +858,13 @@ fun CadenceAppShell(
                         )
                     }
 
-                    composable<SettingsRoute> {
+                    composable<SettingsRoute> { backStackEntry ->
+                        val route = backStackEntry.toRoute<SettingsRoute>()
+                        LaunchedEffect(route.initialTab) {
+                            runCatching {
+                                com.example.ui.model.SettingsTab.valueOf(route.initialTab)
+                            }.getOrNull()?.let(viewModel::selectSettingsTab)
+                        }
                         SettingsScreen(
                             uiState = uiState,
                             onBack = { navController.popBackStack() },
@@ -959,6 +978,10 @@ fun CadenceAppShell(
                             onSaveBackendBaseUrl = viewModel::saveBackendBaseUrl,
                             onResetBackendBaseUrl = viewModel::resetBackendBaseUrl,
                             onTestBackendConnection = viewModel::testBackendConnection,
+                            onSaveYtmSession = viewModel::saveYtmSession,
+                            onVerifyYtmSession = viewModel::verifyYtmSession,
+                            onSignOutYtmAccount = viewModel::signOutYtmAccount,
+                            onLaunchBrowserSignIn = { viewModel.launchBrowserSignIn(context) },
                         )
                     }
 

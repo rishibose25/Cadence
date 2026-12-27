@@ -141,16 +141,45 @@ class CatalogRepository(
         )
     }
 
+    suspend fun fetchHomeDiscovery(
+        moodParams: String? = null,
+        includeVideos: Boolean = false,
+    ): Pair<com.example.data.remote.HomeDiscoveryPayload?, CatalogSyncStatus> {
+        val direct = directInnerTubeClient
+            ?: return null to CatalogSyncStatus.OfflineFallback("Direct InnerTube unavailable.")
+        val res = direct.homeDiscovery(moodParams = moodParams, includeVideos = includeVideos)
+        val payload = res.getOrNull()
+        return if (payload != null && (payload.quickPicks.isNotEmpty() || payload.sections.isNotEmpty())) {
+            payload to CatalogSyncStatus.LiveBackend(DirectInnerTubeClient.RESOLVER_VERSION)
+        } else {
+            null to CatalogSyncStatus.OfflineFallback(
+                res.exceptionOrNull()?.message ?: "Live catalog unreachable.",
+            )
+        }
+    }
+
+    suspend fun fetchUploads(limit: Int = 50): com.example.data.remote.UploadsBrowseResult {
+        val direct = directInnerTubeClient
+            ?: return com.example.data.remote.UploadsBrowseResult.Unavailable("Direct InnerTube unavailable.")
+        return direct.fetchUploads(limit = limit)
+    }
+
     suspend fun fetchFeaturedSections(
         baseUrl: String,
         acceptCodecs: String? = null,
+        moodParams: String? = null,
+        includeVideos: Boolean = false,
     ): Pair<List<UiFeaturedSection>, CatalogSyncStatus> {
         val direct = directInnerTubeClient
         val directFirst = direct != null && preferDirectInnerTubeProvider()
 
         suspend fun tryDirect(): Pair<List<UiFeaturedSection>, CatalogSyncStatus>? {
             if (direct == null) return null
-            val sections = direct.featuredSections(limitPerSection = 12).getOrNull().orEmpty()
+            val sections = direct.featuredSections(
+                limitPerSection = 12,
+                moodParams = moodParams,
+                includeVideos = includeVideos,
+            ).getOrNull().orEmpty()
             return if (sections.isNotEmpty()) {
                 sections to CatalogSyncStatus.LiveBackend(DirectInnerTubeClient.RESOLVER_VERSION)
             } else {
@@ -262,7 +291,11 @@ class CatalogRepository(
         val directFirst = direct != null && preferDirectInnerTubeProvider()
 
         suspend fun tryDirect(): Result<SearchExecutionResult>? =
-            direct?.searchCatalog(query = trimmed, category = category)
+            direct?.searchCatalog(
+                query = trimmed,
+                category = category,
+                includeMusicVideos = includeMusicVideos,
+            )
 
         suspend fun tryBackend(): Result<SearchExecutionResult> = suspendRunCatching {
             val response = serviceProvider(baseUrl).searchCatalog(

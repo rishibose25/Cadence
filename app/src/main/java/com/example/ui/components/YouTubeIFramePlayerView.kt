@@ -3,7 +3,11 @@ package com.example.ui.components
 import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -20,6 +24,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -68,6 +74,9 @@ fun YouTubeIFramePlayerView(
 
     var webViewRef by remember(config.stableRenderKey) { mutableStateOf<WebView?>(null) }
     var isPlayerReady by remember(config.stableRenderKey) { mutableStateOf(false) }
+    var rendererCrashed by remember(config.stableRenderKey) { mutableStateOf(false) }
+    var useSoftwareLayer by remember(config.stableRenderKey) { mutableStateOf(false) }
+    var renderAttempt by remember(config.stableRenderKey) { mutableIntStateOf(0) }
 
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val embedHtml = remember(config.stableRenderKey) {
@@ -84,43 +93,37 @@ fun YouTubeIFramePlayerView(
         }
     }
 
-    LaunchedEffect(webViewRef, isPlayerReady, isPlaying) {
+    LaunchedEffect(webViewRef, isPlayerReady, isPlaying, rendererCrashed) {
         val view = webViewRef ?: return@LaunchedEffect
-        if (!isPlayerReady) return@LaunchedEffect
+        if (!isPlayerReady || rendererCrashed) return@LaunchedEffect
         val script = if (isPlaying) {
             "window.cadenceControl && window.cadenceControl.play();"
         } else {
             "window.cadenceControl && window.cadenceControl.pause();"
         }
-        view.evaluateJavascript(script, null)
+        runCatching { view.evaluateJavascript(script, null) }
     }
 
-    LaunchedEffect(webViewRef, isPlayerReady, seekRequestSeconds) {
+    LaunchedEffect(webViewRef, isPlayerReady, seekRequestSeconds, rendererCrashed) {
         val view = webViewRef ?: return@LaunchedEffect
         val target = seekRequestSeconds ?: return@LaunchedEffect
-        if (!isPlayerReady || target < 0.0) return@LaunchedEffect
-        view.evaluateJavascript(
-            "window.cadenceControl && window.cadenceControl.seekTo($target);",
-            null,
-        )
+        if (!isPlayerReady || rendererCrashed || target < 0.0) return@LaunchedEffect
+        runCatching {
+            view.evaluateJavascript(
+                "window.cadenceControl && window.cadenceControl.seekTo($target);",
+                null,
+            )
+        }
     }
 
-    DisposableEffect(config.stableRenderKey) {
+    DisposableEffect(config.stableRenderKey, renderAttempt) {
         onDispose {
             mainHandler.removeCallbacksAndMessages(null)
             val view = webViewRef
             webViewRef = null
             isPlayerReady = false
             if (view != null) {
-                runCatching {
-                    view.evaluateJavascript("window.cadenceControl && window.cadenceControl.cleanup();", null)
-                    view.removeJavascriptInterface(BRIDGE_NAME)
-                    view.stopLoading()
-                    view.onPause()
-                    view.loadUrl("about:blank")
-                    view.removeAllViews()
-                    view.destroy()
-                }
+                destroyPlayerWebViewSafely(view, isRendererDead = rendererCrashed)
             }
         }
     }
@@ -132,105 +135,159 @@ fun YouTubeIFramePlayerView(
             .clip(shape)
             .testTag(testTag),
     ) {
-        if (embedHtml != null) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { context ->
-                    WebView(context).apply {
-                        setBackgroundColor(Color.Black.toArgb())
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.mediaPlaybackRequiresUserGesture = false
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        @Suppress("DEPRECATION")
-                        settings.allowFileAccessFromFileURLs = false
-                        @Suppress("DEPRECATION")
-                        settings.allowUniversalAccessFromFileURLs = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        settings.setSupportMultipleWindows(false)
-
-                        val bridge = object {
-                            @JavascriptInterface
-                            fun onReady() {
-                                mainHandler.post {
-                                    isPlayerReady = true
-                                    latestOnStateChanged(YouTubeIFramePlaybackState.Ready)
-                                }
+        if (embedHtml != null && !rendererCrashed) {
+            key(config.stableRenderKey, renderAttempt) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { context ->
+                        WebView(context).apply {
+                            setBackgroundColor(Color.Black.toArgb())
+                            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
+                            if (useSoftwareLayer) {
+                                setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                             }
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            @Suppress("DEPRECATION")
+                            settings.allowFileAccessFromFileURLs = false
+                            @Suppress("DEPRECATION")
+                            settings.allowUniversalAccessFromFileURLs = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            settings.setSupportMultipleWindows(false)
 
-                            @JavascriptInterface
-                            fun onStateChanged(stateCode: Int) {
-                                mainHandler.post {
-                                    val mapped = when (stateCode) {
-                                        0 -> YouTubeIFramePlaybackState.Ended
-                                        1 -> YouTubeIFramePlaybackState.Playing
-                                        2 -> YouTubeIFramePlaybackState.Paused
-                                        3 -> YouTubeIFramePlaybackState.Loading
-                                        5 -> YouTubeIFramePlaybackState.Ready
-                                        else -> YouTubeIFramePlaybackState.Idle
-                                    }
-                                    latestOnStateChanged(mapped)
-                                }
-                            }
-
-                            @JavascriptInterface
-                            fun onTimeSeconds(seconds: Double) {
-                                mainHandler.post {
-                                    if (seconds.isFinite() && seconds >= 0.0) {
-                                        latestOnTimeSeconds(seconds)
+                            val instance = this
+                            val bridge = object {
+                                @JavascriptInterface
+                                fun onReady() {
+                                    mainHandler.post {
+                                        if (webViewRef !== instance || rendererCrashed) return@post
+                                        isPlayerReady = true
+                                        latestOnStateChanged(YouTubeIFramePlaybackState.Ready)
                                     }
                                 }
-                            }
 
-                            @JavascriptInterface
-                            fun onError(errorCode: Int) {
-                                mainHandler.post {
-                                    val kind = YouTubeEmbedErrorKind.fromIFrameErrorCode(errorCode)
-                                    latestOnStateChanged(YouTubeIFramePlaybackState.Failed(kind))
-                                    latestOnError(kind)
+                                @JavascriptInterface
+                                fun onStateChanged(stateCode: Int) {
+                                    mainHandler.post {
+                                        if (webViewRef !== instance || rendererCrashed) return@post
+                                        val mapped = when (stateCode) {
+                                            0 -> YouTubeIFramePlaybackState.Ended
+                                            1 -> YouTubeIFramePlaybackState.Playing
+                                            2 -> YouTubeIFramePlaybackState.Paused
+                                            3 -> YouTubeIFramePlaybackState.Loading
+                                            5 -> YouTubeIFramePlaybackState.Ready
+                                            else -> YouTubeIFramePlaybackState.Idle
+                                        }
+                                        latestOnStateChanged(mapped)
+                                    }
+                                }
+
+                                @JavascriptInterface
+                                fun onTimeSeconds(seconds: Double) {
+                                    mainHandler.post {
+                                        if (webViewRef !== instance || rendererCrashed) return@post
+                                        if (seconds.isFinite() && seconds >= 0.0) {
+                                            latestOnTimeSeconds(seconds)
+                                        }
+                                    }
+                                }
+
+                                @JavascriptInterface
+                                fun onError(errorCode: Int) {
+                                    mainHandler.post {
+                                        if (webViewRef !== instance || rendererCrashed) return@post
+                                        val kind = YouTubeEmbedErrorKind.fromIFrameErrorCode(errorCode)
+                                        latestOnStateChanged(YouTubeIFramePlaybackState.Failed(kind))
+                                        latestOnError(kind)
+                                    }
                                 }
                             }
-                        }
 
-                        addJavascriptInterface(bridge, BRIDGE_NAME)
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                            ): Boolean {
-                                val url = request?.url?.toString()
-                                return !YouTubeIFramePolicy.isAllowedNavigationUrl(url)
-                            }
+                            addJavascriptInterface(bridge, BRIDGE_NAME)
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): Boolean {
+                                    val url = request?.url?.toString()
+                                    return !YouTubeIFramePolicy.isAllowedNavigationUrl(url)
+                                }
 
-                            override fun onReceivedError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                error: WebResourceError?,
-                            ) {
-                                if (request?.isForMainFrame == true) {
-                                    val kind = YouTubeEmbedErrorKind.HTML5_ERROR
-                                    latestOnStateChanged(YouTubeIFramePlaybackState.Failed(kind))
-                                    latestOnError(kind)
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?,
+                                ) {
+                                    if (request?.isForMainFrame == true && !rendererCrashed) {
+                                        val kind = YouTubeEmbedErrorKind.HTML5_ERROR
+                                        latestOnStateChanged(YouTubeIFramePlaybackState.Failed(kind))
+                                        latestOnError(kind)
+                                    }
+                                }
+
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?,
+                                ): Boolean {
+                                    val didCrash = detail?.didCrash() == true
+                                    Log.w(TAG, "YouTube WebView renderer gone (didCrash=$didCrash, swLayer=$useSoftwareLayer)")
+                                    mainHandler.removeCallbacksAndMessages(null)
+                                    isPlayerReady = false
+                                    if (webViewRef === view) {
+                                        webViewRef = null
+                                    }
+                                    view?.let { destroyPlayerWebViewSafely(it, isRendererDead = true) }
+
+                                    if (!useSoftwareLayer) {
+                                        useSoftwareLayer = true
+                                        renderAttempt += 1
+                                        latestOnStateChanged(YouTubeIFramePlaybackState.Loading)
+                                    } else {
+                                        rendererCrashed = true
+                                        val kind = YouTubeEmbedErrorKind.RENDERER_CRASHED
+                                        latestOnStateChanged(YouTubeIFramePlaybackState.Failed(kind))
+                                        latestOnError(kind)
+                                    }
+                                    // Always return true so Android does not kill the host app process.
+                                    return true
                                 }
                             }
-                        }
 
-                        loadDataWithBaseURL(
-                            config.originHost,
-                            embedHtml,
-                            "text/html",
-                            "UTF-8",
-                            null,
-                        )
-                        webViewRef = this
-                    }
-                },
-            )
+                            loadDataWithBaseURL(
+                                config.originHost,
+                                embedHtml,
+                                "text/html",
+                                "UTF-8",
+                                null,
+                            )
+                            webViewRef = this
+                        }
+                    },
+                )
+            }
         }
     }
 }
 
+private fun destroyPlayerWebViewSafely(view: WebView, isRendererDead: Boolean) {
+    runCatching {
+        if (!isRendererDead) {
+            view.stopLoading()
+            view.removeJavascriptInterface(BRIDGE_NAME)
+            view.onPause()
+        }
+        view.webViewClient = WebViewClient()
+        view.webChromeClient = null
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.removeAllViews()
+        view.destroy()
+    }
+}
+
+private const val TAG = "YouTubeIFramePlayerView"
 private const val BRIDGE_NAME = "CadenceYouTubeBridge"
 
 /**
@@ -294,6 +351,18 @@ fun ForegroundYouTubeVideoStage(
                         color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     )
+                    if (currentError == YouTubeEmbedErrorKind.RENDERER_CRASHED) {
+                        androidx.compose.material3.TextButton(
+                            onClick = { embedError = null },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("full_player_video_retry_button"),
+                        ) {
+                            androidx.compose.material3.Text(
+                                text = androidx.compose.ui.res.stringResource(com.example.R.string.youtube_video_retry),
+                            )
+                        }
+                    }
                 }
             }
         } else {

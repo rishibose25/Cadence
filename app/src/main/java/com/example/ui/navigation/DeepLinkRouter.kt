@@ -10,6 +10,16 @@ sealed interface DeepLinkAction {
     data class OpenPlaylist(val playlistId: String) : DeepLinkAction
     data class ImportLink(val url: String) : DeepLinkAction
     data class OpenSearch(val query: String?) : DeepLinkAction
+    data class AuthCallback(
+        val state: String? = null,
+        val status: String? = null,
+        val cookieHeader: String? = null,
+        val visitorData: String? = null,
+        val dataSyncId: String? = null,
+        val accountLabel: String? = null,
+        val error: String? = null,
+        val errorDescription: String? = null,
+    ) : DeepLinkAction
 }
 
 object DeepLinkRouter {
@@ -53,6 +63,20 @@ object DeepLinkRouter {
                     ?.takeIf { it.isNotBlank() }
                     ?.let { DeepLinkAction.ImportLink(it) }
                 "search" -> DeepLinkAction.OpenSearch(parsed.getQueryParameter("q"))
+                "auth" -> if (firstPath.equals("callback", ignoreCase = true)) {
+                    DeepLinkAction.AuthCallback(
+                        state = parsed.getQueryParameter("state"),
+                        status = parsed.getQueryParameter("status"),
+                        cookieHeader = parsed.getQueryParameter("cookie"),
+                        visitorData = parsed.getQueryParameter("visitor_data"),
+                        dataSyncId = parsed.getQueryParameter("data_sync_id"),
+                        accountLabel = parsed.getQueryParameter("account_label"),
+                        error = parsed.getQueryParameter("error"),
+                        errorDescription = parsed.getQueryParameter("error_description"),
+                    )
+                } else {
+                    null
+                }
                 else -> firstPath?.let {
                     if (host.isBlank()) DeepLinkAction.OpenSearch(it) else null
                 }

@@ -42,14 +42,18 @@ internal object InnerTubeJsonParser {
         return total.takeIf { it > 0 }
     }
 
-    fun pickBestThumbnail(node: JsonElement?): String? {
+    private data class ThumbnailChoice(val url: String, val width: Int, val height: Int)
+
+    fun pickBestThumbnail(node: JsonElement?): String? = pickBestThumbnailInfo(node)?.url
+
+    private fun pickBestThumbnailInfo(node: JsonElement?): ThumbnailChoice? {
         val thumbs: List<JsonObject> = when (node) {
             is JsonArray -> node.mapNotNull { it as? JsonObject }
             is JsonObject -> {
                 (node["thumbnails"] as? JsonArray)?.mapNotNull { it as? JsonObject }
                     ?: (node["musicThumbnailRenderer"] as? JsonObject)
                         ?.get("thumbnail")
-                        ?.let { return pickBestThumbnail(it) }
+                        ?.let { return pickBestThumbnailInfo(it) }
                     ?: emptyList()
             }
             else -> emptyList()
@@ -60,7 +64,12 @@ internal object InnerTubeJsonParser {
             ?: return null
         var url = best["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (url.startsWith("//")) url = "https:$url"
-        return url.takeIf { it.startsWith("https://") }
+        if (!url.startsWith("https://")) return null
+        return ThumbnailChoice(
+            url = url,
+            width = best["width"]?.jsonPrimitive?.intOrNull ?: 0,
+            height = best["height"]?.jsonPrimitive?.intOrNull ?: 0,
+        )
     }
 
     fun collectRenderers(element: JsonElement?, targetKeys: Set<String>, out: MutableList<JsonObject>) {
@@ -83,7 +92,13 @@ internal object InnerTubeJsonParser {
         }
     }
 
-    fun parseTracks(root: JsonObject, limit: Int): List<DirectInnerTubeTrackResult> {
+    fun parseTracks(
+        root: JsonObject,
+        limit: Int,
+        includeVideos: Boolean = true,
+        audioFirstDedup: Boolean = false,
+        shelfHint: String? = null,
+    ): List<DirectInnerTubeTrackResult> {
         val renderers = mutableListOf<JsonObject>()
         collectRenderers(
             root,
@@ -95,19 +110,28 @@ internal object InnerTubeJsonParser {
             ),
             renderers,
         )
-        val out = mutableListOf<DirectInnerTubeTrackResult>()
+        val rawCap = if (audioFirstDedup) (limit * 2).coerceAtLeast(limit) else limit
+        val raw = mutableListOf<DirectInnerTubeTrackResult>()
         val seen = HashSet<String>()
         for (renderer in renderers) {
-            if (out.size >= limit) break
-            val parsed = parseResponsiveTrack(renderer)
-                ?: parseCardShelfTrack(renderer)
-                ?: parseTwoRowTrack(renderer)
-                ?: parseVideoRendererTrack(renderer)
+            if (raw.size >= rawCap) break
+            val parsed = parseResponsiveTrack(renderer, shelfHint)
+                ?: parseCardShelfTrack(renderer, shelfHint)
+                ?: parseTwoRowTrack(renderer, shelfHint)
+                ?: parseVideoRendererTrack(renderer, shelfHint)
                 ?: continue
             if (!seen.add(parsed.videoId)) continue
-            out.add(parsed)
+            raw.add(parsed)
         }
-        return out
+        return if (audioFirstDedup || !includeVideos) {
+            AudioFirstSearchClassifier.filterAndRank(
+                raw = raw,
+                includeVideos = includeVideos,
+                limit = limit,
+            )
+        } else {
+            raw.take(limit)
+        }
     }
 
     fun parseAlbums(root: JsonObject, limit: Int): List<DirectInnerTubeAlbumResult> {
@@ -214,7 +238,10 @@ internal object InnerTubeJsonParser {
         return out
     }
 
-    private fun parseResponsiveTrack(renderer: JsonObject): DirectInnerTubeTrackResult? {
+    private fun parseResponsiveTrack(
+        renderer: JsonObject,
+        shelfHint: String? = null,
+    ): DirectInnerTubeTrackResult? {
         if (!renderer.containsKey("flexColumns")) return null
         val videoId = extractVideoIdFromRenderer(renderer) ?: return null
         val title = extractFlexText(renderer, 0) ?: return null
@@ -231,7 +258,17 @@ internal object InnerTubeJsonParser {
         val albumToken = tokens.firstOrNull { it.browseId?.startsWith("MPREb_") == true }
         val year = tokens.firstOrNull { YEAR_REGEX.matches(it.text) }?.text?.toIntOrNull()
         val artistName = artistToken?.text ?: "YouTube Music"
-        val isPodcast = isPodcastTrack(title, artistName, durationSeconds)
+        val thumbInfo = pickBestThumbnailInfo(renderer["thumbnail"])
+        val musicVideoType = extractMusicVideoType(renderer)
+        val isPodcast = isPodcastTrack(title, artistName, durationSeconds) ||
+            musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+        val mediaKind = AudioFirstSearchClassifier.classify(
+            musicVideoType = musicVideoType,
+            thumbWidth = thumbInfo?.width ?: 0,
+            thumbHeight = thumbInfo?.height ?: 0,
+            isPodcastHeuristic = isPodcast,
+            shelfHint = shelfHint,
+        )
         return DirectInnerTubeTrackResult(
             videoId = videoId,
             title = title,
@@ -240,13 +277,17 @@ internal object InnerTubeJsonParser {
             albumTitle = albumToken?.text,
             albumId = albumToken?.browseId,
             durationSeconds = durationSeconds,
-            artworkUrl = pickBestThumbnail(renderer["thumbnail"]),
+            artworkUrl = thumbInfo?.url,
             year = year,
-            isPodcast = isPodcast,
+            isPodcast = mediaKind == InnerTubeMediaKind.PODCAST,
+            mediaKind = mediaKind,
         )
     }
 
-    private fun parseCardShelfTrack(renderer: JsonObject): DirectInnerTubeTrackResult? {
+    private fun parseCardShelfTrack(
+        renderer: JsonObject,
+        shelfHint: String? = null,
+    ): DirectInnerTubeTrackResult? {
         if (!renderer.containsKey("onTap")) return null
         val videoId = ((renderer["onTap"] as? JsonObject)?.get("watchEndpoint") as? JsonObject)
             ?.get("videoId")?.jsonPrimitive?.contentOrNull?.trim()
@@ -259,6 +300,17 @@ internal object InnerTubeJsonParser {
             it.text.lowercase() !in SKIP_TYPE_TOKENS && parseDurationSeconds(it.text) == null && !YEAR_REGEX.matches(it.text)
         }
         val artistName = artistToken?.text ?: "YouTube Music"
+        val thumbInfo = pickBestThumbnailInfo(renderer["thumbnail"])
+        val musicVideoType = extractMusicVideoType(renderer)
+        val isPodcast = isPodcastTrack(title, artistName, durationSeconds) ||
+            musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+        val mediaKind = AudioFirstSearchClassifier.classify(
+            musicVideoType = musicVideoType,
+            thumbWidth = thumbInfo?.width ?: 0,
+            thumbHeight = thumbInfo?.height ?: 0,
+            isPodcastHeuristic = isPodcast,
+            shelfHint = shelfHint,
+        )
         return DirectInnerTubeTrackResult(
             videoId = videoId,
             title = title,
@@ -267,13 +319,17 @@ internal object InnerTubeJsonParser {
             albumTitle = tokens.firstOrNull { it.browseId?.startsWith("MPREb_") == true }?.text,
             albumId = tokens.firstOrNull { it.browseId?.startsWith("MPREb_") == true }?.browseId,
             durationSeconds = durationSeconds,
-            artworkUrl = pickBestThumbnail(renderer["thumbnail"]),
+            artworkUrl = thumbInfo?.url,
             year = tokens.firstOrNull { YEAR_REGEX.matches(it.text) }?.text?.toIntOrNull(),
-            isPodcast = isPodcastTrack(title, artistName, durationSeconds),
+            isPodcast = mediaKind == InnerTubeMediaKind.PODCAST,
+            mediaKind = mediaKind,
         )
     }
 
-    private fun parseTwoRowTrack(renderer: JsonObject): DirectInnerTubeTrackResult? {
+    private fun parseTwoRowTrack(
+        renderer: JsonObject,
+        shelfHint: String? = null,
+    ): DirectInnerTubeTrackResult? {
         if (!renderer.containsKey("thumbnailRenderer")) return null
         val videoId = extractVideoIdFromRenderer(renderer) ?: return null
         val title = extractText(renderer["title"]) ?: return null
@@ -282,6 +338,17 @@ internal object InnerTubeJsonParser {
             it.text.lowercase() !in SKIP_TYPE_TOKENS && !YEAR_REGEX.matches(it.text)
         }
         val artistName = artistToken?.text ?: "YouTube Music"
+        val thumbInfo = pickBestThumbnailInfo(renderer["thumbnailRenderer"])
+        val musicVideoType = extractMusicVideoType(renderer)
+        val isPodcast = isPodcastTrack(title, artistName, null) ||
+            musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+        val mediaKind = AudioFirstSearchClassifier.classify(
+            musicVideoType = musicVideoType,
+            thumbWidth = thumbInfo?.width ?: 0,
+            thumbHeight = thumbInfo?.height ?: 0,
+            isPodcastHeuristic = isPodcast,
+            shelfHint = shelfHint,
+        )
         return DirectInnerTubeTrackResult(
             videoId = videoId,
             title = title,
@@ -290,13 +357,17 @@ internal object InnerTubeJsonParser {
             albumTitle = null,
             albumId = null,
             durationSeconds = null,
-            artworkUrl = pickBestThumbnail(renderer["thumbnailRenderer"]),
+            artworkUrl = thumbInfo?.url,
             year = tokens.firstOrNull { YEAR_REGEX.matches(it.text) }?.text?.toIntOrNull(),
-            isPodcast = isPodcastTrack(title, artistName, null),
+            isPodcast = mediaKind == InnerTubeMediaKind.PODCAST,
+            mediaKind = mediaKind,
         )
     }
 
-    private fun parseVideoRendererTrack(renderer: JsonObject): DirectInnerTubeTrackResult? {
+    private fun parseVideoRendererTrack(
+        renderer: JsonObject,
+        shelfHint: String? = null,
+    ): DirectInnerTubeTrackResult? {
         if (!renderer.containsKey("lengthText") && !renderer.containsKey("ownerText")) return null
         val videoId = renderer["videoId"]?.jsonPrimitive?.contentOrNull?.trim()
             ?.takeIf { DirectInnerTubeClient.VIDEO_ID_REGEX.matches(it) }
@@ -307,6 +378,15 @@ internal object InnerTubeJsonParser {
             ?: extractText(renderer["shortBylineText"])
             ?: "YouTube"
         val durationSeconds = parseDurationSeconds(extractText(renderer["lengthText"]))
+        val thumbInfo = pickBestThumbnailInfo(renderer["thumbnail"])
+        val isPodcast = isPodcastTrack(title, artist, durationSeconds)
+        val mediaKind = AudioFirstSearchClassifier.classify(
+            musicVideoType = if (isPodcast) "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" else "MUSIC_VIDEO_TYPE_UGC",
+            thumbWidth = thumbInfo?.width ?: 0,
+            thumbHeight = thumbInfo?.height ?: 0,
+            isPodcastHeuristic = isPodcast,
+            shelfHint = shelfHint,
+        )
         return DirectInnerTubeTrackResult(
             videoId = videoId,
             title = title,
@@ -315,10 +395,30 @@ internal object InnerTubeJsonParser {
             albumTitle = null,
             albumId = null,
             durationSeconds = durationSeconds,
-            artworkUrl = pickBestThumbnail(renderer["thumbnail"]),
+            artworkUrl = thumbInfo?.url,
             year = null,
-            isPodcast = isPodcastTrack(title, artist, durationSeconds),
+            isPodcast = mediaKind == InnerTubeMediaKind.PODCAST,
+            mediaKind = mediaKind,
         )
+    }
+
+    private fun extractMusicVideoType(renderer: JsonObject): String? {
+        val watchEndpoints = listOfNotNull(
+            (renderer["navigationEndpoint"] as? JsonObject)?.get("watchEndpoint") as? JsonObject,
+            (renderer["onTap"] as? JsonObject)?.get("watchEndpoint") as? JsonObject,
+            ((((renderer["overlay"] as? JsonObject)
+                ?.get("musicItemThumbnailOverlayRenderer") as? JsonObject)
+                ?.get("content") as? JsonObject)
+                ?.get("musicPlayButtonRenderer") as? JsonObject)
+                ?.let { (it["playNavigationEndpoint"] as? JsonObject)?.get("watchEndpoint") as? JsonObject },
+        )
+        for (ep in watchEndpoints) {
+            val type = ((ep["watchEndpointMusicSupportedConfigs"] as? JsonObject)
+                ?.get("watchEndpointMusicConfig") as? JsonObject)
+                ?.get("musicVideoType")?.jsonPrimitive?.contentOrNull?.trim()
+            if (!type.isNullOrEmpty()) return type
+        }
+        return null
     }
 
     private fun extractVideoIdFromRenderer(renderer: JsonObject): String? {

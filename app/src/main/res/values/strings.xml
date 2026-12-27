@@ -609,4 +609,41 @@
     <string name="action_save_url">Save</string>
     <string name="action_reset_url">Reset</string>
     <string name="action_test_connection">Test</string>
+
+    <!-- Settings > Account & Google Sign-In -->
+    <string name="settings_tab_account">Account</string>
+    <string name="cd_close">Close</string>
+    <string name="account_card_title">Google Account</string>
+    <string name="account_card_desc">Sign in to YouTube Music using your device\'s default browser to avoid network verification blocks, then return to Cadence. Session credentials stay encrypted in Android Keystore and excluded from cloud backups.</string>
+    <string name="account_action_sign_in">Sign in with Google</string>
+    <string name="account_action_sign_in_browser">Sign in with browser</string>
+    <string name="account_action_sign_in_inapp">In-app sign-in</string>
+    <string name="account_action_verify">Verify session</string>
+    <string name="account_action_sign_out">Sign out</string>
+    <string name="account_status_signed_out">Not signed in</string>
+    <string name="account_status_browser_pending">Waiting for browser sign-in</string>
+    <string name="account_status_active_fmt">Signed in · %1$s</string>
+    <string name="account_status_expired">Session expired — sign in again</string>
+    <string name="account_status_challenged">Browser verification needed on this network</string>
+    <string name="account_status_network_error">Could not confirm session — retry</string>
+    <string name="account_status_checking">Checking session…</string>
+    <string name="account_keyring_badge">Stored in Android Keystore</string>
+    <string name="account_signin_dialog_title">Sign in with Google</string>
+    <string name="account_signin_action_done">Done</string>
+    <string name="account_signin_isolation_notice">This temporary window is cleared and closed automatically once your session is saved in Android Keystore.</string>
+    <string name="account_signin_completing">Completing sign-in…</string>
+    <string name="account_signin_renderer_crashed_title">Sign-in view restarted</string>
+    <string name="account_signin_renderer_crashed_desc">The embedded browser renderer stopped on this device. Retry in compatibility mode or continue in your default browser.</string>
+    <string name="youtube_video_retry">Retry video</string>
+
+    <!-- Audio-First Discovery: Moods, Mixes & Uploads -->
+    <string name="featured_filter_mixes">Mixes</string>
+    <string name="featured_filter_uploads">Uploads</string>
+    <string name="discovery_mood_all">All</string>
+    <string name="discovery_audio_first_badge">Audio-first</string>
+    <string name="discovery_uploads_heading">Your Uploads</string>
+    <string name="discovery_uploads_sign_in_prompt">Sign in with Google in Settings > Account to browse your uploaded music.</string>
+    <string name="discovery_uploads_sign_in_cta">Open Account Settings</string>
+    <string name="discovery_uploads_empty">No uploaded tracks found in your YouTube Music library.</string>
+    <string name="discovery_mix_badge">Mix</string>
 </resources>

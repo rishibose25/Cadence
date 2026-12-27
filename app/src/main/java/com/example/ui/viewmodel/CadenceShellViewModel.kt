@@ -38,6 +38,10 @@ import com.example.data.playlist.PlaylistPortability
 import com.example.data.playlist.ShareLinkImporter
 import com.example.data.playlist.ShareLinkParser
 import com.example.data.remote.BackendClientFactory
+import com.example.data.remote.DirectInnerTubeClient
+import com.example.data.remote.InnerTubeBrowseParser
+import com.example.data.remote.InnerTubeMoodChip
+import com.example.data.remote.UploadsBrowseResult
 import com.example.data.repository.CatalogRepository
 import com.example.data.repository.CatalogSyncStatus
 import com.example.diagnostics.CadenceDiagnosticsLog
@@ -61,7 +65,14 @@ import com.example.playback.PlaybackPreferencesStore
 import com.example.playback.PlaybackStateBridge
 import com.example.playback.RemoteClipProvider
 import com.example.playback.ResolutionStrategy
+import com.example.security.BrowserAuthLaunchResult
 import com.example.security.KeystoreTokenVault
+import com.example.security.YtmAccountSessionStore
+import com.example.security.YtmAuthRelayManager
+import com.example.security.YtmAuthSigner
+import com.example.security.YtmAuthState
+import com.example.security.YtmSessionCredentials
+import com.example.ui.navigation.DeepLinkAction
 import com.example.updater.ExtractorRulesManager
 import com.example.updater.ExtractorRulesManifest
 import com.example.updater.ReleaseUpdater
@@ -164,6 +175,11 @@ private data class LocalShellState(
     val quickPicksStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val featuredSections: List<UiFeaturedSection> = emptyList(),
     val featuredStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
+    val moodFilterChips: List<InnerTubeMoodChip> = emptyList(),
+    val selectedMoodChipId: String? = null,
+    val uploadTracks: List<UiTrack> = emptyList(),
+    val uploadsStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
+    val uploadsSignInRequired: Boolean = false,
     val fallbackQueue: List<UiTrack> = FakeCatalogRepository.tracks.take(4),
     val fallbackTrackIndex: Int = 0,
     val likedTrackIds: Set<String> = setOf(FakeCatalogRepository.tracks.first().id),
@@ -206,6 +222,10 @@ private data class LocalShellState(
     val providerTokenConfigured: Boolean = false,
     val providerAccountLabel: String? = null,
     val providerTokenMessage: String? = null,
+    val ytmAuthState: YtmAuthState = YtmAuthState.UNAUTHENTICATED,
+    val ytmAccountLabel: String? = null,
+    val ytmAuthStatusMessage: String? = null,
+    val ytmAuthChecking: Boolean = false,
     val userNoticeMessage: String? = null,
     val diagnosticsSnapshot: DiagnosticsSnapshot? = null,
 )
@@ -252,6 +272,11 @@ data class CadenceShellUiState(
     val quickPicksStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
     val featuredSections: List<UiFeaturedSection> = emptyList(),
     val featuredStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
+    val moodFilterChips: List<InnerTubeMoodChip> = emptyList(),
+    val selectedMoodChipId: String? = null,
+    val uploadTracks: List<UiTrack> = emptyList(),
+    val uploadsStatus: CatalogSyncStatus = CatalogSyncStatus.Idle,
+    val uploadsSignInRequired: Boolean = false,
     val animatedClipMode: AnimatedClipMode = AnimatedClipMode.WIFI_ONLY,
     val animatedClipAudioSync: Boolean = false,
     val lockScreenCoverEnabled: Boolean = true,
@@ -337,6 +362,10 @@ data class CadenceShellUiState(
     val providerTokenConfigured: Boolean = false,
     val providerAccountLabel: String? = null,
     val providerTokenMessage: String? = null,
+    val ytmAuthState: YtmAuthState = YtmAuthState.UNAUTHENTICATED,
+    val ytmAccountLabel: String? = null,
+    val ytmAuthStatusMessage: String? = null,
+    val ytmAuthChecking: Boolean = false,
     val userNoticeMessage: String? = null,
     val diagnosticsSnapshot: DiagnosticsSnapshot? = null,
 ) {
@@ -361,7 +390,14 @@ class CadenceShellViewModel(
     application: Application,
 ) : AndroidViewModel(application) {
 
-    private val catalogRepository = CatalogRepository()
+    private val tokenVault = KeystoreTokenVault(application)
+    private val ytmAccountSessionStore = YtmAccountSessionStore(tokenVault)
+    private val ytmAuthRelayManager = YtmAuthRelayManager(tokenVault)
+    private val catalogRepository = CatalogRepository(
+        directInnerTubeClient = DirectInnerTubeClient(
+            sessionProvider = { ytmAccountSessionStore.loadSession() },
+        ),
+    )
     private val database = CadenceDatabase.getInstance(application)
     private val libraryRepo = LibraryPersistenceRepository(database)
     private val preferencesRepo = PreferencesRepository(application)
@@ -370,7 +406,6 @@ class CadenceShellViewModel(
     private var activeLyricsTrackId: String? = null
     private val shareLinkImporter = ShareLinkImporter(catalogRepository)
     private val importMatcher = ImportMatcher(catalogRepository)
-    private val tokenVault = KeystoreTokenVault(application)
     private val extractorRulesManager = ExtractorRulesManager(application)
     val clipProvider: ClipProvider = RemoteClipProvider(catalogRepository) {
         PlaybackPreferencesStore.state.value.backendBaseUrl
@@ -382,6 +417,12 @@ class CadenceShellViewModel(
             extractorManifest = extractorRulesManager.currentManifest(),
             providerTokenConfigured = tokenVault.hasSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_TOKEN),
             providerAccountLabel = tokenVault.getSecret(KeystoreTokenVault.KEY_LICENSED_PROVIDER_LABEL),
+            ytmAuthState = if (ytmAccountSessionStore.hasSession()) {
+                YtmAuthState.SESSION_ACTIVE
+            } else {
+                YtmAuthState.UNAUTHENTICATED
+            },
+            ytmAccountLabel = ytmAccountSessionStore.loadAccountLabel(),
         ),
     )
 
@@ -547,6 +588,11 @@ class CadenceShellViewModel(
             quickPicksStatus = shell.quickPicksStatus,
             featuredSections = shell.featuredSections,
             featuredStatus = shell.featuredStatus,
+            moodFilterChips = shell.moodFilterChips,
+            selectedMoodChipId = shell.selectedMoodChipId,
+            uploadTracks = shell.uploadTracks,
+            uploadsStatus = shell.uploadsStatus,
+            uploadsSignInRequired = shell.uploadsSignInRequired,
             animatedClipMode = prefs.animatedClipMode,
             animatedClipAudioSync = prefs.animatedClipAudioSync,
             lockScreenCoverEnabled = prefs.lockScreenCoverEnabled,
@@ -577,12 +623,21 @@ class CadenceShellViewModel(
                     ?: currentTrack?.qualityLabel
                     ?: "Audio"
             },
-            activeTransportLabel = if (metaMatchesCurrent) {
-                serviceMeta.activeTransportLabel
-            } else if (isLocalCurrent) {
-                "Local"
-            } else {
-                "Resolving…"
+            activeTransportLabel = run {
+                val errLabel = serviceMeta.playbackError?.let { err ->
+                    val msg = err.userMessage
+                    if (msg.contains("bot check", ignoreCase = true) || msg.contains("rate limit", ignoreCase = true)) {
+                        "Blocked"
+                    } else {
+                        "Unavailable"
+                    }
+                }
+                when {
+                    errLabel != null && (!metaMatchesCurrent || serviceMeta.activeTransportLabel.startsWith("Resolving", ignoreCase = true)) -> errLabel
+                    metaMatchesCurrent -> serviceMeta.activeTransportLabel
+                    isLocalCurrent -> "Local"
+                    else -> "Resolving…"
+                }
             },
             activeEngineRoute = if (metaMatchesCurrent) {
                 serviceMeta.activeEngineRoute
@@ -645,6 +700,10 @@ class CadenceShellViewModel(
             providerTokenConfigured = shell.providerTokenConfigured,
             providerAccountLabel = shell.providerAccountLabel,
             providerTokenMessage = shell.providerTokenMessage,
+            ytmAuthState = shell.ytmAuthState,
+            ytmAccountLabel = shell.ytmAccountLabel,
+            ytmAuthStatusMessage = shell.ytmAuthStatusMessage,
+            ytmAuthChecking = shell.ytmAuthChecking,
             userNoticeMessage = shell.userNoticeMessage,
             diagnosticsSnapshot = shell.diagnosticsSnapshot,
         )
@@ -882,8 +941,38 @@ class CadenceShellViewModel(
             return
         }
         val baseUrl = PlaybackPreferencesStore.state.value.backendBaseUrl
+        val activeMood = localState.value.moodFilterChips.firstOrNull {
+            it.id == localState.value.selectedMoodChipId
+        }
+        val includeVideos = PlaybackPreferencesStore.state.value.includeMusicVideos
         viewModelScope.launch {
             localState.update { it.copy(quickPicksStatus = CatalogSyncStatus.Loading) }
+            val (homePayload, homeStatus) = catalogRepository.fetchHomeDiscovery(
+                moodParams = activeMood?.params,
+                includeVideos = includeVideos,
+            )
+            if (homePayload != null && homeStatus is CatalogSyncStatus.LiveBackend) {
+                val quickTracks = homePayload.quickPicks.map { with(InnerTubeBrowseParser) { it.toUiTrack() } }
+                if (quickTracks.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        libraryRepo.cacheCatalogTracks(quickTracks)
+                    }
+                }
+                localState.update { state ->
+                    val localUi = state.localTrackEntities.map { it.toUiTrack() }
+                    val newSectionTracks = homePayload.sections.flatMap { it.tracks }
+                    val newSectionAlbums = homePayload.sections.flatMap { it.albums }
+                    state.copy(
+                        tracks = (localUi + quickTracks + newSectionTracks + state.tracks + FakeCatalogRepository.tracks).distinctBy { it.id },
+                        albums = (newSectionAlbums + state.albums).distinctBy { it.id },
+                        featuredSections = homePayload.sections.ifEmpty { state.featuredSections },
+                        moodFilterChips = homePayload.moodChips.ifEmpty { state.moodFilterChips },
+                        quickPicksStatus = homeStatus,
+                        featuredStatus = homeStatus,
+                    )
+                }
+                return@launch
+            }
             val acceptCodecs = CodecCapabilityMatrix.inspect(getApplication()).acceptCodecsParam()
             val (tracks, status) = catalogRepository.fetchQuickPicks(baseUrl, acceptCodecs = acceptCodecs)
             if (status is CatalogSyncStatus.LiveBackend && tracks.isNotEmpty()) {
@@ -906,15 +995,56 @@ class CadenceShellViewModel(
         }
     }
 
+    fun selectMoodChip(chipId: String?) {
+        val toggled = if (chipId != null && localState.value.selectedMoodChipId == chipId) null else chipId
+        localState.update { it.copy(selectedMoodChipId = toggled) }
+        refreshFeatured()
+    }
+
     fun refreshFeatured() {
         val baseUrl = PlaybackPreferencesStore.state.value.backendBaseUrl
+        val activeMood = localState.value.moodFilterChips.firstOrNull {
+            it.id == localState.value.selectedMoodChipId
+        }
+        val includeVideos = PlaybackPreferencesStore.state.value.includeMusicVideos
         viewModelScope.launch {
             localState.update { it.copy(featuredStatus = CatalogSyncStatus.Loading) }
+            if (!PlaybackPreferencesStore.state.value.offlineModeEnabled) {
+                val (homePayload, homeStatus) = catalogRepository.fetchHomeDiscovery(
+                    moodParams = activeMood?.params,
+                    includeVideos = includeVideos,
+                )
+                if (homePayload != null && homeStatus is CatalogSyncStatus.LiveBackend) {
+                    val quickTracks = homePayload.quickPicks.map { with(InnerTubeBrowseParser) { it.toUiTrack() } }
+                    localState.update { state ->
+                        val newTracks = homePayload.sections.flatMap { it.tracks }
+                        val newAlbums = homePayload.sections.flatMap { it.albums }
+                        state.copy(
+                            featuredSections = homePayload.sections,
+                            featuredStatus = homeStatus,
+                            quickPicksStatus = homeStatus,
+                            moodFilterChips = if (activeMood == null && homePayload.moodChips.isNotEmpty()) {
+                                homePayload.moodChips
+                            } else {
+                                state.moodFilterChips
+                            },
+                            tracks = (quickTracks + newTracks + state.tracks).distinctBy { it.id },
+                            albums = (newAlbums + state.albums).distinctBy { it.id },
+                        )
+                    }
+                    return@launch
+                }
+            }
             val acceptCodecs = CodecCapabilityMatrix.inspect(getApplication()).acceptCodecsParam()
             val (sections, status) = if (PlaybackPreferencesStore.state.value.offlineModeEnabled) {
                 catalogRepository.fetchFeaturedSections("http://127.0.0.1:1")
             } else {
-                catalogRepository.fetchFeaturedSections(baseUrl, acceptCodecs = acceptCodecs)
+                catalogRepository.fetchFeaturedSections(
+                    baseUrl,
+                    acceptCodecs = acceptCodecs,
+                    moodParams = activeMood?.params,
+                    includeVideos = includeVideos,
+                )
             }
             localState.update { state ->
                 val newTracks = sections.flatMap { it.tracks }
@@ -925,6 +1055,56 @@ class CadenceShellViewModel(
                     tracks = (newTracks + state.tracks).distinctBy { it.id },
                     albums = (newAlbums + state.albums).distinctBy { it.id },
                 )
+            }
+        }
+    }
+
+    fun refreshUploads() {
+        if (PlaybackPreferencesStore.state.value.offlineModeEnabled) {
+            localState.update {
+                it.copy(
+                    uploadsStatus = CatalogSyncStatus.OfflineFallback("Offline mode enabled."),
+                    uploadsSignInRequired = false,
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            localState.update {
+                it.copy(
+                    uploadsStatus = CatalogSyncStatus.Loading,
+                    uploadsSignInRequired = false,
+                )
+            }
+            when (val result = catalogRepository.fetchUploads(limit = 50)) {
+                is UploadsBrowseResult.Ready -> {
+                    val mapped = result.tracks.map { with(InnerTubeBrowseParser) { it.toUiTrack() } }
+                    localState.update { state ->
+                        state.copy(
+                            uploadTracks = mapped,
+                            tracks = (mapped + state.tracks).distinctBy { it.id },
+                            uploadsStatus = CatalogSyncStatus.LiveBackend(DirectInnerTubeClient.RESOLVER_VERSION),
+                            uploadsSignInRequired = false,
+                        )
+                    }
+                }
+                UploadsBrowseResult.SignInRequired -> {
+                    localState.update {
+                        it.copy(
+                            uploadTracks = emptyList(),
+                            uploadsStatus = CatalogSyncStatus.Idle,
+                            uploadsSignInRequired = true,
+                        )
+                    }
+                }
+                is UploadsBrowseResult.Unavailable -> {
+                    localState.update {
+                        it.copy(
+                            uploadsStatus = CatalogSyncStatus.OfflineFallback(result.reason),
+                            uploadsSignInRequired = false,
+                        )
+                    }
+                }
             }
         }
     }
@@ -3166,6 +3346,206 @@ class CadenceShellViewModel(
                     providerTokenConfigured = false,
                     providerAccountLabel = null,
                     providerTokenMessage = "Stored provider token cleared.",
+                )
+            }
+        }
+    }
+
+    fun saveYtmSession(creds: YtmSessionCredentials) {
+        viewModelScope.launch(Dispatchers.IO) {
+            localState.update {
+                it.copy(
+                    ytmAuthChecking = true,
+                    ytmAuthStatusMessage = "Verifying Google session with YouTube Music…",
+                )
+            }
+            ytmAccountSessionStore.saveSession(creds)
+            val canary = ytmAccountSessionStore.verifySessionCanary(creds)
+            val label = listOfNotNull(canary.accountDisplayName, canary.accountHandle)
+                .joinToString(" · ")
+                .ifBlank { creds.accountLabel ?: "Google Account" }
+            if (canary.state == YtmAuthState.SESSION_ACTIVE) {
+                ytmAccountSessionStore.saveSession(creds.copy(accountLabel = label))
+            }
+            CadenceDiagnosticsLog.info("Account Auth", "Google sign-in canary state=${canary.state}")
+            localState.update {
+                it.copy(
+                    ytmAuthChecking = false,
+                    ytmAuthState = canary.state,
+                    ytmAccountLabel = if (canary.state == YtmAuthState.SESSION_ACTIVE) label else it.ytmAccountLabel,
+                    ytmAuthStatusMessage = canary.message,
+                )
+            }
+            if (canary.state == YtmAuthState.SESSION_ACTIVE) {
+                refreshFeatured()
+                refreshUploads()
+            }
+        }
+    }
+
+    fun verifyYtmSession() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = ytmAccountSessionStore.loadSession()
+            if (saved == null) {
+                localState.update {
+                    it.copy(
+                        ytmAuthState = YtmAuthState.UNAUTHENTICATED,
+                        ytmAccountLabel = null,
+                        ytmAuthStatusMessage = "No stored Google session found.",
+                    )
+                }
+                return@launch
+            }
+            localState.update {
+                it.copy(
+                    ytmAuthChecking = true,
+                    ytmAuthStatusMessage = "Verifying saved session…",
+                )
+            }
+            val canary = ytmAccountSessionStore.verifySessionCanary(saved)
+            val label = listOfNotNull(canary.accountDisplayName, canary.accountHandle)
+                .joinToString(" · ")
+                .ifBlank { saved.accountLabel ?: "Google Account" }
+            if (canary.state == YtmAuthState.SESSION_ACTIVE) {
+                ytmAccountSessionStore.saveSession(saved.copy(accountLabel = label))
+            }
+            localState.update {
+                it.copy(
+                    ytmAuthChecking = false,
+                    ytmAuthState = canary.state,
+                    ytmAccountLabel = if (canary.state == YtmAuthState.SESSION_ACTIVE) label else it.ytmAccountLabel,
+                    ytmAuthStatusMessage = canary.message,
+                )
+            }
+        }
+    }
+
+    fun launchBrowserSignIn(context: android.content.Context) {
+        val backendUrl = PlaybackPreferencesStore.state.value.backendBaseUrl
+        val result = ytmAuthRelayManager.launchInDefaultBrowser(
+            context = context,
+            backendBaseUrl = backendUrl,
+            defaultBackendBaseUrl = BuildConfig.BACKEND_BASE_URL,
+        )
+        when (result) {
+            is BrowserAuthLaunchResult.Launched -> {
+                val msg = if (result.usingBackendRelay) {
+                    "Opened Google Sign-In in your default browser. It will redirect back into Cadence automatically."
+                } else {
+                    "Opened Google Sign-In in your browser. Without a configured relay backend URL, external browsers like Firefox do not share cookies back to Cadence—use In-app sign-in to save your session in Android Keystore."
+                }
+                CadenceDiagnosticsLog.info(
+                    "Account Auth",
+                    "Launched default browser auth (relay=${result.usingBackendRelay}, pkg=${result.targetPackage ?: "system"})",
+                )
+                localState.update {
+                    it.copy(
+                        ytmAuthChecking = false,
+                        ytmAuthState = if (ytmAccountSessionStore.hasSession()) {
+                            it.ytmAuthState
+                        } else {
+                            YtmAuthState.BROWSER_AUTH_PENDING
+                        },
+                        ytmAuthStatusMessage = msg,
+                    )
+                }
+            }
+            is BrowserAuthLaunchResult.Failed -> {
+                CadenceDiagnosticsLog.warn("Account Auth", "Default browser launch failed: ${result.reason}")
+                localState.update {
+                    it.copy(
+                        ytmAuthChecking = false,
+                        ytmAuthStatusMessage = "Could not open default browser: ${result.reason}. You can still use In-app sign-in.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun handleBrowserAuthCallback(callback: DeepLinkAction.AuthCallback) {
+        val stateValid = ytmAuthRelayManager.consumeAndValidateState(callback.state)
+        if (!stateValid) {
+            CadenceDiagnosticsLog.warn("Account Auth", "Rejected browser auth callback: invalid or expired state nonce")
+            localState.update {
+                it.copy(
+                    ytmAuthChecking = false,
+                    ytmAuthState = if (ytmAccountSessionStore.hasSession()) it.ytmAuthState else YtmAuthState.UNAUTHENTICATED,
+                    ytmAuthStatusMessage = "Browser sign-in session expired or did not match. Please try again.",
+                )
+            }
+            return
+        }
+        if (!callback.error.isNullOrBlank()) {
+            val detail = callback.errorDescription?.takeIf { it.isNotBlank() } ?: callback.error
+            localState.update {
+                it.copy(
+                    ytmAuthChecking = false,
+                    ytmAuthState = if (ytmAccountSessionStore.hasSession()) it.ytmAuthState else YtmAuthState.UNAUTHENTICATED,
+                    ytmAuthStatusMessage = "Browser sign-in cancelled or failed: $detail",
+                )
+            }
+            return
+        }
+        val cookieHeader = callback.cookieHeader?.takeIf { it.isNotBlank() }
+        if (cookieHeader != null) {
+            val creds = YtmAuthSigner.extractCredentials(
+                rawCookieHeader = cookieHeader,
+                visitorData = callback.visitorData,
+                dataSyncId = callback.dataSyncId,
+                accountLabel = callback.accountLabel,
+            )
+            if (creds != null) {
+                saveYtmSession(creds)
+                return
+            }
+        }
+        // Callback returned without cookies (e.g. standalone redirect): re-verify if stored, else guide user.
+        if (ytmAccountSessionStore.hasSession()) {
+            verifyYtmSession()
+        } else {
+            localState.update {
+                it.copy(
+                    ytmAuthChecking = false,
+                    ytmAuthState = YtmAuthState.BROWSER_AUTH_PENDING,
+                    ytmAuthStatusMessage = "Returned from browser. Android keeps browser cookies private — tap In-app sign-in to finish connecting your verified session.",
+                )
+            }
+        }
+    }
+
+    fun onAppResumedFromBrowserAuth() {
+        if (!ytmAuthRelayManager.hasPendingAuth()) return
+        val wasRelay = ytmAuthRelayManager.pendingModeIsRelay()
+        if (!wasRelay) {
+            ytmAuthRelayManager.clearPendingAuth()
+            if (ytmAccountSessionStore.hasSession()) {
+                verifyYtmSession()
+            } else {
+                localState.update {
+                    it.copy(
+                        ytmAuthChecking = false,
+                        ytmAuthState = YtmAuthState.BROWSER_AUTH_PENDING,
+                        ytmAuthStatusMessage = "Welcome back. If you signed in or cleared verification in your browser, tap In-app sign-in to save the session to Android Keystore.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun signOutYtmAccount() {
+        viewModelScope.launch(Dispatchers.IO) {
+            ytmAuthRelayManager.clearPendingAuth()
+            ytmAccountSessionStore.clearSession()
+            CadenceDiagnosticsLog.info("Account Auth", "Cleared stored Google session from Keystore")
+            localState.update {
+                it.copy(
+                    ytmAuthChecking = false,
+                    ytmAuthState = YtmAuthState.UNAUTHENTICATED,
+                    ytmAccountLabel = null,
+                    ytmAuthStatusMessage = "Signed out and removed session from Android Keystore.",
+                    uploadTracks = emptyList(),
+                    uploadsSignInRequired = true,
+                    uploadsStatus = CatalogSyncStatus.Idle,
                 )
             }
         }

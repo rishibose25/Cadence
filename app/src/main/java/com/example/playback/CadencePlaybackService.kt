@@ -220,6 +220,11 @@ class CadencePlaybackService : MediaLibraryService() {
         val codecMatrix = CodecCapabilityMatrix.inspect(applicationContext)
         PlaybackStateBridge.reportCodecCapabilitySummary(codecMatrix.formatDiagnosticsSummary())
         CadenceDiagnosticsLog.info("Codecs", codecMatrix.formatDiagnosticsSummary())
+        serviceScope.launch(Dispatchers.IO) {
+            PipelineWarmupCoordinator.warmUpIfNeeded(
+                offlineMode = PlaybackPreferencesStore.state.value.offlineModeEnabled,
+            )
+        }
 
         rustCoordinator = RustAudioPlaybackCoordinator(
             context = applicationContext,
@@ -803,8 +808,10 @@ class CadencePlaybackService : MediaLibraryService() {
                 val position = exoPlayer.currentPosition
                 val remaining = if (duration > 0L) (duration - position).coerceAtLeast(0L) else Long.MAX_VALUE
 
-                // Pre-resolve the next stream ~10s before the end while respecting offline/Data Saver.
-                if (duration > 12_000L && remaining in 1L..10_500L && exoPlayer.hasNextMediaItem()) {
+                // Pre-resolve the next stream at >=70% progress or <=15s remaining (respecting offline/Data Saver).
+                val shouldPrefetchNext = duration > 12_000L && exoPlayer.hasNextMediaItem() &&
+                    (remaining in 1L..15_000L || position.toDouble() / duration.toDouble() >= 0.70)
+                if (shouldPrefetchNext) {
                     val nextTrackId = exoPlayer.getMediaItemAt(exoPlayer.nextMediaItemIndex).mediaId
                     if (nextTrackId != lastPreloadedTrackId) {
                         lastPreloadedTrackId = nextTrackId

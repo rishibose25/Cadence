@@ -12,6 +12,7 @@ enum class YouTubeEmbedErrorKind(val userMessage: String) {
     NOT_FOUND("This video was removed or is set to private."),
     EMBED_DISALLOWED("The video owner does not allow embedded playback."),
     MISSING_REFERER("Embedded playback requires a valid HTTPS origin."),
+    RENDERER_CRASHED("The video renderer stopped unexpectedly. Try again or open in YouTube."),
     UNKNOWN("This video could not be played right now."),
     ;
 

@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -83,6 +85,9 @@ import com.example.ui.components.SideTabItem
 import com.example.ui.components.Spatial8dCard
 import com.example.ui.components.SpeedAndPitchCard
 import com.example.ui.components.StudioCrossfadeSettingsCard
+import com.example.security.YtmAuthState
+import com.example.security.YtmSessionCredentials
+import com.example.ui.components.GoogleAccountSignInDialog
 import com.example.ui.components.VerticalSideTabRail
 import com.example.ui.model.AnimatedClipMode
 import com.example.ui.model.ListeningStatsSnapshot
@@ -161,14 +166,25 @@ fun SettingsScreen(
     onSaveBackendBaseUrl: (String) -> Unit = {},
     onResetBackendBaseUrl: () -> Unit = {},
     onTestBackendConnection: () -> Unit = {},
+    onSaveYtmSession: (YtmSessionCredentials) -> Unit = {},
+    onVerifyYtmSession: () -> Unit = {},
+    onSignOutYtmAccount: () -> Unit = {},
+    onLaunchBrowserSignIn: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    var showGoogleSignInDialog by rememberSaveable { mutableStateOf(false) }
     val tabItems = listOf(
         SideTabItem(
             id = SettingsTab.APPEARANCE,
             label = stringResource(R.string.settings_tab_appearance),
             icon = Icons.Rounded.Palette,
             testTag = "settings_tab_appearance",
+        ),
+        SideTabItem(
+            id = SettingsTab.ACCOUNT,
+            label = stringResource(R.string.settings_tab_account),
+            icon = Icons.Rounded.AccountCircle,
+            testTag = "settings_tab_account",
         ),
         SideTabItem(
             id = SettingsTab.PLAYER,
@@ -272,6 +288,21 @@ fun SettingsScreen(
                                 enabled = true,
                                 onCheckedChange = onTogglePodcastsTab,
                                 testTag = "setting_podcasts_tab_switch",
+                            )
+                        }
+                    }
+
+                    SettingsTab.ACCOUNT -> {
+                        item {
+                            GoogleAccountCard(
+                                authState = uiState.ytmAuthState,
+                                accountLabel = uiState.ytmAccountLabel,
+                                statusMessage = uiState.ytmAuthStatusMessage,
+                                isVerifying = uiState.ytmAuthChecking,
+                                onBrowserSignInClick = onLaunchBrowserSignIn,
+                                onInAppSignInClick = { showGoogleSignInDialog = true },
+                                onVerifyClick = onVerifyYtmSession,
+                                onSignOutClick = onSignOutYtmAccount,
                             )
                         }
                     }
@@ -632,6 +663,22 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showGoogleSignInDialog) {
+        GoogleAccountSignInDialog(
+            onCredentialsCaptured = { creds ->
+                showGoogleSignInDialog = false
+                onSaveYtmSession(creds)
+            },
+            onFallbackToBrowser = {
+                showGoogleSignInDialog = false
+                onLaunchBrowserSignIn()
+            },
+            onDismiss = {
+                showGoogleSignInDialog = false
+            },
+        )
     }
 }
 
@@ -1842,3 +1889,167 @@ private fun DiagnosticsAndLicensesNavCard(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GoogleAccountCard(
+    authState: YtmAuthState,
+    accountLabel: String?,
+    statusMessage: String?,
+    isVerifying: Boolean,
+    onBrowserSignInClick: () -> Unit,
+    onInAppSignInClick: () -> Unit,
+    onVerifyClick: () -> Unit,
+    onSignOutClick: () -> Unit,
+) {
+    val hasStoredSession = authState == YtmAuthState.SESSION_ACTIVE ||
+        authState == YtmAuthState.SESSION_EXPIRED ||
+        authState == YtmAuthState.BOT_CHALLENGED ||
+        authState == YtmAuthState.NETWORK_ERROR
+
+    val headlineStatus = when {
+        isVerifying -> stringResource(R.string.account_status_checking)
+        authState == YtmAuthState.SESSION_ACTIVE -> stringResource(
+            R.string.account_status_active_fmt,
+            accountLabel?.takeIf { it.isNotBlank() } ?: "Google Account",
+        )
+        authState == YtmAuthState.BROWSER_AUTH_PENDING -> stringResource(R.string.account_status_browser_pending)
+        authState == YtmAuthState.SESSION_EXPIRED -> stringResource(R.string.account_status_expired)
+        authState == YtmAuthState.BOT_CHALLENGED -> stringResource(R.string.account_status_challenged)
+        authState == YtmAuthState.NETWORK_ERROR -> stringResource(R.string.account_status_network_error)
+        else -> stringResource(R.string.account_status_signed_out)
+    }
+
+    val statusColor = when (authState) {
+        YtmAuthState.SESSION_ACTIVE -> MaterialTheme.colorScheme.primary
+        YtmAuthState.BROWSER_AUTH_PENDING -> MaterialTheme.colorScheme.tertiary
+        YtmAuthState.SESSION_EXPIRED,
+        YtmAuthState.BOT_CHALLENGED -> MaterialTheme.colorScheme.error
+        YtmAuthState.NETWORK_ERROR -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 600.dp)
+            .testTag("settings_google_account_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AccountCircle,
+                    contentDescription = null,
+                    tint = statusColor,
+                    modifier = Modifier.size(28.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.account_card_title),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        text = headlineStatus,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = statusColor,
+                        modifier = Modifier.testTag("account_auth_status_text"),
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.account_card_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.account_keyring_badge),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (isVerifying) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onBrowserSignInClick,
+                    enabled = !isVerifying,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("account_google_sign_in_button"),
+                ) {
+                    Text(stringResource(R.string.account_action_sign_in_browser))
+                }
+                OutlinedButton(
+                    onClick = onInAppSignInClick,
+                    enabled = !isVerifying,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("account_google_inapp_sign_in_button"),
+                ) {
+                    Text(stringResource(R.string.account_action_sign_in_inapp))
+                }
+                if (hasStoredSession) {
+                    OutlinedButton(
+                        onClick = onVerifyClick,
+                        enabled = !isVerifying,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("account_verify_session_button"),
+                    ) {
+                        Text(stringResource(R.string.account_action_verify))
+                    }
+                    OutlinedButton(
+                        onClick = onSignOutClick,
+                        enabled = !isVerifying,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("account_sign_out_button"),
+                    ) {
+                        Text(stringResource(R.string.account_action_sign_out))
+                    }
+                }
+            }
+
+            if (!statusMessage.isNullOrBlank()) {
+                Text(
+                    text = statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("account_auth_message_text"),
+                )
+            }
+        }
+    }
+}
+

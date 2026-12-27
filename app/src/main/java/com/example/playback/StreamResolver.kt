@@ -14,10 +14,12 @@ import com.example.data.contract.StreamQuality
 import com.example.data.local.db.CadenceDatabase
 import com.example.data.local.db.DownloadedTrackEntity
 import com.example.data.remote.BackendClientFactory
+import com.example.data.remote.DirectInnerTubeClient
 import com.example.data.repository.CatalogRepository
 import com.example.diagnostics.CadenceDiagnosticsLog
 import com.example.diagnostics.PlaybackTrace
 import com.example.security.KeystoreTokenVault
+import com.example.security.YtmAccountSessionStore
 import com.example.updater.ExtractorRulesManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -119,7 +121,13 @@ class MediaResolutionException(
  */
 class StreamResolver(
     private val context: Context,
-    private val catalogRepository: CatalogRepository = CatalogRepository(),
+    private val catalogRepository: CatalogRepository = CatalogRepository(
+        directInnerTubeClient = DirectInnerTubeClient(
+            sessionProvider = YtmAccountSessionStore(
+                KeystoreTokenVault(context.applicationContext),
+            )::loadSession,
+        ),
+    ),
     private val allowedHostsProvider: () -> Set<String> = {
         ExtractorRulesManager(context).currentManifest().streamUrlHosts.toSet()
     },
@@ -660,7 +668,7 @@ class StreamResolver(
             }
 
             val isYouTubeTrack = safeTrackId.startsWith("yt:") || safeTrackId.startsWith("ytm:")
-            // Try InnerTube resolver first when enabled, then fall back to yt-dlp for yt:/ytm: tracks
+            val innerTubeStartedMs = System.currentTimeMillis()
             val innerTubeState = if (isYouTubeTrack && prefs.preferInnerTubeResolver && RESOLVER_INNERTUBE !in excludedResolvers) {
                 resolveInnerTubeStream(
                     trackId = safeTrackId,
@@ -675,8 +683,29 @@ class StreamResolver(
             } else {
                 null
             }
+            val innerTubeElapsedMs = (System.currentTimeMillis() - innerTubeStartedMs).coerceAtLeast(0L)
 
             val ytdlpState = if (isYouTubeTrack && innerTubeState !is MediaResolutionState.Ready) {
+                if (innerTubeState != null) {
+                    val (errCode, errMsg) = when (innerTubeState) {
+                        is MediaResolutionState.NotAuthorized -> innerTubeState.errorCode to innerTubeState.message
+                        is MediaResolutionState.Unavailable -> innerTubeState.errorCode to innerTubeState.message
+                        is MediaResolutionState.UnsupportedSource -> innerTubeState.errorCode to innerTubeState.message
+                        is MediaResolutionState.Expired -> innerTubeState.errorCode to innerTubeState.message
+                        is MediaResolutionState.NetworkFailure -> innerTubeState.errorCode to innerTubeState.message
+                        is MediaResolutionState.PreviewOnly -> innerTubeState.errorCode to innerTubeState.message
+                        is MediaResolutionState.Ready -> null to null
+                    }
+                    FallbackReportRecorder.record(
+                        PipelineFallbackReport(
+                            videoId = safeTrackId,
+                            fromResolver = PipelineResolverKind.NATIVE_INNERTUBE,
+                            toResolver = PipelineResolverKind.YT_DLP_SIDECAR,
+                            reason = FallbackReportRecorder.classifyReason(errCode, errMsg),
+                            latencyMs = innerTubeElapsedMs,
+                        ),
+                    )
+                }
                 resolveYtdlpStream(
                     trackId = safeTrackId,
                     forceRefresh = forceRefresh,

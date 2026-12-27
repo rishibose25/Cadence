@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.db.session import BackendStorage
 from app.routers import catalog, health, playback, playlists, podcasts, search, stream, system
-from app.routers import yt_search, yt_stream, yt_podcasts, innertube
+from app.routers import yt_search, yt_stream, yt_podcasts, innertube, pipeline, listen_together, auth_relay
 from app.services.innertube import InnerTubeCache, InnerTubeService
 from app.services.url_security import redact_sensitive_text
 from app.services.youtube_data_api_client import YouTubeDataApiClient
@@ -120,6 +120,11 @@ def create_app() -> FastAPI:
 
     # InnerTube (tombulled/innertube) router
     app.include_router(innertube.router)
+
+    # Playback pipeline fallback reporting, metadata-only sync relay & browser auth relay
+    app.include_router(pipeline.router)
+    app.include_router(listen_together.router)
+    app.include_router(auth_relay.router)
 
     # Versioned v1 aliases
     app.include_router(health.router, prefix="/v1")

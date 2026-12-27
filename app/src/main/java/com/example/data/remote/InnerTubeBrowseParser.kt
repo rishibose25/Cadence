@@ -44,7 +44,35 @@ internal object InnerTubeBrowseParser {
         return out
     }
 
-    fun parseFeaturedSections(root: JsonObject, limitPerSection: Int = 12): List<UiFeaturedSection> {
+    fun parseMoodChips(root: JsonObject, limit: Int = 10): List<InnerTubeMoodChip> {
+        val chipRenderers = mutableListOf<JsonObject>()
+        InnerTubeJsonParser.collectRenderers(root, setOf("chipCloudChipRenderer"), chipRenderers)
+        val out = mutableListOf<InnerTubeMoodChip>()
+        val seen = HashSet<String>()
+        for ((index, chip) in chipRenderers.withIndex()) {
+            if (out.size >= limit) break
+            val label = InnerTubeJsonParser.extractText(chip["text"])?.trim() ?: continue
+            val params = ((chip["navigationEndpoint"] as? JsonObject)
+                ?.get("browseEndpoint") as? JsonObject)
+                ?.get("params")?.jsonPrimitive?.contentOrNull?.trim()
+                ?: continue
+            if (params.isEmpty() || !seen.add(label.lowercase())) continue
+            out.add(
+                InnerTubeMoodChip(
+                    id = "mood_${index}_${label.lowercase().replace(Regex("[^a-z0-9]+"), "_")}",
+                    label = label,
+                    params = params,
+                ),
+            )
+        }
+        return out
+    }
+
+    fun parseFeaturedSections(
+        root: JsonObject,
+        limitPerSection: Int = 12,
+        includeVideos: Boolean = false,
+    ): List<UiFeaturedSection> {
         val carousels = mutableListOf<JsonObject>()
         InnerTubeJsonParser.collectRenderers(root, setOf("musicCarouselShelfRenderer"), carousels)
         val sections = mutableListOf<UiFeaturedSection>()
@@ -56,18 +84,32 @@ internal object InnerTubeBrowseParser {
             val contents = shelf["contents"] as? JsonArray ?: continue
             val shelfJson = JsonObject(mapOf("contents" to contents))
 
-            val tracks = InnerTubeJsonParser.parseTracks(shelfJson, limitPerSection)
+            val lowerTitle = title.lowercase()
+            val isMix = "mix" in lowerTitle ||
+                "supermix" in lowerTitle ||
+                "discover" in lowerTitle ||
+                "replay" in lowerTitle ||
+                "radio" in lowerTitle ||
+                "listen again" in lowerTitle
+
+            val tracks = InnerTubeJsonParser.parseTracks(
+                root = shelfJson,
+                limit = limitPerSection,
+                includeVideos = includeVideos,
+                audioFirstDedup = true,
+                shelfHint = title,
+            )
             val albums = InnerTubeJsonParser.parseAlbums(shelfJson, limitPerSection)
             val playlists = InnerTubeJsonParser.parsePlaylists(shelfJson, limitPerSection)
 
-            val lowerTitle = title.lowercase()
             val section = when {
-                (lowerTitle.contains("playlist") || lowerTitle.contains("mix")) && playlists.isNotEmpty() -> {
+                (lowerTitle.contains("playlist") || lowerTitle.contains("mix") || lowerTitle.contains("radio")) && playlists.isNotEmpty() -> {
                     UiFeaturedSection(
                         id = "ytm_featured_pl_$index",
                         title = title,
                         kind = FeaturedSectionKind.PLAYLISTS,
                         playlists = playlists.map { it.toUiPlaylist() },
+                        isMixSection = isMix,
                     )
                 }
                 (lowerTitle.contains("album") || lowerTitle.contains("release") || lowerTitle.contains("single")) && albums.isNotEmpty() -> {
@@ -84,6 +126,7 @@ internal object InnerTubeBrowseParser {
                         title = title,
                         kind = FeaturedSectionKind.TRACKS,
                         tracks = tracks.map { it.toUiTrack() },
+                        isMixSection = isMix,
                     )
                 }
                 albums.isNotEmpty() -> {
@@ -100,6 +143,7 @@ internal object InnerTubeBrowseParser {
                         title = title,
                         kind = FeaturedSectionKind.PLAYLISTS,
                         playlists = playlists.map { it.toUiPlaylist() },
+                        isMixSection = isMix,
                     )
                 }
                 else -> null
@@ -107,7 +151,7 @@ internal object InnerTubeBrowseParser {
             if (section != null) {
                 sections.add(section)
             }
-            if (sections.size >= 6) break
+            if (sections.size >= 10) break
         }
         return sections
     }
@@ -268,8 +312,13 @@ internal object InnerTubeBrowseParser {
         artworkUrl = artworkUrl ?: fallbackArtworkUrl,
         trackNumber = trackNumber,
         year = year ?: fallbackYear,
-        qualityLabel = "InnerTube",
-        isPodcastEpisode = isPodcast,
+        qualityLabel = when (mediaKind) {
+            InnerTubeMediaKind.UPLOAD -> "Upload"
+            InnerTubeMediaKind.PODCAST -> "Podcast"
+            InnerTubeMediaKind.VIDEO -> "Video"
+            else -> "InnerTube"
+        },
+        isPodcastEpisode = isPodcast || mediaKind == InnerTubeMediaKind.PODCAST,
     )
 
     private fun DirectInnerTubeAlbumResult.toUiAlbum(

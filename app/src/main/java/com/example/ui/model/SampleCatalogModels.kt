@@ -34,6 +34,7 @@ enum class ArtistDetailTab {
 
 enum class SettingsTab {
     APPEARANCE,
+    ACCOUNT,
     PLAYER,
     CACHE,
     DATABASE,
@@ -66,6 +67,7 @@ data class UiFeaturedSection(
     val playlists: List<UiPlaylist> = emptyList(),
     val albums: List<UiAlbum> = emptyList(),
     val tracks: List<UiTrack> = emptyList(),
+    val isMixSection: Boolean = false,
 )
 
 data class ClipResolutionInfo(

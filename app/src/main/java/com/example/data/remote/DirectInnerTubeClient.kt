@@ -9,6 +9,8 @@ import com.example.data.contract.YtdlpSearchResponseDto
 import com.example.data.repository.ArtistDetailHydration
 import com.example.data.repository.CatalogSyncStatus
 import com.example.data.repository.SearchExecutionResult
+import com.example.security.YtmAuthSigner
+import com.example.security.YtmSessionCredentials
 import com.example.ui.model.SearchCategory
 import com.example.ui.model.UiAlbum
 import com.example.ui.model.UiArtist
@@ -43,6 +45,7 @@ import okhttp3.Response
 import java.io.IOException
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -58,6 +61,7 @@ data class DirectInnerTubeTrackResult(
     val artworkUrl: String?,
     val year: Int?,
     val isPodcast: Boolean,
+    val mediaKind: InnerTubeMediaKind = if (isPodcast) InnerTubeMediaKind.PODCAST else InnerTubeMediaKind.SONG,
 )
 
 data class DirectInnerTubeAlbumResult(
@@ -131,7 +135,11 @@ sealed interface DirectInnerTubePlayerResult {
 class DirectInnerTubeClient(
     private val httpClient: OkHttpClient = defaultHttpClient,
     private val locale: String = "en",
-    private val region: String = "US",
+    private val region: String = Locale.getDefault().country
+        .takeIf { it.length == 2 }
+        ?.uppercase(Locale.US)
+        ?: "US",
+    private val sessionProvider: () -> YtmSessionCredentials? = { null },
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -145,6 +153,7 @@ class DirectInnerTubeClient(
         query: String,
         category: SearchCategory,
         limit: Int = 20,
+        includeMusicVideos: Boolean = false,
     ): Result<SearchExecutionResult> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
@@ -157,14 +166,16 @@ class DirectInnerTubeClient(
             var root = postJson(
                 url = "$BASE_URL/search?prettyPrint=false",
                 payload = buildSearchBody(trimmed, params),
+                allowAuth = true,
             )
-            var result = mapSearchExecution(root, category, limit)
+            var result = mapSearchExecution(root, category, limit, includeMusicVideos)
             if (isEmptyForCategory(result, category) && params != null && category == SearchCategory.SONGS) {
                 root = postJson(
                     url = "$BASE_URL/search?prettyPrint=false",
                     payload = buildSearchBody(trimmed, params = null),
+                    allowAuth = true,
                 )
-                result = mapSearchExecution(root, category, limit)
+                result = mapSearchExecution(root, category, limit, includeMusicVideos)
             }
             Result.success(result)
         } catch (ce: CancellationException) {
@@ -262,16 +273,70 @@ class DirectInnerTubeClient(
             }
         }
 
-    suspend fun quickPickTracks(limit: Int = 16): Result<List<UiTrack>> = withContext(Dispatchers.IO) {
+    suspend fun quickPickTracks(
+        limit: Int = 16,
+        moodParams: String? = null,
+        includeVideos: Boolean = false,
+    ): Result<List<UiTrack>> = withContext(Dispatchers.IO) {
+        homeDiscovery(
+            moodParams = moodParams,
+            includeVideos = includeVideos,
+            quickPickLimit = limit,
+        ).map { payload ->
+            payload.quickPicks.map { with(InnerTubeBrowseParser) { it.toUiTrack() } }
+        }
+    }
+
+    suspend fun featuredSections(
+        limitPerSection: Int = 12,
+        moodParams: String? = null,
+        includeVideos: Boolean = false,
+    ): Result<List<UiFeaturedSection>> = withContext(Dispatchers.IO) {
+        homeDiscovery(
+            moodParams = moodParams,
+            includeVideos = includeVideos,
+            limitPerSection = limitPerSection,
+        ).map { it.sections }
+    }
+
+    /**
+     * Audio-first `FEmusic_home` discovery returning mood filter chips,
+     * quick picks, and algorithmic mix / catalog shelves.
+     * Uses the Keystore session when available and gracefully falls back
+     * to unauthenticated browsing on HTTP 401/403 so discovery never stalls.
+     */
+    suspend fun homeDiscovery(
+        moodParams: String? = null,
+        includeVideos: Boolean = false,
+        quickPickLimit: Int = 16,
+        limitPerSection: Int = 12,
+    ): Result<HomeDiscoveryPayload> = withContext(Dispatchers.IO) {
         try {
             val body = buildJsonObject {
                 putContext()
                 put("browseId", "FEmusic_home")
+                moodParams?.trim()?.takeIf { it.isNotEmpty() }?.let { put("params", it) }
             }
-            val root = postJson("$BASE_URL/browse?prettyPrint=false", body)
-            val tracks = InnerTubeJsonParser.parseTracks(root, limit)
-                .map { with(InnerTubeBrowseParser) { it.toUiTrack() } }
-            Result.success(tracks)
+            val root = postBrowseWithAuthFallback("$BASE_URL/browse?prettyPrint=false", body)
+            val chips = InnerTubeBrowseParser.parseMoodChips(root)
+            val sections = InnerTubeBrowseParser.parseFeaturedSections(
+                root = root,
+                limitPerSection = limitPerSection,
+                includeVideos = includeVideos,
+            )
+            val quickPicks = InnerTubeJsonParser.parseTracks(
+                root = root,
+                limit = quickPickLimit,
+                includeVideos = includeVideos,
+                audioFirstDedup = true,
+            )
+            Result.success(
+                HomeDiscoveryPayload(
+                    moodChips = chips,
+                    quickPicks = quickPicks,
+                    sections = sections,
+                ),
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -279,21 +344,43 @@ class DirectInnerTubeClient(
         }
     }
 
-    suspend fun featuredSections(limitPerSection: Int = 12): Result<List<UiFeaturedSection>> =
-        withContext(Dispatchers.IO) {
-            try {
-                val body = buildJsonObject {
-                    putContext()
-                    put("browseId", "FEmusic_home")
-                }
-                val root = postJson("$BASE_URL/browse?prettyPrint=false", body)
-                Result.success(InnerTubeBrowseParser.parseFeaturedSections(root, limitPerSection = limitPerSection))
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                Result.failure(t)
+    /**
+     * Fetches the authenticated user's uploaded audio tracks from YouTube Music
+     * (`FEmusic_library_privately_owned_tracks`). Never fabricates tracks when signed out.
+     */
+    suspend fun fetchUploads(limit: Int = 50): UploadsBrowseResult = withContext(Dispatchers.IO) {
+        val creds = sessionProvider() ?: return@withContext UploadsBrowseResult.SignInRequired
+        try {
+            val body = buildJsonObject {
+                putContext()
+                put("browseId", "FEmusic_library_privately_owned_tracks")
             }
+            val root = postJsonWithProfile(
+                url = "$BASE_URL/browse?prettyPrint=false",
+                payload = body,
+                profile = WEB_REMIX_PROFILE,
+                authCreds = creds,
+            )
+            val tracks = InnerTubeJsonParser.parseTracks(
+                root = root,
+                limit = limit,
+                includeVideos = false,
+                audioFirstDedup = true,
+                shelfHint = "Uploads",
+            ).map { it.copy(mediaKind = InnerTubeMediaKind.UPLOAD) }
+            UploadsBrowseResult.Ready(tracks)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: InnerTubeHttpException) {
+            if (e.statusCode == 401) {
+                UploadsBrowseResult.SignInRequired
+            } else {
+                UploadsBrowseResult.Unavailable("Uploads unavailable (HTTP ${e.statusCode}).")
+            }
+        } catch (t: Throwable) {
+            UploadsBrowseResult.Unavailable(t.message ?: "Unable to load uploads.")
         }
+    }
 
     suspend fun albumDetail(albumId: String): Result<UiAlbum> = withContext(Dispatchers.IO) {
         val cleanId = albumId.removePrefix("ytm:").removePrefix("yt:").trim()
@@ -421,13 +508,21 @@ class DirectInnerTubeClient(
 
         var bestFailure: DirectInnerTubePlayerResult? = null
         var attemptedVisitorIdFetch = false
-        val sortedProfiles = PLAYER_CLIENT_PROFILES.sortedBy { if (isProfileCooledDown(it.clientName)) 1 else 0 }
+        val activeSession = sessionProvider()
+        val sortedProfiles = PLAYER_CLIENT_PROFILES.sortedWith(
+            compareBy<PlayerClientProfile>(
+                { if (activeSession != null && it.clientName == "WEB_REMIX") 0 else 1 },
+                { if (isProfileCooledDown(it.clientName)) 1 else 0 },
+            ),
+        )
         for (profile in sortedProfiles) {
+            val profileAuth = if (profile.clientName == "WEB_REMIX") activeSession else null
             var attempt = attemptPlayerResolve(
                 profile = profile,
                 videoId = videoId,
                 quality = quality,
                 acceptCodecs = acceptCodecs,
+                authCreds = profileAuth,
             )
             val needsVisitorRetry = attempt is DirectInnerTubePlayerResult.Unavailable &&
                 (
@@ -438,7 +533,8 @@ class DirectInnerTubeClient(
                     )
             if (needsVisitorRetry &&
                 cachedVisitorData.isNullOrBlank() &&
-                !attemptedVisitorIdFetch
+                !attemptedVisitorIdFetch &&
+                profileAuth == null
             ) {
                 attemptedVisitorIdFetch = true
                 val fetchedVisitor = fetchVisitorDataIfNeeded()
@@ -448,6 +544,7 @@ class DirectInnerTubeClient(
                         videoId = videoId,
                         quality = quality,
                         acceptCodecs = acceptCodecs,
+                        authCreds = null,
                     )
                 }
             }
@@ -456,8 +553,14 @@ class DirectInnerTubeClient(
                 clearProfileCooldown(profile.clientName)
                 return@withContext attempt
             }
-            if (attempt is DirectInnerTubePlayerResult.Unavailable && attempt.errorCode == "live_stream") {
-                return@withContext attempt
+            if (attempt is DirectInnerTubePlayerResult.Unavailable) {
+                if (attempt.errorCode == "live_stream") {
+                    return@withContext attempt
+                }
+                // Stop hammering remaining profiles on an explicit network rate limit.
+                if (attempt.errorCode == "http_429") {
+                    return@withContext attempt
+                }
             }
             bestFailure = pickMoreInformativeFailure(bestFailure, attempt)
         }
@@ -473,6 +576,7 @@ class DirectInnerTubeClient(
         videoId: String,
         quality: String,
         acceptCodecs: String?,
+        authCreds: YtmSessionCredentials? = null,
     ): DirectInnerTubePlayerResult = try {
         val body = buildJsonObject {
             putClientContext(profile)
@@ -487,7 +591,12 @@ class DirectInnerTubeClient(
                 }
             }
         }
-        val root = postJsonWithProfile(profile.playerEndpoint, body, profile)
+        val root = postJsonWithProfile(
+            url = profile.playerEndpoint,
+            payload = body,
+            profile = profile,
+            authCreds = authCreds,
+        )
         parsePlayerResponse(
             root = root,
             videoId = videoId,
@@ -609,13 +718,61 @@ class DirectInnerTubeClient(
         }
     }
 
-    private suspend fun postJson(url: String, payload: JsonObject): JsonObject =
-        postJsonWithProfile(url = url, payload = payload, profile = WEB_REMIX_PROFILE)
+    private suspend fun postBrowseWithAuthFallback(
+        url: String,
+        payload: JsonObject,
+    ): JsonObject {
+        val creds = sessionProvider()
+        if (creds != null) {
+            try {
+                return postJsonWithProfile(
+                    url = url,
+                    payload = payload,
+                    profile = WEB_REMIX_PROFILE,
+                    authCreds = creds,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: InnerTubeHttpException) {
+                if (e.statusCode != 401 && e.statusCode != 403) throw e
+            }
+        }
+        return postJsonWithProfile(url = url, payload = payload, profile = WEB_REMIX_PROFILE)
+    }
+
+    private suspend fun postJson(
+        url: String,
+        payload: JsonObject,
+        allowAuth: Boolean = false,
+    ): JsonObject {
+        val creds = if (allowAuth) sessionProvider() else null
+        return if (creds != null) {
+            try {
+                postJsonWithProfile(
+                    url = url,
+                    payload = payload,
+                    profile = WEB_REMIX_PROFILE,
+                    authCreds = creds,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: InnerTubeHttpException) {
+                if (e.statusCode == 401 || e.statusCode == 403) {
+                    postJsonWithProfile(url = url, payload = payload, profile = WEB_REMIX_PROFILE)
+                } else {
+                    throw e
+                }
+            }
+        } else {
+            postJsonWithProfile(url = url, payload = payload, profile = WEB_REMIX_PROFILE)
+        }
+    }
 
     private suspend fun postJsonWithProfile(
         url: String,
         payload: JsonObject,
         profile: PlayerClientProfile,
+        authCreds: YtmSessionCredentials? = null,
     ): JsonObject {
         val requestBody = payload.toString().toRequestBody(JSON_MEDIA_TYPE)
         val requestBuilder = Request.Builder()
@@ -631,6 +788,11 @@ class DirectInnerTubeClient(
         }
         profile.origin?.let { requestBuilder.header("Origin", it) }
         profile.referer?.let { requestBuilder.header("Referer", it) }
+        if (authCreds != null && profile.clientName == "WEB_REMIX") {
+            for ((k, v) in YtmAuthSigner.buildSignedHeaders(authCreds)) {
+                requestBuilder.header(k, v)
+            }
+        }
         val request = requestBuilder.build()
 
         return suspendCancellableCoroutine { cont ->
@@ -693,11 +855,17 @@ class DirectInnerTubeClient(
         root: JsonObject,
         category: SearchCategory,
         limit: Int,
+        includeMusicVideos: Boolean = false,
     ): SearchExecutionResult {
         val status = CatalogSyncStatus.LiveBackend(RESOLVER_VERSION)
         return when (category) {
             SearchCategory.SONGS, SearchCategory.YTDLP -> {
-                val tracks = InnerTubeJsonParser.parseTracks(root, limit).map { item ->
+                val tracks = InnerTubeJsonParser.parseTracks(
+                    root = root,
+                    limit = limit,
+                    includeVideos = includeMusicVideos,
+                    audioFirstDedup = true,
+                ).map { item ->
                     with(InnerTubeBrowseParser) { item.toUiTrack() }
                 }
                 SearchExecutionResult(tracks = tracks, status = status)
