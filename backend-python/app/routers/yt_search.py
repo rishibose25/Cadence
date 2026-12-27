@@ -35,7 +35,7 @@ def get_search_cache(
 ) -> YtdlpSearchCache:
     # Same lazy app.state pattern as yt_stream.get_search_cache so health
     # reporting and both routers share one cache instance.
-    storage: BackendStorage | None = getattr(request.app.state, "backend_storage", None)
+    storage: BackendStorage | None = getattr(request.app.state, "storage", None)
     cache: YtdlpSearchCache | None = getattr(request.app.state, "ytdlp_search_cache", None)
     if cache is None:
         cache = YtdlpSearchCache(settings=settings, storage=storage)

@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     database_url: str | None = None
     redis_url: str | None = None
     log_level: str = "INFO"
+    cors_allowed_origins: str = ""
     max_music_duration_seconds: int = 720
 
     # Authorized remote playback provider configuration (set via environment / Secrets store)

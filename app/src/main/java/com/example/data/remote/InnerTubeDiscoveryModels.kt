@@ -117,10 +117,9 @@ internal object AudioFirstSearchClassifier {
                     InnerTubeMediaKind.SONG,
                     InnerTubeMediaKind.PODCAST,
                     InnerTubeMediaKind.UPLOAD,
-                    -> true
-                    InnerTubeMediaKind.VIDEO,
                     InnerTubeMediaKind.UNKNOWN,
-                    -> includeVideos
+                    -> true
+                    InnerTubeMediaKind.VIDEO -> includeVideos
                 }
             }
             .sortedWith(

@@ -34,7 +34,7 @@ def get_resolve_cache(
     request: Request,
     settings: Settings = Depends(get_settings),
 ) -> YtdlpResolveCache:
-    storage: BackendStorage | None = getattr(request.app.state, "backend_storage", None)
+    storage: BackendStorage | None = getattr(request.app.state, "storage", None)
     cache: YtdlpResolveCache | None = getattr(request.app.state, "ytdlp_resolve_cache", None)
     if cache is None:
         cache = YtdlpResolveCache(settings=settings, storage=storage)
@@ -46,7 +46,7 @@ def get_search_cache(
     request: Request,
     settings: Settings = Depends(get_settings),
 ) -> YtdlpSearchCache:
-    storage: BackendStorage | None = getattr(request.app.state, "backend_storage", None)
+    storage: BackendStorage | None = getattr(request.app.state, "storage", None)
     cache: YtdlpSearchCache | None = getattr(request.app.state, "ytdlp_search_cache", None)
     if cache is None:
         cache = YtdlpSearchCache(settings=settings, storage=storage)
