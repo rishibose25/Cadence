@@ -628,13 +628,14 @@ class InnerTubeIntegrationTest {
                 req.body?.writeTo(buf)
                 val bodyStr = buf.readUtf8()
                 val clientName = when {
-                    "\"ANDROID_VR\"" in bodyStr -> "ANDROID_VR"
-                    "\"IOS\"" in bodyStr -> "IOS"
-                    "\"ANDROID\"" in bodyStr -> "ANDROID"
+                    "\"VISIONOS\"" in bodyStr -> "VISIONOS"
+                    "\"IOS_PRODUCER\"" in bodyStr -> "IOS_PRODUCER"
+                    "\"TVHTML5\"" in bodyStr -> "TVHTML5"
+                    "\"WEB_EMBEDDED_PLAYER\"" in bodyStr -> "WEB_EMBEDDED_PLAYER"
                     else -> "WEB_REMIX"
                 }
                 seenClients += clientName
-                val respJson = if (clientName == "IOS") directIosJson else cipherOnlyJson
+                val respJson = if (clientName == "IOS_PRODUCER") directIosJson else cipherOnlyJson
                 okhttp3.Response.Builder()
                     .request(req)
                     .protocol(okhttp3.Protocol.HTTP_1_1)
@@ -649,9 +650,9 @@ class InnerTubeIntegrationTest {
         val result = client.resolveDirectAudioStream(videoId = "dQw4w9WgXcQ")
         assertTrue("Expected Ready but got $result", result is com.example.data.remote.DirectInnerTubePlayerResult.Ready)
         val stream = (result as com.example.data.remote.DirectInnerTubePlayerResult.Ready).stream
-        assertEquals(listOf("ANDROID_VR", "IOS"), seenClients)
+        assertEquals(listOf("VISIONOS", "IOS_PRODUCER"), seenClients)
         assertTrue(stream.url.startsWith("https://rr1---sn-4g5e6nsz.googlevideo.com/"))
-        assertTrue(stream.userAgent?.contains("com.google.ios.youtube") == true)
+        assertTrue(stream.userAgent?.contains("com.google.ios.youtubeproducer") == true)
     }
 
     @Test

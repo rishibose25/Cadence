@@ -37,6 +37,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionSpec
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -46,6 +47,7 @@ import java.io.IOException
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -512,7 +514,7 @@ class DirectInnerTubeClient(
         val sortedProfiles = PLAYER_CLIENT_PROFILES.sortedWith(
             compareBy<PlayerClientProfile>(
                 { if (activeSession != null && it.clientName == "WEB_REMIX") 0 else 1 },
-                { if (isProfileCooledDown(it.clientName)) 1 else 0 },
+                { if (isProfileCooledDown(it.cooldownKey)) 1 else 0 },
             ),
         )
         for (profile in sortedProfiles) {
@@ -550,7 +552,7 @@ class DirectInnerTubeClient(
             }
 
             if (attempt is DirectInnerTubePlayerResult.Ready) {
-                clearProfileCooldown(profile.clientName)
+                clearProfileCooldown(profile.cooldownKey)
                 return@withContext attempt
             }
             if (attempt is DirectInnerTubePlayerResult.Unavailable) {
@@ -607,16 +609,16 @@ class DirectInnerTubeClient(
     } catch (ce: CancellationException) {
         throw ce
     } catch (rl: InnerTubeRateLimitException) {
-        markProfileCooldown(profile.clientName, 120_000L)
+        markProfileCooldown(profile.cooldownKey, 120_000L)
         DirectInnerTubePlayerResult.Unavailable(
             errorCode = "http_429",
-            message = "YouTube rate limited client profile ${profile.clientName}.",
+            message = "YouTube rate limited client profile ${profile.cooldownKey}.",
         )
     } catch (fb: InnerTubeForbiddenException) {
-        markProfileCooldown(profile.clientName, 60_000L)
+        markProfileCooldown(profile.cooldownKey, 60_000L)
         DirectInnerTubePlayerResult.Unavailable(
             errorCode = "http_403",
-            message = "YouTube rejected client profile ${profile.clientName}.",
+            message = "YouTube rejected client profile ${profile.cooldownKey}.",
         )
     } catch (io: IOException) {
         DirectInnerTubePlayerResult.NetworkFailure(
@@ -694,12 +696,24 @@ class DirectInnerTubeClient(
     }
 
     private fun kotlinx.serialization.json.JsonObjectBuilder.putClientContext(profile: PlayerClientProfile) {
+        val isPlayerClient = profile != WEB_REMIX_PROFILE
         putJsonObject("context") {
             putJsonObject("client") {
                 put("clientName", profile.clientName)
                 put("clientVersion", profile.clientVersion)
-                put("hl", locale)
-                put("gl", region)
+                if (!isPlayerClient) {
+                    put("platform", "DESKTOP")
+                    put("originalUrl", ORIGIN)
+                    val tz = TimeZone.getDefault()
+                    put("timeZone", tz.id)
+                    put("utcOffsetMinutes", tz.getOffset(System.currentTimeMillis()) / 60_000)
+                    put("hl", locale)
+                    put("gl", region)
+                } else {
+                    put("userAgent", profile.userAgent)
+                    put("hl", "en")
+                    put("gl", "US")
+                }
                 cachedVisitorData?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
                 profile.deviceMake?.let { put("deviceMake", it) }
                 profile.deviceModel?.let { put("deviceModel", it) }
@@ -707,8 +721,13 @@ class DirectInnerTubeClient(
                 profile.osVersion?.let { put("osVersion", it) }
                 profile.androidSdkVersion?.let { put("androidSdkVersion", it) }
             }
-            putJsonObject("user") {
-                put("lockedSafetyMode", false)
+            if (!isPlayerClient) {
+                putJsonObject("request") {
+                    put("useSsl", true)
+                }
+                putJsonObject("user") {
+                    put("lockedSafetyMode", false)
+                }
             }
             profile.thirdPartyEmbedUrl?.let { embedUrl ->
                 putJsonObject("thirdParty") {
@@ -787,11 +806,14 @@ class DirectInnerTubeClient(
             requestBuilder.header("X-Goog-Visitor-Id", it)
         }
         profile.origin?.let { requestBuilder.header("Origin", it) }
+        profile.xOrigin?.let { requestBuilder.header("X-Origin", it) }
         profile.referer?.let { requestBuilder.header("Referer", it) }
         if (authCreds != null && profile.clientName == "WEB_REMIX") {
             for ((k, v) in YtmAuthSigner.buildSignedHeaders(authCreds)) {
                 requestBuilder.header(k, v)
             }
+        } else if (profile.clientName == "WEB_REMIX") {
+            requestBuilder.header("Cookie", CONSENT_COOKIE)
         }
         val request = requestBuilder.build()
 
@@ -1175,21 +1197,39 @@ class DirectInnerTubeClient(
         val userAgent: String,
         val origin: String? = null,
         val referer: String? = null,
+        val xOrigin: String? = null,
         val deviceMake: String? = null,
         val deviceModel: String? = null,
         val osName: String? = null,
         val osVersion: String? = null,
         val androidSdkVersion: Int? = null,
         val thirdPartyEmbedUrl: String? = null,
+        val cooldownKey: String = clientName,
     )
 
     companion object {
         const val RESOLVER_VERSION = "innertube-direct/web_remix"
-        private const val BASE_URL = "https://music.youtube.com/youtubei/v1"
-        private const val YOUTUBE_PLAYER_URL = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
-        private const val CLIENT_VERSION = "1.20250115.01.00"
+        private const val ORIGIN = "https://music.youtube.com"
+        private const val YOUTUBE_ORIGIN = "https://www.youtube.com"
+        private const val BASE_URL = "$ORIGIN/youtubei/v1"
+        private const val YOUTUBE_PLAYER_URL = "$YOUTUBE_ORIGIN/youtubei/v1/player?prettyPrint=false"
+        private const val CONSENT_COOKIE = "SOCS=CAISAiAD"
+        private const val CLIENT_VERSION = "1.20261006.10.00"
+        private const val WEB_REMIX_PLAYER_VERSION = "1.20260707.12.00"
         private const val USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+        private const val PLAYER_WEB_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        private const val VISIONOS_UA =
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+        private const val IOS_PRODUCER_UA =
+            "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+        private const val TV_SAMSUNG_UA =
+            "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1"
+        private const val TV_COBALT_UA =
+            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
+        private const val WEB_EMBEDDED_UA =
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)"
 
         private val WEB_REMIX_PROFILE = PlayerClientProfile(
             clientName = "WEB_REMIX",
@@ -1197,65 +1237,87 @@ class DirectInnerTubeClient(
             headerClientId = "67",
             playerEndpoint = "$BASE_URL/player?prettyPrint=false",
             userAgent = USER_AGENT,
-            origin = "https://music.youtube.com",
-            referer = "https://music.youtube.com/",
+            origin = ORIGIN,
+            referer = ORIGIN,
+            xOrigin = ORIGIN,
         )
 
-        private val WEB_EMBEDDED_PROFILE = PlayerClientProfile(
-            clientName = "WEB_EMBEDDED_PLAYER",
-            clientVersion = CLIENT_VERSION,
-            headerClientId = "56",
-            playerEndpoint = YOUTUBE_PLAYER_URL,
-            userAgent = USER_AGENT,
-            origin = "https://www.youtube.com",
-            referer = "https://www.youtube.com/",
-            thirdPartyEmbedUrl = "https://www.youtube.com/",
-        )
-
-        private val TV_SIMPLY_EMBEDDED_PROFILE = PlayerClientProfile(
-            clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            clientVersion = "2.0",
-            headerClientId = "85",
-            playerEndpoint = YOUTUBE_PLAYER_URL,
-            userAgent = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) Version/6.0 TV Safari/537.36",
-            origin = "https://www.youtube.com",
-            referer = "https://www.youtube.com/tv",
-            deviceMake = "Samsung",
-            deviceModel = "SmartTV",
-            thirdPartyEmbedUrl = "https://www.youtube.com/",
-        )
-
-        private val ANDROID_TESTSUITE_PROFILE = PlayerClientProfile(
-            clientName = "ANDROID_TESTSUITE",
-            clientVersion = "1.9",
-            headerClientId = "82",
-            playerEndpoint = YOUTUBE_PLAYER_URL,
-            userAgent = "Google-Test-Suite-Robot/1.9 (Linux; Android 14)",
-            osName = "Android",
-            osVersion = "14",
-            androidSdkVersion = 34,
-        )
-
-        private val MEDIA_CONNECT_PROFILE = PlayerClientProfile(
-            clientName = "MEDIA_CONNECT",
-            clientVersion = "1.0",
-            headerClientId = "78",
-            playerEndpoint = YOUTUBE_PLAYER_URL,
-            userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 MediaConnect/1.0",
-            origin = "https://www.youtube.com",
-            referer = "https://www.youtube.com/",
-        )
-
-        private val IOS_MUSIC_PROFILE = PlayerClientProfile(
-            clientName = "IOS_MUSIC",
-            clientVersion = "7.28.1",
-            headerClientId = "26",
+        private val WEB_REMIX_PLAYER_PROFILE = PlayerClientProfile(
+            clientName = "WEB_REMIX",
+            clientVersion = WEB_REMIX_PLAYER_VERSION,
+            headerClientId = "67",
             playerEndpoint = "$BASE_URL/player?prettyPrint=false",
-            userAgent = "com.google.ios.youtubemusic/7.28.1 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
+            userAgent = PLAYER_WEB_UA,
+            origin = ORIGIN,
+            referer = "$ORIGIN/",
+            xOrigin = ORIGIN,
+            cooldownKey = "WEB_REMIX_PLAYER",
+        )
+
+        private val VISIONOS_PROFILE = PlayerClientProfile(
+            clientName = "VISIONOS",
+            clientVersion = "1.02",
+            headerClientId = "101",
+            playerEndpoint = YOUTUBE_PLAYER_URL,
+            userAgent = VISIONOS_UA,
+            origin = YOUTUBE_ORIGIN,
+            deviceMake = "Apple",
+            deviceModel = "RealityDevice17,1",
+            osName = "visionOS",
+            osVersion = "26.5.23O471",
+        )
+
+        private val IOS_PRODUCER_PROFILE = PlayerClientProfile(
+            clientName = "IOS_PRODUCER",
+            clientVersion = "0.147.945",
+            headerClientId = "92",
+            playerEndpoint = YOUTUBE_PLAYER_URL,
+            userAgent = IOS_PRODUCER_UA,
+            origin = YOUTUBE_ORIGIN,
             deviceMake = "Apple",
             deviceModel = "iPhone16,2",
             osName = "iPhone",
             osVersion = "18.3.2.22D82",
+        )
+
+        private val TV_SAMSUNG_PROFILE = PlayerClientProfile(
+            clientName = "TVHTML5",
+            clientVersion = "5.20260707",
+            headerClientId = "7",
+            playerEndpoint = YOUTUBE_PLAYER_URL,
+            userAgent = TV_SAMSUNG_UA,
+            origin = YOUTUBE_ORIGIN,
+            referer = "$YOUTUBE_ORIGIN/",
+            xOrigin = YOUTUBE_ORIGIN,
+            deviceMake = "Samsung",
+            deviceModel = "UKS9800",
+            osName = "Tizen",
+            osVersion = "2.4.0",
+            cooldownKey = "TV_SAMSUNG",
+        )
+
+        private val TV_COBALT_PROFILE = PlayerClientProfile(
+            clientName = "TVHTML5",
+            clientVersion = "5.20260707",
+            headerClientId = "7",
+            playerEndpoint = YOUTUBE_PLAYER_URL,
+            userAgent = TV_COBALT_UA,
+            origin = YOUTUBE_ORIGIN,
+            referer = "$YOUTUBE_ORIGIN/",
+            xOrigin = YOUTUBE_ORIGIN,
+            cooldownKey = "TV_COBALT",
+        )
+
+        private val WEB_EMBEDDED_PROFILE = PlayerClientProfile(
+            clientName = "WEB_EMBEDDED_PLAYER",
+            clientVersion = "2.20260708.00.00",
+            headerClientId = "56",
+            playerEndpoint = YOUTUBE_PLAYER_URL,
+            userAgent = WEB_EMBEDDED_UA,
+            origin = YOUTUBE_ORIGIN,
+            referer = "$YOUTUBE_ORIGIN/",
+            xOrigin = YOUTUBE_ORIGIN,
+            thirdPartyEmbedUrl = "$YOUTUBE_ORIGIN/",
         )
 
         private val profileCooldowns = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -1279,55 +1341,12 @@ class DirectInnerTubeClient(
         }
 
         private val PLAYER_CLIENT_PROFILES = listOf(
-            PlayerClientProfile(
-                clientName = "ANDROID_VR",
-                clientVersion = "1.61.48",
-                headerClientId = "28",
-                playerEndpoint = YOUTUBE_PLAYER_URL,
-                userAgent = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                deviceMake = "Oculus",
-                deviceModel = "Quest 3",
-                osName = "Android",
-                osVersion = "12L",
-                androidSdkVersion = 32,
-            ),
-            PlayerClientProfile(
-                clientName = "IOS",
-                clientVersion = "20.10.4",
-                headerClientId = "5",
-                playerEndpoint = YOUTUBE_PLAYER_URL,
-                userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
-                deviceMake = "Apple",
-                deviceModel = "iPhone16,2",
-                osName = "iPhone",
-                osVersion = "18.3.2.22D82",
-            ),
-            TV_SIMPLY_EMBEDDED_PROFILE,
-            ANDROID_TESTSUITE_PROFILE,
-            MEDIA_CONNECT_PROFILE,
-            IOS_MUSIC_PROFILE,
-            PlayerClientProfile(
-                clientName = "ANDROID_MUSIC",
-                clientVersion = "7.29.52",
-                headerClientId = "21",
-                playerEndpoint = "$BASE_URL/player?prettyPrint=false",
-                userAgent = "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip",
-                osName = "Android",
-                osVersion = "14",
-                androidSdkVersion = 34,
-            ),
-            PlayerClientProfile(
-                clientName = "ANDROID",
-                clientVersion = "20.10.38",
-                headerClientId = "3",
-                playerEndpoint = YOUTUBE_PLAYER_URL,
-                userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
-                osName = "Android",
-                osVersion = "14",
-                androidSdkVersion = 34,
-            ),
+            VISIONOS_PROFILE,
+            IOS_PRODUCER_PROFILE,
+            TV_SAMSUNG_PROFILE,
             WEB_EMBEDDED_PROFILE,
-            WEB_REMIX_PROFILE,
+            TV_COBALT_PROFILE,
+            WEB_REMIX_PLAYER_PROFILE,
         )
 
         private const val PARAMS_SONGS = "EgWKAQIIAWoKEAkQBRAKEAMQBA=="
@@ -1340,11 +1359,11 @@ class DirectInnerTubeClient(
 
         private val defaultHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .connectTimeout(8, TimeUnit.SECONDS)
-                .readTimeout(12, TimeUnit.SECONDS)
-                .writeTimeout(8, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
-                .followRedirects(true)
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .writeTimeout(10, TimeUnit.SECONDS)
+                .pingInterval(10, TimeUnit.SECONDS)
+                .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
                 .build()
         }
 
